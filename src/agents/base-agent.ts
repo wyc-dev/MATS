@@ -104,11 +104,11 @@ export abstract class BaseAgent {
    *  Decision agents must converge: HOLD/APPROVE is a legal terminal state;
    *  re-deriving the same reasoning is not. */
   protected getAntiDeadloopBlock(): string {
-    return `\n\n## ANTI-DEADLOOP (ADP)
-- CONVERGE: analysis must end in a decision. Weigh the data once, then commit. If data is genuinely insufficient → output the safe default (HOLD / APPROVE) with the reason. Never re-derive the same reasoning.
-- TRUST CONTEXT: cite data already in context. Do not repeat or re-derive what is already shown.
-- NO OSCILLATION: flip your lean only on NEW evidence, never by re-reading the same data.
-- FIRST-TRY OUTPUT: emit valid output on the first attempt. Identical retries after a parse failure are a deadloop.`;
+    return `\n\n## ANTI-DEADLOOP & GROUNDING (ADP)
+- CONVERGE: weigh context data once and commit. HOLD is a disciplined default whenever edge does not clear round-trip fees or risk rules.
+- TRUST CONTEXT ONLY: never invent news, prices, win rates, or unprovided metrics.
+- COST & ASYMMETRY FIRST: every entry needs expected move >= 3× round-trip fees and R:R >= 2.0 (cut losers small, let winners run).
+- FIRST-TRY OUTPUT: emit valid JSON on the first attempt with no markdown fences.`;
   }
 
   /** Build the per-agent JSON format instruction — agents override to customize.
