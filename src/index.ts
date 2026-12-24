@@ -4132,35 +4132,38 @@ ${currentPrompt || '(empty — this is the first input)'}`;
 
         // ── v2.0.876-BREAKEVEN(2026-09-13, 主神批准 PLAN_breakeven): 保本網 ──
         // 問題實錘: 143 筆 giveback Σ1114.8pp（一度+3.4% 倒蝕 −4.4%; bnb +19.8%→−8.2%）。
-        // 策略: 浮盈≥門檻 ∧ 非 trend 對齊 → SL 移至入場（保本防倒蝕）;
-        //   trend 對齊 → 交 PROFIT-RUN（唔斬復原倉）。HL-FIRST adjustPosition(v2.0.852)。
-        try {
-          const beRegime = pos.regime ?? this.marketState?.getState(sym)?.regime ?? 'unknown';
-          const beTrend = this.lastKlineSummary?.trend1h ?? 'unknown';
-          const beTrendAligned =
-            String(beRegime ?? '').includes('trending') ||
-            (isSellSide(pos.side) ? beTrend === 'down' : beTrend === 'up');
-          const beCur = this.marketState?.getState(sym)?.price ?? pos.currentPrice ?? 0;
-          const beFresh = Number.isFinite(beCur) && beCur > 0 && Number.isFinite(pos.averageEntryPrice) && pos.averageEntryPrice > 0 && Number.isFinite(pos.quantity)
-            ? computeFreshUnrealizedPnl(side, pos.averageEntryPrice, beCur, pos.quantity, 0)
-            : null;
-          const beMargin = (pos.averageEntryPrice * pos.quantity) / safeLeverage(pos.leverage);
-          const beProfit = beFresh !== null && beMargin > 0 ? beFresh / beMargin : 0;
-          const bePeak = beMargin > 0 && Number.isFinite(pos.maxValueReached) ? ((pos.maxValueReached as number) - beMargin) / beMargin : 0;
-          const beR = shouldApplyBreakeven({
-            side: isSellSide(pos.side) ? 'sell' : 'buy',
-            profitMarginPct: beProfit,
-            peakMarginPct: bePeak,
-            isTrendAligned: beTrendAligned,
-            currentStopLoss: pos.stopLossPrice,
-            entryPrice: pos.averageEntryPrice,
-          });
-          if (beR.shouldMove && beR.newStopLoss !== null) {
-            log.info(`🔒 [breakeven] ${sym} ${side.toUpperCase()} profit=${(beProfit * 100).toFixed(1)}% peak=${(bePeak * 100).toFixed(1)}% → SL 移至入場 $${beR.newStopLoss.toFixed(4)}（保本防倒蝕）`);
-            await this.tradingManager.adjustPosition(pos.id ?? sym, beR.newStopLoss, undefined).catch((e: unknown) =>
-              log.warn(`[breakeven] adjustPosition 失敗 ${sym}: ${e instanceof Error ? e.message : String(e)}`));
-          }
-        } catch { /* 非致命——breakeven 失敗照原邏輯 */ }
+        // 策略: 浮盈≥門檻 ∧ 非 trend 對齊 → SL 移至含雙邊手續費嘅保本位;
+        //   trend 對齊 → 交 PROFIT-RUN。預設關閉：需顯式設定 BREAKEVEN_PROTECTION_ENABLE=true
+        //   （2026-12 74-coin + 40-new-coin 15m 回測未證實提早保本帶來正期望值）。
+        if (process.env['BREAKEVEN_PROTECTION_ENABLE'] === 'true') {
+          try {
+            const beRegime = pos.regime ?? this.marketState?.getState(sym)?.regime ?? 'unknown';
+            const beTrend = this.lastKlineSummary?.trend1h ?? 'unknown';
+            const beTrendAligned =
+              String(beRegime ?? '').includes('trending') ||
+              (isSellSide(pos.side) ? beTrend === 'down' : beTrend === 'up');
+            const beCur = this.marketState?.getState(sym)?.price ?? pos.currentPrice ?? 0;
+            const beFresh = Number.isFinite(beCur) && beCur > 0 && Number.isFinite(pos.averageEntryPrice) && pos.averageEntryPrice > 0 && Number.isFinite(pos.quantity)
+              ? computeFreshUnrealizedPnl(side, pos.averageEntryPrice, beCur, pos.quantity, 0)
+              : null;
+            const beMargin = (pos.averageEntryPrice * pos.quantity) / safeLeverage(pos.leverage);
+            const beProfit = beFresh !== null && beMargin > 0 ? beFresh / beMargin : 0;
+            const bePeak = beMargin > 0 && Number.isFinite(pos.maxValueReached) ? ((pos.maxValueReached as number) - beMargin) / beMargin : 0;
+            const beR = shouldApplyBreakeven({
+              side: isSellSide(pos.side) ? 'sell' : 'buy',
+              profitMarginPct: beProfit,
+              peakMarginPct: bePeak,
+              isTrendAligned: beTrendAligned,
+              currentStopLoss: pos.stopLossPrice,
+              entryPrice: pos.averageEntryPrice,
+            });
+            if (beR.shouldMove && beR.newStopLoss !== null) {
+              log.info(`🔒 [breakeven] ${sym} ${side.toUpperCase()} profit=${(beProfit * 100).toFixed(1)}% peak=${(bePeak * 100).toFixed(1)}% → SL 移至保本 $${beR.newStopLoss.toFixed(4)}（含雙邊手續費）`);
+              await this.tradingManager.adjustPosition(pos.id ?? sym, beR.newStopLoss, undefined).catch((e: unknown) =>
+                log.warn(`[breakeven] adjustPosition 失敗 ${sym}: ${e instanceof Error ? e.message : String(e)}`));
+            }
+          } catch { /* 非致命——breakeven 失敗照原邏輯 */ }
+        }
 
         const profile = this.exitPriceLearner.getExitProfile(normalizeSymbol(sym), side);
         // L1 (v2.0.870-exit-price-lock): PAEL profile 冷啟動 → 唔 skip——用 universal
@@ -13481,12 +13484,10 @@ const pscAdjustedThreshold = Number.isFinite(pscThresholdRaw)
                 continue; // 倉位已 close,skip 成個 loop
               }
 
-              // ═══ v2.0.915-P9-giveback-cut（主神批 P1——「曾浮盈但最終蝕」57/89 單 Σ−207% 缺口）═══
-              // 條件: MFE 曾 ≥0.5% margin ∧ 而家水下 = 市場俾過錢 + 回吐>100% = 離場時機失敗
-              // → 唔等 consensus 慢慢 close, 即時止損（57 單 MFE median 1.46% → pnl median −3.58%）
-              // 誤傷: 大 winner 係 float→win(pnl>0 唔觸發), 只有攞過錢又輸返先 cut。
-              // env: GIVEBACK_CUT_DISABLE=true / GIVEBACK_CUT_MFE_MIN（default 0.005）
-              if (process.env['GIVEBACK_CUT_DISABLE'] !== 'true' && shouldGivebackCut(mfePct, unrealizedPnlPct, parseLockNumEnv(process.env['GIVEBACK_CUT_MFE_MIN'], 0.005), parseLockNumEnv(process.env['GIVEBACK_CUT_RATIO'], 0.5))) {
+              // ═══ v2.0.915-P9-giveback-cut（預設關閉——2026-12 74-coin + 40-new-coin 15m 回測證偽）═══
+              // 嚴格 O[i+1] 成交回測顯示提早 giveback/lock 止盈/保本切斷贏單右尾，相對 Exit-NoCap
+              // 惡化 −18.47 / −26.71 bps 至 −21.70 / −34.82 bps。只有顯式設定 GIVEBACK_CUT_ENABLE=true 先啟用。
+              if (process.env['GIVEBACK_CUT_ENABLE'] === 'true' && shouldGivebackCut(mfePct, unrealizedPnlPct, parseLockNumEnv(process.env['GIVEBACK_CUT_MFE_MIN'], 0.005), parseLockNumEnv(process.env['GIVEBACK_CUT_RATIO'], 0.5))) {
                 log.warn(`⏳ [giveback-cut] ${psc.symbol}: 曾浮盈 MFE ${(mfePct * 100).toFixed(1)}% 已回吐至水下 ${(unrealizedPnlPct * 100).toFixed(1)}% — 唔等 consensus, 緊接 lock-pipeline 前止損`);
                 // v2.0.915-attack/誠實校準: GOT 閉環——量度被 cut 單 close 後「繼續跌 = hit」vs「反彈 = miss」。
                 // ⚠️ 語義修正(v2.0.915-attack 自測捉到): direction 唔可以用 'close'——judgeGateOutcome 對

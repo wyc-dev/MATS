@@ -5,7 +5,6 @@
 
 import { createLogger } from '../observability/logger.ts';
 import { config } from '../config/index.ts';
-import { HLRateLimiter } from './hl-rate-limiter.ts';
 import { hlRateLimitedFetch } from '../utils/hl-global-limiter.ts';
 import { setHLFetchFn } from '../analysis/support-resistance.ts';
 import { setHLFetchFnForATR } from '../analysis/atr.ts';
@@ -53,8 +52,6 @@ export class MarketAgent {
    * setSelectedSymbol('') or setTradeMode() (mode change resets selection).
    */
   private manualSymbolLock = false;
-  /** HL rate limiter (8 tokens, 3s refill) shared across all calls */
-  private static hlLimiter = new HLRateLimiter(8, 3_000);
   /** Cache for allPerpMetas + perpCategories (rarely changes) */
   private static metaCache: { metas: unknown; categories: unknown; ts: number } | null = null;
   private static readonly META_CACHE_TTL = 300_000; // 5 min

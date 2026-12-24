@@ -26,3 +26,4 @@ export * from './edge-calculator.ts';
 export * from './execution-tracker.ts';
 export * from './stability-monitor.ts';
 export * from './backtest-validation.ts';
+export * from './research-gates.ts';

@@ -13,6 +13,8 @@
 //
 // 純函數零依賴。毒值保守（唔亂郁 SL——HL 原生 SL 同步, 錯嘅 SL 會造成 real loss）。
 
+import { HL_TAKER_FEE_RATE } from '../trading/cost-model.ts';
+
 export interface BreakevenInput {
   side: 'buy' | 'sell';
   /** 當前浮盈（margin %, 0.02 = +2%）——用 fresh price 重算, 唔用 stale */
@@ -55,7 +57,7 @@ export function shouldApplyBreakeven(i: BreakevenInput): BreakevenResult {
   if (i.isTrendAligned === true) {
     return { shouldMove: false, newStopLoss: null, reason: 'trend-aligned — profit-run manages, no breakeven (avoids cutting recovery trades)' };
   }
-  // 已保本（SL 已 ≥ entry 方向）→ 唔需要動
+  // 已保本（SL 已涵蓋雙邊手續費保護位）→ 唔需要動
   const sl = typeof i.currentStopLoss === 'number' && Number.isFinite(i.currentStopLoss) ? i.currentStopLoss : null;
   // 毒值/未知現有 SL → 唔郁（唔知而家 SL 幾多, 唔可以盲 overwrite——HL 同步錯位會 real loss）
   if (i.currentStopLoss !== null && i.currentStopLoss !== undefined) {
@@ -64,12 +66,13 @@ export function shouldApplyBreakeven(i: BreakevenInput): BreakevenResult {
       return { shouldMove: false, newStopLoss: null, reason: 'invalid current SL — cannot blind-overwrite' };
     }
   }
-  if (i.side === 'buy' && sl !== null && sl >= entry) {
-    return { shouldMove: false, newStopLoss: null, reason: 'SL already at/above entry (protected)' };
+  const roundTripFeeBuffer = 2 * HL_TAKER_FEE_RATE;
+  const newSL = entry * (1 + (i.side === 'buy' ? 1 : -1) * roundTripFeeBuffer);
+  if (i.side === 'buy' && sl !== null && sl >= newSL) {
+    return { shouldMove: false, newStopLoss: null, reason: 'SL already at/above fee-adjusted breakeven (protected)' };
   }
-  if (i.side === 'sell' && sl !== null && sl <= entry) {
-    return { shouldMove: false, newStopLoss: null, reason: 'SL already at/below entry (protected)' };
+  if (i.side === 'sell' && sl !== null && sl <= newSL) {
+    return { shouldMove: false, newStopLoss: null, reason: 'SL already at/below fee-adjusted breakeven (protected)' };
   }
-  const newSL = i.side === 'buy' ? entry : entry;
-  return { shouldMove: true, newStopLoss: newSL, reason: `breakeven: profit ${(profit * 100).toFixed(1)}% (peak ${(peak * 100).toFixed(1)}%) — SL to entry (保本)` };
+  return { shouldMove: true, newStopLoss: newSL, reason: `breakeven: profit ${(profit * 100).toFixed(1)}% (peak ${(peak * 100).toFixed(1)}%) — SL to fee-adjusted entry (保本含雙邊手續費)` };
 }
