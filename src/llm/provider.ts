@@ -12,6 +12,10 @@ export interface LLMRequest {
   maxTokens?: number;
   model?: string;
   stream?: boolean;
+  /** Output format requested from provider: 'json' (default for structured agents) or 'text' (prose debate). */
+  responseFormat?: 'json' | 'text';
+  /** Per-chunk silence timeout when streaming (default 30_000 ms). */
+  streamIdleTimeoutMs?: number;
   timeoutMs?: number;
 }
 

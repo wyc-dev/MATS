@@ -7,15 +7,7 @@ import type { LLMProvider, LLMRequest, LLMResponse } from './provider.ts';
 
 const log = rootLogger;
 
-// Default model mapping by temperature
-const TEMP_MODEL_MAP: Array<[number, string]> = [
-  [0.0, 'deepseek-v4-flash:0731-cloud'],
-  [1.0, 'deepseek-v4-flash:0731-cloud'],
-];
-
-function suggestModel(temperature: number): string {
-  return config.ollama.modelDefault;
-}
+const STREAM_IDLE_TIMEOUT_MS = 30_000;
 
 // v2.0.77: Model-aware context window (num_ctx) sent to Ollama.
 // Ollama allocates this many tokens of KV cache per request. Setting it too
@@ -88,7 +80,9 @@ export class OllamaProvider implements LLMProvider {
    *  v2.0.770: raised from 4 to 6 — SE (System Engineer) now runs on every loss
    *  and competes with the 8 trading agents for slots. 6 slots gives enough
    *  headroom for SE + 4-5 agents to run concurrently without slot starvation. */
-  private activeRequests = 0;
+  /** Per-request slot map keyed by opaque symbol token so out-of-order completions
+   *  never pop another active request's timestamp. */
+  private activeSlots = new Map<symbol, number>();
   private readonly maxConcurrentRequests = 6;
 
   // ── Circuit breaker ──
@@ -149,47 +143,41 @@ export class OllamaProvider implements LLMProvider {
    *  exceeded their own timeout + a grace buffer — this guards against slot
    *  leaks where a fetch hung without the AbortController firing (rare but
    *  possible on network stalls), which would permanently occupy a slot. */
-  private async acquireSlot(): Promise<void> {
-    // Reclaim leaked slots: if activeRequests > 0 but the oldest slot was
-    // acquired more than (requestTimeout + 60s) ago, it's almost certainly
-    // leaked (the request should have timed out by now). Decrement to recover.
+  private async acquireSlot(): Promise<symbol> {
     this.reclaimLeakedSlots();
 
     const deadline = Date.now() + OllamaProvider.SLOT_ACQUIRE_TIMEOUT_MS;
-    while (this.activeRequests >= this.maxConcurrentRequests) {
+    while (this.activeSlots.size >= this.maxConcurrentRequests) {
       if (Date.now() >= deadline) {
         throw new Error(`Ollama slot acquisition timed out after ${OllamaProvider.SLOT_ACQUIRE_TIMEOUT_MS}ms (all ${this.maxConcurrentRequests} slots busy)`);
       }
       await new Promise(r => setTimeout(r, 500 + Math.random() * 500));
-      // Re-check for leaked slots periodically while waiting.
       this.reclaimLeakedSlots();
     }
-    this.activeRequests++;
-    this.slotAcquiredAt.push(Date.now());
+    const token = Symbol('ollama-slot');
+    this.activeSlots.set(token, Date.now());
+    return token;
   }
 
-  /** Timestamps of when each active slot was acquired (for leak detection). */
-  private slotAcquiredAt: number[] = [];
   /** A slot held longer than this is considered leaked and reclaimed. */
   private static readonly SLOT_LEAK_MS = 90_000; // 90s (45s timeout + 45s grace)
 
   private reclaimLeakedSlots(): void {
     const now = Date.now();
     let reclaimed = 0;
-    while (this.slotAcquiredAt.length > 0 && (now - this.slotAcquiredAt[0]!) > OllamaProvider.SLOT_LEAK_MS) {
-      this.slotAcquiredAt.shift();
-      this.activeRequests = Math.max(0, this.activeRequests - 1);
-      reclaimed++;
+    for (const [token, startedAt] of this.activeSlots) {
+      if ((now - startedAt) > OllamaProvider.SLOT_LEAK_MS) {
+        this.activeSlots.delete(token);
+        reclaimed++;
+      }
     }
     if (reclaimed > 0) {
       log.warn(`Ollama reclaimed ${reclaimed} leaked slot(s) (held > ${OllamaProvider.SLOT_LEAK_MS}ms)`);
     }
   }
 
-  private releaseSlot(): void {
-    this.activeRequests = Math.max(0, this.activeRequests - 1);
-    // Pop the oldest acquired timestamp (FIFO — first acquired is first released).
-    if (this.slotAcquiredAt.length > 0) this.slotAcquiredAt.shift();
+  private releaseSlot(token: symbol): void {
+    this.activeSlots.delete(token);
   }
 
   async isAvailable(): Promise<boolean> {
@@ -217,27 +205,82 @@ export class OllamaProvider implements LLMProvider {
    * (fallback 曾漏 `num_predict` → 平台預設(128/2048)喺停運窗口批量截斷 JSON;
    *  亦漏 `think: false` → thinking model 細 budget 回吐空 content)。
    */
-  private buildChatRequestBody(request: LLMRequest, model: string) {
-    return {
+  private buildChatRequestBody(request: LLMRequest, model: string): Record<string, unknown> {
+    const body: Record<string, unknown> = {
       model,
       messages: request.messages.map((m) => ({ role: m.role, content: m.content })),
-      // Disable thinking for cloud models so they output JSON directly without
-      // chain-of-thought reasoning eating the output budget.
       think: false,
       options: {
         temperature: request.temperature,
-        // v2.0.77: Model-aware context window (GLM-5.2 1M; other cloud 256k; local 8192)
         num_ctx: getNumCtxForModel(model),
-        // v2.0.208: explicit num_predict — without this Ollama default (often 128/2048)
-        // truncates long multi-symbol JSON. Cloud API rejects -1; must be positive.
         num_predict: Math.max(1, Math.floor(request.maxTokens ?? 8192)),
       },
-      // v2.0.870-P18: provider-level JSON mode — Ollama /api/chat 原生支援
-      // format:'json',保證 content 係 valid JSON(實測 deepseek-v4-flash
-      // done_reason=stop + parse OK;thinking 放獨立 field 唔受影響)。
-      // 終止 markdown fence/前後散文導致嘅 parse fallback(→全 HOLD 失血)。
-      format: 'json',
-      stream: false,
+      stream: Boolean(request.stream),
+    };
+    // Only request JSON mode when caller expects JSON; prose debates pass responseFormat: 'text'.
+    if ((request.responseFormat ?? 'json') === 'json') {
+      body['format'] = 'json';
+    }
+    return body;
+  }
+
+  private async readStreamedResponse(
+    response: Response,
+    controller: AbortController,
+    idleTimeoutMs: number,
+  ): Promise<Record<string, unknown>> {
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let content = '';
+    let thinking = '';
+    let model = '';
+    let doneReason: unknown = true;
+    let promptEvalCount: number | undefined;
+    let evalCount: number | undefined;
+
+    let idleTimer = setTimeout(() => controller.abort(), idleTimeoutMs);
+    const bumpIdle = () => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => controller.abort(), idleTimeoutMs);
+    };
+
+    const consumeLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      const chunk = JSON.parse(trimmed) as Record<string, unknown>;
+      if (typeof chunk['model'] === 'string') model = chunk['model'];
+      const msg = chunk['message'] as Record<string, unknown> | undefined;
+      if (typeof msg?.['content'] === 'string') content += msg['content'];
+      if (typeof msg?.['thinking'] === 'string') thinking += msg['thinking'];
+      if (chunk['done_reason'] !== undefined) doneReason = chunk['done_reason'];
+      if (typeof chunk['prompt_eval_count'] === 'number') promptEvalCount = chunk['prompt_eval_count'];
+      if (typeof chunk['eval_count'] === 'number') evalCount = chunk['eval_count'];
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bumpIdle();
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+        for (const line of lines) consumeLine(line);
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) consumeLine(buffer);
+    } finally {
+      clearTimeout(idleTimer);
+    }
+
+    return {
+      model,
+      message: { role: 'assistant', content, ...(thinking ? { thinking } : {}) },
+      done: true,
+      done_reason: doneReason,
+      ...(promptEvalCount !== undefined ? { prompt_eval_count: promptEvalCount } : {}),
+      ...(evalCount !== undefined ? { eval_count: evalCount } : {}),
     };
   }
 
@@ -260,18 +303,17 @@ export class OllamaProvider implements LLMProvider {
     const FALLBACK_MODELS = ['deepseek-v4-flash:0731-cloud', 'kimi-k2.6:cloud', 'glm-5.2:cloud'];
 
     // Acquire concurrency slot to avoid ephemeral port exhaustion.
-    // acquireSlot() now fails fast after SLOT_ACQUIRE_TIMEOUT_MS instead of
-    // busy-waiting indefinitely behind slow requests.
-    await this.acquireSlot();
+    const slotToken = await this.acquireSlot();
 
     try {
       for (let attempt = 0; attempt <= maxRetries; attempt++) {
         const body = this.buildChatRequestBody(request, model);
 
-        log.debug(`Ollama chat: model=${model} think=false temp=${request.temperature}`);
+        log.debug(`Ollama chat: model=${model} fmt=${request.responseFormat ?? 'json'} stream=${Boolean(request.stream)} think=false temp=${request.temperature}`);
 
         const controller = new AbortController();
         const timeoutMs = request.timeoutMs ?? 30_000;
+        const idleTimeoutMs = request.streamIdleTimeoutMs ?? STREAM_IDLE_TIMEOUT_MS;
         const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
         try {
@@ -298,7 +340,9 @@ export class OllamaProvider implements LLMProvider {
           throw new Error(`Ollama API error ${response.status}: ${errorText}`);
         }
 
-        const data = (await response.json()) as Record<string, unknown>;
+        const data = (request.stream && response.body
+          ? await this.readStreamedResponse(response, controller, idleTimeoutMs)
+          : await response.json()) as Record<string, unknown>;
         const latencyMs = Math.round(performance.now() - startTime);
 
         // ── Content extraction ──
@@ -436,7 +480,7 @@ export class OllamaProvider implements LLMProvider {
         }
       }
     } finally {
-      this.releaseSlot();
+      this.releaseSlot(slotToken);
     }
 
     this.recordFailure();

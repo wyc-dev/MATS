@@ -2298,23 +2298,28 @@ export class HACPEngine {
   private async runAdversarialForCycle(marketStateDesc: string, symbol: string): Promise<void> {
     try {
       const provider = getActiveProvider();
-      const llm = async (system: string, _user: string): Promise<string> => {
+      const llm = async (system: string, user: string): Promise<string> => {
         const r = await provider.chat({
-          messages: [{ role: 'system', content: system }],
+          messages: [
+            { role: 'system', content: system },
+            { role: 'user', content: user || 'Deliver your concise, evidence-based argument.' },
+          ],
           model: process.env['HACP_ADVERSARIAL_MODEL'] || undefined,
           temperature: 0.2,
+          responseFormat: 'text',
           timeoutMs: 45_000,
         });
         return r?.content ?? '';
       };
       const input = this.buildAdversarialInput(marketStateDesc, symbol);
-      const result = await runAdversarialDebate(llm, input, this.adversarialRounds(), 30_000);
+      const result = await runAdversarialDebate(llm, input, this.adversarialRounds(), 35_000);
       this.adversarialResult = result;
-      // Commit detection: the debate's decisive side (Bull or Bear) with a rating.
+      // Symmetric commit detection: reject non-committal / hold / abstain phrasing equally for both Bull and Bear.
+      const NON_COMMIT_RE = /\b(hold|avoid\s+(?:the\s+|a\s+)?(?:trade|position|entry|buying|selling|long|short)|stay\s+out|no\s+trade|no\s+(?:bull|bear)\s+case|not\s+(?:buying|selling|shorting))\b/i;
       const bullT = result.bullRationale.toLowerCase();
       const bearT = result.bearRationale.toLowerCase();
-      const bullStrong = bullT.length > 80 && !/(hold|avoid|stay out|no trade|not buying)/i.test(bullT);
-      const bearStrong = bearT.length > 80;
+      const bullStrong = bullT.length > 80 && !NON_COMMIT_RE.test(bullT);
+      const bearStrong = bearT.length > 80 && !NON_COMMIT_RE.test(bearT);
       if (bullStrong && !bearStrong) {
         this.adversarialCommit = { side: 'buy', rating: 'Overweight', strength: 0.6 };
       } else if (bearStrong && !bullStrong) {
@@ -2362,17 +2367,21 @@ export class HACPEngine {
   private async runRiskStanceForCycle(marketStateDesc: string, symbol: string): Promise<void> {
     try {
       const provider = getActiveProvider();
-      const llm = async (system: string, _user: string): Promise<string> => {
+      const llm = async (system: string, user: string): Promise<string> => {
         const r = await provider.chat({
-          messages: [{ role: 'system', content: system }],
+          messages: [
+            { role: 'system', content: system },
+            { role: 'user', content: user || 'Deliver your concise, evidence-based risk assessment.' },
+          ],
           model: process.env['HACP_ADVERSARIAL_MODEL'] || undefined,
           temperature: 0.2,
+          responseFormat: 'text',
           timeoutMs: 45_000,
         });
         return r?.content ?? '';
       };
       const input = { symbol, tradePlan: marketStateDesc.slice(0, 2500), analystContext: marketStateDesc.slice(0, 4000) };
-      this.riskStanceResult = await runRiskStanceDebate(llm, input, 1, 30_000);
+      this.riskStanceResult = await runRiskStanceDebate(llm, input, 1, 35_000);
       log.info(`[RiskStance] disagreement=${this.riskStanceResult.disagreement} aggressive=${this.riskStanceResult.aggressive.length}c conservative=${this.riskStanceResult.conservative.length}c neutral=${this.riskStanceResult.neutral.length}c`);
     } catch (e) {
       log.warn(`[RiskStance] skipped (non-critical): ${e instanceof Error ? e.message : String(e)}`);
