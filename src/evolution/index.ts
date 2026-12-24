@@ -841,7 +841,7 @@ export class EvolutionOrchestrator {
       version: 1,
       parentVersion: null,
       label: 'baseline-v1',
-      promptRevision: options?.initialPromptRevision ?? 'prompt-v0-baseline',
+      promptRevision: options?.initialPromptRevision ?? 'prompt-v1-quant-redesign',
       createdAt: Date.now(),
       params: defaultGenomeParams(),
       sourceCandidateId: null,
