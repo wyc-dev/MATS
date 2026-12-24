@@ -117,6 +117,18 @@ export interface ArchitectureResponse {
     }>;
   };
   replyGuard: ReplyGuardSummary | null;
+  evolution?: {
+    activeVersion: number;
+    promptRevision: string;
+    episodeCount: number;
+    episodeDim: number;
+    externalVectorDb: boolean;
+    cliConcurrency: {
+      maxConcurrency: number;
+      active: number;
+      queued: number;
+    };
+  };
   defaultProvider: LLMProviderType;
   defaultModel: string;
   telemetry: {
@@ -225,4 +237,64 @@ export interface APIData {
     }>;
   } | null;
   systemPaused?: boolean;
+}
+
+export interface StrategyGenome {
+  version: number;
+  parentVersion: number | null;
+  label: string;
+  promptRevision: string;
+  createdAt: number;
+  params: Record<string, number>;
+  sourceCandidateId: string | null;
+  status: 'active' | 'superseded' | 'rolled_back';
+}
+
+export interface EvolutionLedgerEntry {
+  ts: number;
+  event: 'proposed' | 'evaluated_pass' | 'rejected' | 'shadow_started' | 'promoted' | 'auto_rollback' | 'manual_rollback';
+  candidateId?: string;
+  fromVersion: number;
+  toVersion: number;
+  summary: string;
+}
+
+export interface EvolutionStateResponse {
+  activeGenome: StrategyGenome;
+  genomeHistory: StrategyGenome[];
+  safetyRails: Record<string, { min: number; max: number; default: number }>;
+  immutableInvariants: string[];
+  rollbackPolicy: {
+    minLiveTrades: number;
+    minMeanReturnBps: number;
+    maxDrawdownPct: number;
+  };
+  minShadowTrades: number;
+  maxCandidateDrawdownPct: number;
+  liveMonitor: {
+    trades: number;
+    wins: number;
+    cumulativeReturnBps: number;
+    currentDrawdownPct: number;
+  };
+  candidates: Array<{
+    id: string;
+    label: string;
+    promptRevision: string;
+    status: string;
+    reason?: string;
+    shadowStats: { trades: number; wins: number; cumulativeReturnBps: number; maxDrawdownPct: number };
+  }>;
+  ledger: EvolutionLedgerEntry[];
+  episodeStore: {
+    count: number;
+    dim: number;
+    maxRecords: number;
+    bySide: { buy: number; sell: number };
+    byRegime: Record<string, number>;
+    avgNetReturnBps: number | null;
+    oldestTs: number | null;
+    newestTs: number | null;
+  };
+  externalVectorDb: boolean;
 }

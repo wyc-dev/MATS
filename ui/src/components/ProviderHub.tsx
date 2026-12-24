@@ -164,10 +164,16 @@ export function ProviderHub({
           </button>
 
           {p.authKind === 'cli_oauth' ? (
-            <button type="button" className="btn btn-sm" onClick={() => setCliModalProvider(p)}>
-              <Terminal size={13} aria-hidden="true" />
-              Login Guide
-            </button>
+            <>
+              <button type="button" className="btn btn-sm" onClick={() => void copyCommand(p.loginCommand ?? '')}>
+                <Copy size={13} aria-hidden="true" />
+                Copy Login
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => setCliModalProvider(p)}>
+                <Terminal size={13} aria-hidden="true" />
+                Guide
+              </button>
+            </>
           ) : (
             <button type="button" className="btn btn-sm" onClick={() => openApiConfig(p)}>
               <KeyRound size={13} aria-hidden="true" />

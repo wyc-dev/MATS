@@ -687,6 +687,101 @@ dialog.modal-dialog::backdrop {
   background: var(--accent);
 }
 
+/* ── Readiness Strip, Equity Spark Chart & Thought Grid ── */
+.readiness-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0.65rem;
+}
+
+.readiness-pill {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  inline-size: 100%;
+  padding: 0.7rem 0.9rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.84rem;
+  text-align: start;
+  cursor: pointer;
+}
+
+.readiness-pill:hover {
+  border-color: var(--accent);
+}
+
+.readiness-pill:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.readiness-text {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.equity-svg {
+  inline-size: 100%;
+  block-size: 9.5rem;
+  display: block;
+}
+
+.equity-zero {
+  stroke: var(--border-strong);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+}
+
+.equity-line {
+  fill: none;
+  stroke-width: 2.25;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.equity-line.pos { stroke: var(--pos); }
+.equity-line.neg { stroke: var(--neg); }
+
+.equity-area.pos { fill: color-mix(in srgb, var(--pos) 16%, transparent); }
+.equity-area.neg { fill: color-mix(in srgb, var(--neg) 16%, transparent); }
+
+.equity-dot.pos { fill: var(--pos); }
+.equity-dot.neg { fill: var(--neg); }
+
+.equity-empty {
+  min-block-size: 7rem;
+  display: grid;
+  place-items: center;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  padding: 1rem;
+  text-align: center;
+  font-size: 0.86rem;
+}
+
+.thought-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: 0.65rem;
+}
+
+.thought-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  padding: 0.7rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

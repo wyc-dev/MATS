@@ -6,6 +6,7 @@ import {
   configureProvider,
   connectEventStream,
   fetchArchitecture,
+  fetchEvolutionState,
   fetchModels,
   fetchProviders,
   getStoredToken,
@@ -14,10 +15,12 @@ import {
   setDefaultProvider,
   setStoredToken,
   testProvider,
+  triggerEvolutionRollback,
 } from './api/client';
 import type {
   APIData,
   ArchitectureResponse,
+  EvolutionStateResponse,
   LLMProviderType,
   ModelsResponse,
   ProvidersResponse,
@@ -60,6 +63,7 @@ export function App() {
   const [providersData, setProvidersData] = useState<ProvidersResponse | null>(null);
   const [modelsData, setModelsData] = useState<ModelsResponse | null>(null);
   const [archData, setArchData] = useState<ArchitectureResponse | null>(null);
+  const [evolutionState, setEvolutionState] = useState<EvolutionStateResponse | null>(null);
   const [tokenModalOpen, setTokenModalOpen] = useState(false);
   const [tokenInput, setTokenInput] = useState(() => getStoredToken());
   const [announcement, setAnnouncement] = useState('');
@@ -93,14 +97,16 @@ export function App() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [prov, mods, arch] = await Promise.all([
+      const [prov, mods, arch, evo] = await Promise.all([
         fetchProviders(handleUnauthorized),
         fetchModels(handleUnauthorized),
         fetchArchitecture(handleUnauthorized),
+        fetchEvolutionState(handleUnauthorized).catch(() => null),
       ]);
       setProvidersData(prov);
       setModelsData(mods);
       setArchData(arch);
+      if (evo) setEvolutionState(evo);
       setErrorBanner(null);
     } catch (err) {
       if (err instanceof ApiAuthError) return;
@@ -110,10 +116,20 @@ export function App() {
 
   useEffect(() => {
     void loadAll();
-    return connectEventStream(
-      (data) => setLive(data),
+    const disconnect = connectEventStream(
+      (data) => {
+        if (!document.hidden) setLive(data);
+      },
       (connected) => setSseConnected(connected),
     );
+    const onVisibility = () => {
+      if (!document.hidden) void loadAll();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      disconnect();
+    };
   }, [loadAll]);
 
   const handleTabKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -169,6 +185,17 @@ export function App() {
   const handleResetAgent = async (role?: string) => {
     await resetAgentModel(role, handleUnauthorized);
     await loadAll();
+  };
+
+  const handleRollback = async (reason: string) => {
+    try {
+      const res = await triggerEvolutionRollback(reason, handleUnauthorized);
+      setEvolutionState(res.state);
+      announce(res.rolledBack ? `Rolled back genome v${res.fromVersion} → v${res.toVersion}` : res.reason);
+      await loadAll();
+    } catch (err) {
+      announce(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleTogglePause = async () => {
@@ -262,7 +289,12 @@ export function App() {
         )}
 
         <div role="tabpanel" aria-labelledby="tab-desk" hidden={activeTab !== 'desk'}>
-          <CommandDesk live={live} providers={providersData} />
+          <CommandDesk
+            live={live}
+            providers={providersData}
+            architecture={archData}
+            onJumpToTab={(tab) => setActiveTab(tab)}
+          />
         </div>
 
         <div role="tabpanel" aria-labelledby="tab-providers" hidden={activeTab !== 'providers'}>
@@ -293,7 +325,12 @@ export function App() {
         </div>
 
         <div role="tabpanel" aria-labelledby="tab-evolution" hidden={activeTab !== 'evolution'}>
-          <EvolutionPanel live={live} architecture={archData} />
+          <EvolutionPanel
+            live={live}
+            architecture={archData}
+            evolutionState={evolutionState}
+            onRollback={handleRollback}
+          />
         </div>
       </main>
 

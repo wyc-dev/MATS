@@ -96,6 +96,19 @@ export function AgentMatrix({
     }
   };
 
+  const handlePinAllHelium = async () => {
+    setBusyRole('preset-helium');
+    try {
+      for (const a of assignments) {
+        await onAssign(a.role, 'antigravity', 'gemini-helium-medium');
+      }
+      setDrafts({});
+      onAnnounce('All 9 agents pinned to Antigravity · gemini-helium-medium');
+    } finally {
+      setBusyRole(null);
+    }
+  };
+
   const statusMap = new Map((live?.agentStatuses ?? []).map((s) => [s.role, s]));
   const debateRounds = live?.debateRounds ?? [];
 
@@ -112,15 +125,25 @@ export function AgentMatrix({
             ). Pin individual specialists without changing global defaults.
           </p>
         </div>
-        <button
-          type="button"
-          className="btn btn-sm"
-          disabled={busyRole === 'all'}
-          onClick={() => void handleResetAll()}
-        >
-          <RotateCcw size={14} aria-hidden="true" />
-          Reset All 9 to Default
-        </button>
+        <div className="row-actions">
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={busyRole === 'preset-helium' || assignments.length === 0}
+            onClick={() => void handlePinAllHelium()}
+          >
+            Preset: All 9 → Helium Medium
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={busyRole === 'all'}
+            onClick={() => void handleResetAll()}
+          >
+            <RotateCcw size={14} aria-hidden="true" />
+            Reset All 9 to Default
+          </button>
+        </div>
       </div>
 
       <div tabIndex={0} role="region" aria-labelledby="agent-matrix-caption" className="table-wrapper">

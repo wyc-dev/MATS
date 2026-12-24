@@ -1,6 +1,7 @@
 import type {
   APIData,
   ArchitectureResponse,
+  EvolutionStateResponse,
   LLMProviderType,
   ModelsResponse,
   ProviderStatus,
@@ -119,6 +120,21 @@ export function resetAgentModel(
 
 export function fetchArchitecture(onUnauth?: () => void): Promise<ArchitectureResponse> {
   return apiRequest<ArchitectureResponse>('/api/architecture', {}, onUnauth);
+}
+
+export function fetchEvolutionState(onUnauth?: () => void): Promise<EvolutionStateResponse> {
+  return apiRequest<EvolutionStateResponse>('/api/evolution/state', {}, onUnauth);
+}
+
+export function triggerEvolutionRollback(
+  reason: string,
+  onUnauth?: () => void,
+): Promise<{ success: boolean; rolledBack: boolean; fromVersion: number; toVersion: number; reason: string; state: EvolutionStateResponse }> {
+  return apiRequest(
+    '/api/evolution/rollback',
+    { method: 'POST', body: JSON.stringify({ reason }) },
+    onUnauth,
+  );
 }
 
 export function postControl(action: 'pause' | 'resume' | 'cycle', onUnauth?: () => void): Promise<unknown> {
