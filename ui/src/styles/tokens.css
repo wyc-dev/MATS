@@ -1,0 +1,116 @@
+/* ─── MATS Design Tokens (Modern Dark/Light Color Scheme) ─── */
+:root {
+  color-scheme: dark light;
+
+  /* Raw dark palette (default institutional trading terminal aesthetic) */
+  --bg-dark: #070b12;
+  --bg-elevated-dark: #0d1420;
+  --surface-dark: #111a2a;
+  --surface-hover-dark: #172338;
+  --border-dark: #22304a;
+  --border-strong-dark: #33486e;
+  --text-dark: #e6edf7;
+  --text-muted-dark: #93a5c2;
+  --accent-dark: #38bdf8;
+  --accent-contrast-dark: #04131d;
+  --pos-dark: #34d399;
+  --neg-dark: #fb7185;
+  --warn-dark: #fbbf24;
+  --info-dark: #60a5fa;
+  --scroll-track-dark: #0b111c;
+  --scroll-thumb-dark: #3b4f73;
+
+  /* Raw light palette */
+  --bg-light: #f4f7fb;
+  --bg-elevated-light: #ffffff;
+  --surface-light: #ffffff;
+  --surface-hover-light: #ecf1f8;
+  --border-light: #cbd5e1;
+  --border-strong-light: #64748b;
+  --text-light: #0f172a;
+  --text-muted-light: #475569;
+  --accent-light: #0369a1;
+  --accent-contrast-light: #ffffff;
+  --pos-light: #047857;
+  --neg-light: #be123c;
+  --warn-light: #b45309;
+  --info-light: #1d4ed8;
+  --scroll-track-light: #e2e8f0;
+  --scroll-thumb-light: #64748b;
+
+  /* Fallback tokens for browsers without light-dark() */
+  --bg: var(--bg-dark);
+  --bg-elevated: var(--bg-elevated-dark);
+  --surface: var(--surface-dark);
+  --surface-hover: var(--surface-hover-dark);
+  --border: var(--border-dark);
+  --border-strong: var(--border-strong-dark);
+  --text: var(--text-dark);
+  --text-muted: var(--text-muted-dark);
+  --accent: var(--accent-dark);
+  --accent-contrast: var(--accent-contrast-dark);
+  --pos: var(--pos-dark);
+  --neg: var(--neg-dark);
+  --warn: var(--warn-dark);
+  --info: var(--info-dark);
+  --scroll-track: var(--scroll-track-dark);
+  --scroll-thumb: var(--scroll-thumb-dark);
+
+  @media (prefers-color-scheme: light) {
+    --bg: var(--bg-light);
+    --bg-elevated: var(--bg-elevated-light);
+    --surface: var(--surface-light);
+    --surface-hover: var(--surface-hover-light);
+    --border: var(--border-light);
+    --border-strong: var(--border-strong-light);
+    --text: var(--text-light);
+    --text-muted: var(--text-muted-light);
+    --accent: var(--accent-light);
+    --accent-contrast: var(--accent-contrast-light);
+    --pos: var(--pos-light);
+    --neg: var(--neg-light);
+    --warn: var(--warn-light);
+    --info: var(--info-light);
+    --scroll-track: var(--scroll-track-light);
+    --scroll-thumb: var(--scroll-thumb-light);
+  }
+
+  @supports (color: light-dark(white, black)) {
+    --bg: light-dark(var(--bg-light), var(--bg-dark));
+    --bg-elevated: light-dark(var(--bg-elevated-light), var(--bg-elevated-dark));
+    --surface: light-dark(var(--surface-light), var(--surface-dark));
+    --surface-hover: light-dark(var(--surface-hover-light), var(--surface-hover-dark));
+    --border: light-dark(var(--border-light), var(--border-dark));
+    --border-strong: light-dark(var(--border-strong-light), var(--border-strong-dark));
+    --text: light-dark(var(--text-light), var(--text-dark));
+    --text-muted: light-dark(var(--text-muted-light), var(--text-muted-dark));
+    --accent: light-dark(var(--accent-light), var(--accent-dark));
+    --accent-contrast: light-dark(var(--accent-contrast-light), var(--accent-contrast-dark));
+    --pos: light-dark(var(--pos-light), var(--pos-dark));
+    --neg: light-dark(var(--neg-light), var(--neg-dark));
+    --warn: light-dark(var(--warn-light), var(--warn-dark));
+    --info: light-dark(var(--info-light), var(--info-dark));
+    --scroll-track: light-dark(var(--scroll-track-light), var(--scroll-track-dark));
+    --scroll-thumb: light-dark(var(--scroll-thumb-light), var(--scroll-thumb-dark));
+  }
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  scrollbar-color: var(--scroll-thumb) var(--scroll-track);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+html {
+  accent-color: var(--accent);
+}
