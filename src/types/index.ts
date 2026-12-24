@@ -167,6 +167,11 @@ export interface ConsensusResult {
   roundsUsed: number;
   deadlockResolved: boolean;
   metaAgentOverridden: boolean;
+  /** Non-blocking reply-guard audit on Meta-Agent synthesis output. */
+  replyGuard?: {
+    executionClaim: string | null;
+    unsuppliedFigures: string[];
+  };
   timestamp: number;
 }
 

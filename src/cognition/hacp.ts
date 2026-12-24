@@ -41,6 +41,7 @@ import type { ThesisExperience } from '../evolution/thesis-experience.ts';
 import { runAdversarialDebate, buildBullPrompt, buildBearPrompt, type AdversarialResult } from './adversarial-debate.ts';
 import { buildConflictNotHoldClause, mapRatingToAction } from './rating.ts';
 import { runRiskStanceDebate, buildAggressivePrompt, buildConservativePrompt, buildNeutralPrompt, type RiskStanceResult } from './risk-stance.ts';
+import { executionClaim, unsuppliedFigures } from './reply-guard.ts';
 import { SimilarTradeRetriever, SubtleDiffAnalyzer } from '../evolution/reason-analytics.ts';
 import type { NumericEmbedProvider } from '../evolution/numeric-autoencoder.ts';
 import { computeVectorConditionalWinRate, entryDecisionCondWROptions, formatVectorConditional } from '../evolution/evolution-utils.ts';
@@ -123,6 +124,7 @@ export class HACPEngine {
   private adversarialResult: AdversarialResult | null = null;
   private adversarialCommit: { side: 'buy' | 'sell'; rating: string; strength: number } | null = null;
   private riskStanceResult: RiskStanceResult | null = null;
+  private lastReplyGuard: { executionClaim: string | null; unsuppliedFigures: string[] } | null = null;
   private expActions: ExpAction[] = [];
 
   /**
@@ -1287,6 +1289,20 @@ export class HACPEngine {
     const enhancedMetaContext = `${marketStateDesc}${skepticsContextStr}${emContext ? `\n${emContext}` : ''}${metaConditionalWRBlock}`;
     const metaThought = await this.metaAgent.think(enhancedMetaContext, portfolioDesc, posCtx);
 
+    // Non-blocking reply-guard audit on Meta-Agent synthesis output
+    try {
+      const claim = executionClaim(metaThought.thought ?? '');
+      const unsupplied = unsuppliedFigures(metaThought.thought ?? '', `${enhancedMetaContext}\n${portfolioDesc}`).slice(0, 12);
+      this.lastReplyGuard = { executionClaim: claim, unsuppliedFigures: unsupplied };
+      metaThought.metadata = {
+        ...metaThought.metadata,
+        replyGuard: this.lastReplyGuard,
+      };
+      if (claim || unsupplied.length > 0) {
+        log.warn(`[reply-guard] Meta-Agent flagged: claim=${JSON.stringify(claim)} unsupplied=${unsupplied.length}`);
+      }
+    } catch { /* non-blocking telemetry */ }
+
     const metaProg2 = this.makeAgentProgressList();
     const metaIdx2 = metaProg2.findIndex(p => p.agentRole === 'meta_agent');
     if (metaIdx2 >= 0) { metaProg2[metaIdx2]!.status = 'done'; metaProg2[metaIdx2]!.thought = metaThought.thought; metaProg2[metaIdx2]!.confidence = metaThought.confidence; metaProg2[metaIdx2]!.decision = metaThought.metadata?.['decision'] as TradingDecision | undefined; metaProg2[metaIdx2]!.completedAt = Date.now(); }
@@ -1744,6 +1760,7 @@ export class HACPEngine {
     if (allHold && highConviction >= allThoughts.length - 1 && !metaHasTradingMarketSignal && !(adversarialRan && this.adversarialCommit)) {
       log.info('Skipping debate: unanimous HOLD with high conviction.');
       const consensus = this.buildConsensus(allThoughts, [], true, false, undefined, currentPositions);
+      if (this.lastReplyGuard) consensus.replyGuard = this.lastReplyGuard;
       const adjustments = await this.adjustPositions(constrainedMarketDesc, currentPositions);
       return {
         consensus,
@@ -2224,6 +2241,8 @@ export class HACPEngine {
       vetoed: riskAudit.veto,
       adjustments: positionAdjustments?.length ?? 0,
     });
+
+    if (this.lastReplyGuard) finalConsensus.replyGuard = this.lastReplyGuard;
 
     return {
       consensus: finalConsensus,
@@ -2941,6 +2960,7 @@ export class HACPEngine {
           },
         ],
         temperature: 0.05,
+        agentRole: 'independent_risk_auditor',
         model: this.riskAuditor.resolveModel(),
         // Risk audit is a focused veto check — cap at 30s so a stalled
         // provider cannot block the HACP cycle past its deadline.

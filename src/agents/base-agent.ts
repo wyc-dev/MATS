@@ -189,6 +189,7 @@ RULES:
           },
         ],
         temperature: this.identity.temperature,
+        agentRole: this.identity.role,
         model: this.resolveModel(),
         // v2.0.143: Increased from 45s to 90s — cloud models (DeepSeek V4 Flash)
         // sometimes take 50-70s for complex multi-symbol analysis with news
@@ -371,6 +372,7 @@ RULES:
           },
         ],
         temperature: this.identity.temperature * 0.8,
+        agentRole: this.identity.role,
         model: this.resolveModel(),
         // Debate rounds are shorter than full think(); cap at 30s so a stalled
         // provider cannot drag the debate phase past the HACP deadline.

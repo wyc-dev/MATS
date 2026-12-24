@@ -9,7 +9,25 @@ import { createLogger } from './observability/logger.ts';
 import { tgSignalPusher } from './services/tg-signal.ts';
 // v2.0.42: Import normalizeSymbol for manual close symbol normalization.
 import { normalizeSymbol } from './trading/portfolio.ts';
-import { getAllAgentModels, getAvailableModels, getDynamicAvailableModels, setAgentModel, resetAgentModel, type AgentModelConfig, type ModelDefinition } from './agents/agent-models.ts';
+import {
+  getAllAgentModels,
+  getAllAvailableModels,
+  setAgentModel,
+  resetAgentModel,
+  resetAllAgentModels,
+  type AgentModelConfig,
+  type ModelDefinition,
+} from './agents/agent-models.ts';
+import {
+  getLLMRouter,
+  isValidProviderType,
+  saveProviderApiKey,
+  type LLMProviderType,
+} from './llm/index.ts';
+import { HL_TAKER_FEE_RATE, FUNDING_SETTLEMENT_HOURS } from './trading/cost-model.ts';
+import { RESEARCH_GATES } from './edge/research-gates.ts';
+import { assertBootstrappedSource, selfModEnabled } from './evolution/se-bootstrap-guard.ts';
+import { ALLOWED_PREFIXES, FORBIDDEN_PREFIXES } from './evolution/system-engineer.ts';
 import type { AgentThought, ConsensusResult, DebateRound, Portfolio, MarketState, AgentStatus, CycleProgress, MarketAgentConfig, TopVolumePair, AllSymbolEntry, TradeMode, ExchangeType, HyperliquidAssetType, RiskProfile } from './types/index.ts';
 import type { BacktestResult, BacktestProgress } from './backtest/index.ts';
 
@@ -380,7 +398,13 @@ export class APIServer {
     this.host = (host ?? process.env['API_HOST'] ?? '').trim() || '127.0.0.1';
     this.apiToken = (process.env['MATS_API_TOKEN'] ?? '').trim();
     this.allowedOrigins = buildAllowedOrigins(port);
-    this.uiDir = (process.env['MATS_UI_DIR'] ?? '').trim();
+    const configuredUiDir = (process.env['MATS_UI_DIR'] ?? '').trim();
+    const candidates = [
+      ...(configuredUiDir ? [path.resolve(configuredUiDir)] : []),
+      path.resolve(process.cwd(), 'ui/dist'),
+      path.resolve(import.meta.dirname ?? process.cwd(), '../ui/dist'),
+    ];
+    this.uiDir = candidates.find(p => fs.existsSync(p)) ?? candidates[0] ?? '';
   }
 
   private async readBodyText(req: http.IncomingMessage, maxBytes = MAX_REQUEST_BODY_BYTES): Promise<string> {
@@ -711,6 +735,8 @@ export class APIServer {
       // (always enforced when MATS_API_TOKEN is set or bound to a non-loopback host).
       const isSensitiveGet =
         pathname.startsWith('/api/settings/') ||
+        pathname === '/api/providers' ||
+        pathname === '/api/architecture' ||
         pathname === '/api/tg-signal' ||
         pathname === '/api/trades' ||
         pathname === '/api/portfolio' ||
@@ -898,79 +924,281 @@ export class APIServer {
         return;
       }
 
-      // REST: agent model config
-      if (pathname === '/api/models' && req.method === 'GET') {
-        // v2.0.121: Dynamic model list based on Ollama plan + installed models
-        const ollamaPlan = process.env['OLLAMA_PLAN'] ?? 'auto';
-        const ollamaBaseUrl = process.env['OLLAMA_BASE_URL'] ?? 'http://localhost:11434';
-        const apiKey = process.env['OLLAMA_API_KEY'] ?? '';
-        let effectivePlan = 'Free';
-        try {
-          // Quick check: is Ollama running?
-          const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(), 3000);
-          const tagsRes = await fetch(`${ollamaBaseUrl}/api/tags`, { signal: controller.signal });
-          clearTimeout(timeout);
-          if (tagsRes.ok) {
-            const tagsData = await tagsRes.json() as { models?: Array<{ name: string }> };
-            const hasCloud = tagsData.models?.some(m => m.name.includes(':cloud')) ?? false;
-            if (ollamaPlan && ollamaPlan !== 'auto') effectivePlan = ollamaPlan;
-            else if (apiKey) effectivePlan = 'Pro';
-            else if (hasCloud) effectivePlan = 'Pro';
-            else effectivePlan = 'Free';
-          } else {
-            effectivePlan = 'None';
-          }
-        } catch {
-          effectivePlan = 'None';
-        }
-
-        const dynamicModels = await getDynamicAvailableModels(effectivePlan, ollamaBaseUrl);
+      // ── Multi-Provider AI Auth & Routing APIs ──
+      if (pathname === '/api/providers' && req.method === 'GET') {
+        const router = getLLMRouter();
+        const defaultProvider = router.getDefaultProvider();
+        const providers = await router.getAllProviderStatuses();
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
-          available: dynamicModels,
-          assignments: getAllAgentModels(),
-          plan: effectivePlan,
+          defaultProvider,
+          defaultModel: router.getDefaultModelForProvider(defaultProvider),
+          providers,
+          telemetry: router.getTelemetry(),
         }));
         return;
       }
 
-      // POST: update agent model
-      if (pathname === '/api/models/assign' && req.method === 'POST') {
+      if (pathname === '/api/providers/default' && req.method === 'POST') {
         const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
         if (parsedBody === null) return;
-          try {
-            const { role, model } = parsedBody as { role: string; model: string };
-            const success = setAgentModel(role as any, model);
-            res.writeHead(success ? 200 : 400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({
-              success,
-              assignments: getAllAgentModels(),
-              message: success ? `Model updated for ${role}` : 'Invalid role or model ID',
-            }));
-          } catch (e) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ success: false, message: 'Invalid JSON' }));
-          }
+        const provider = parsedBody['provider'];
+        const defaultModel = parsedBody['defaultModel'];
+        if (!isValidProviderType(provider)) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: 'Invalid provider ID' }));
+          return;
+        }
+        if (defaultModel !== undefined && (typeof defaultModel !== 'string' || /[\r\n]/.test(defaultModel))) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: 'Invalid defaultModel' }));
+          return;
+        }
+        const router = getLLMRouter();
+        router.setDefaultProvider(provider, typeof defaultModel === 'string' ? defaultModel : undefined);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          success: true,
+          defaultProvider: router.getDefaultProvider(),
+          defaultModel: router.getDefaultModelForProvider(provider),
+          assignments: getAllAgentModels(),
+        }));
         return;
       }
 
-      // POST: reset agent model to default
+      if (pathname === '/api/providers/configure' && req.method === 'POST') {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
+        const provider = parsedBody['provider'];
+        if (!isValidProviderType(provider)) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: 'Invalid provider ID' }));
+          return;
+        }
+        const apiKeyRaw = parsedBody['apiKey'];
+        const baseUrlRaw = parsedBody['baseUrl'];
+        const defaultModelRaw = parsedBody['defaultModel'];
+
+        const router = getLLMRouter();
+        try {
+          if (apiKeyRaw !== undefined) {
+            const keyMap: Partial<Record<LLMProviderType, string>> = {
+              openai: 'OPENAI_API_KEY',
+              anthropic: 'ANTHROPIC_API_KEY',
+              gemini: 'GEMINI_API_KEY',
+              ollama: 'OLLAMA_API_KEY',
+            };
+            const envKey = keyMap[provider];
+            if (!envKey) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ success: false, error: `Provider "${provider}" uses official CLI login, not an API key` }));
+              return;
+            }
+            if (typeof apiKeyRaw !== 'string' || /[\r\n]/.test(apiKeyRaw) || apiKeyRaw.trim().startsWith('!')) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ success: false, error: 'Invalid apiKey (newlines and ! prefixes are forbidden)' }));
+              return;
+            }
+            saveProviderApiKey(envKey, apiKeyRaw, true);
+          }
+
+          if (baseUrlRaw !== undefined) {
+            if (provider !== 'ollama' && provider !== 'openai') {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ success: false, error: `baseUrl is only configurable for ollama or openai` }));
+              return;
+            }
+            if (typeof baseUrlRaw !== 'string' || /[\r\n]/.test(baseUrlRaw)) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ success: false, error: 'Invalid baseUrl' }));
+              return;
+            }
+            let parsedUrl: URL;
+            try {
+              parsedUrl = new URL(baseUrlRaw.trim());
+            } catch {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ success: false, error: 'baseUrl must be a valid http/https URL' }));
+              return;
+            }
+            if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ success: false, error: 'baseUrl protocol must be http: or https:' }));
+              return;
+            }
+            router.setProviderBaseUrl(provider, parsedUrl.toString());
+          }
+
+          if (defaultModelRaw !== undefined) {
+            if (typeof defaultModelRaw !== 'string' || defaultModelRaw.trim().length === 0 || /[\r\n]/.test(defaultModelRaw)) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ success: false, error: 'Invalid defaultModel' }));
+              return;
+            }
+            router.setProviderDefaultModel(provider, defaultModelRaw.trim());
+          }
+
+          const probe = await router.testProvider(provider);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            success: true,
+            status: probe.status,
+            assignments: getAllAgentModels(),
+          }));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: err instanceof Error ? err.message : String(err) }));
+        }
+        return;
+      }
+
+      if (pathname === '/api/providers/test' && req.method === 'POST') {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
+        const provider = parsedBody['provider'];
+        if (!isValidProviderType(provider)) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: 'Invalid provider ID' }));
+          return;
+        }
+        const router = getLLMRouter();
+        const result = await router.testProvider(provider);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: result.ok, ...result }));
+        return;
+      }
+
+      // ── Architecture, Safety Rails, & Governance Truth API ──
+      if (pathname === '/api/architecture' && req.method === 'GET') {
+        const router = getLLMRouter();
+        let judgeLayerIntact = false;
+        try {
+          const sePath = path.resolve(process.cwd(), 'src/evolution/system-engineer.ts');
+          if (fs.existsSync(sePath)) {
+            judgeLayerIntact = assertBootstrappedSource(fs.readFileSync(sePath, 'utf-8')) === null;
+          }
+        } catch {
+          judgeLayerIntact = false;
+        }
+
+        let recentRecommendations: Array<Record<string, unknown>> = [];
+        try {
+          const recPath = path.resolve(process.cwd(), 'data/evolution/audit-recommendations.jsonl');
+          if (fs.existsSync(recPath)) {
+            recentRecommendations = fs
+              .readFileSync(recPath, 'utf-8')
+              .split('\n')
+              .filter(Boolean)
+              .slice(-10)
+              .map((line) => {
+                try {
+                  return JSON.parse(line) as Record<string, unknown>;
+                } catch {
+                  return null;
+                }
+              })
+              .filter((item): item is Record<string, unknown> => item !== null)
+              .reverse();
+          }
+        } catch {
+          recentRecommendations = [];
+        }
+
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          execution: {
+            marginMode: process.env['HL_MARGIN_MODE'] === 'cross' ? 'cross' : 'isolated',
+            hlNonceStore: 'monotonic-atomic',
+            cloidPrefix: '0x6d617473',
+            frontendOpenOrders: true,
+            noBlindExchangeRetry: true,
+            costModel: {
+              takerFeeBps: Number((HL_TAKER_FEE_RATE * 10_000).toFixed(2)),
+              fundingSettlementHours: FUNDING_SETTLEMENT_HOURS,
+            },
+          },
+          quant: {
+            givebackCutEnabled: process.env['GIVEBACK_CUT_ENABLE'] === 'true',
+            breakevenProtectionEnabled: process.env['BREAKEVEN_PROTECTION_ENABLE'] === 'true',
+            researchGates: RESEARCH_GATES,
+            halfYearProof: { minWeeks: 20, minWeeklyT: 3 },
+          },
+          governance: {
+            systemEngineerEnabled: process.env['SYSTEM_ENGINEER_ENABLED'] === 'true',
+            systemEngineerSelfMod: selfModEnabled(),
+            systemEngineerAutoCommit: process.env['SYSTEM_ENGINEER_AUTO_COMMIT'] === 'true',
+            judgeLayerIntact,
+            allowedPrefixes: ALLOWED_PREFIXES,
+            forbiddenPrefixes: FORBIDDEN_PREFIXES,
+            recentRecommendations,
+          },
+          replyGuard: this.data?.consensus?.replyGuard ?? null,
+          defaultProvider: router.getDefaultProvider(),
+          defaultModel: router.getDefaultModelForProvider(router.getDefaultProvider()),
+          telemetry: router.getTelemetry(),
+        }));
+        return;
+      }
+
+      // REST: agent model config (all 9 roles across all 7 providers)
+      if (pathname === '/api/models' && req.method === 'GET') {
+        const router = getLLMRouter();
+        const defaultProvider = router.getDefaultProvider();
+        const available = await getAllAvailableModels();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          defaultProvider,
+          defaultModel: router.getDefaultModelForProvider(defaultProvider),
+          available,
+          assignments: getAllAgentModels(),
+        }));
+        return;
+      }
+
+      // POST: update agent model (+ optional provider)
+      if (pathname === '/api/models/assign' && req.method === 'POST') {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
+        const { role, model, provider } = parsedBody as { role?: string; model?: string; provider?: string };
+        if (typeof role !== 'string' || typeof model !== 'string') {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, message: 'role and model are required strings' }));
+          return;
+        }
+        if (provider !== undefined && !isValidProviderType(provider)) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, message: 'Invalid provider ID' }));
+          return;
+        }
+        const success = setAgentModel(
+          role as any,
+          model,
+          provider !== undefined ? (provider as LLMProviderType) : undefined,
+        );
+        res.writeHead(success ? 200 : 400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          success,
+          assignments: getAllAgentModels(),
+          message: success ? `Model updated for ${role}` : 'Invalid role or model ID',
+        }));
+        return;
+      }
+
+      // POST: reset single agent model or all 9 back to inherit default
       if (pathname === '/api/models/reset' && req.method === 'POST') {
         const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
         if (parsedBody === null) return;
-          try {
-            const { role } = parsedBody as { role: string };
-            resetAgentModel(role as any);
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({
-              success: true,
-              assignments: getAllAgentModels(),
-            }));
-          } catch (e) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ success: false, message: 'Invalid JSON' }));
-          }
+        const { role } = parsedBody as { role?: string };
+        if (!role || role === 'all') {
+          resetAllAgentModels();
+        } else {
+          resetAgentModel(role as any);
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          success: true,
+          assignments: getAllAgentModels(),
+        }));
         return;
       }
 

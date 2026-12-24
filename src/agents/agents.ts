@@ -1084,6 +1084,7 @@ OUTPUT — ONLY valid JSON (omit modified* fields when approving as-is):
             },
           ],
           temperature: 0.3,
+          agentRole: 'skeptics',
           model: this.resolveModel(),
           timeoutMs: 60_000,
         });
@@ -1438,6 +1439,7 @@ Stress-test this thesis. Start from APPROVED and only REJECT if you find a speci
           },
         ],
         temperature: 0.3,
+        agentRole: 'skeptics',
         model: this.resolveModel(),
         timeoutMs: 30_000,
       });
@@ -1546,6 +1548,7 @@ Is this thesis STILL valid? Has the market changed in a way that invalidates the
             },
           ],
           temperature: 0.3,
+          agentRole: 'skeptics',
           model: this.resolveModel(),
           timeoutMs: 30_000,
         });
@@ -1642,6 +1645,7 @@ Validate this close decision. Is the reasoning specific and data-driven? Is the 
           },
         ],
         temperature: 0.3,
+        agentRole: 'skeptics',
         model: this.resolveModel(),
         timeoutMs: 30_000,
       });
