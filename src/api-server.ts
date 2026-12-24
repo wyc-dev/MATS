@@ -27,7 +27,9 @@ import {
 import { HL_TAKER_FEE_RATE, FUNDING_SETTLEMENT_HOURS } from './trading/cost-model.ts';
 import { RESEARCH_GATES } from './edge/research-gates.ts';
 import { assertBootstrappedSource, selfModEnabled } from './evolution/se-bootstrap-guard.ts';
+import { getCliConcurrencyStats } from './llm/cli-providers.ts';
 import { ALLOWED_PREFIXES, FORBIDDEN_PREFIXES } from './evolution/system-engineer.ts';
+import type { EvolutionGovernanceState, RollbackResult } from './evolution/index.ts';
 import type { AgentThought, ConsensusResult, DebateRound, Portfolio, MarketState, AgentStatus, CycleProgress, MarketAgentConfig, TopVolumePair, AllSymbolEntry, TradeMode, ExchangeType, HyperliquidAssetType, RiskProfile } from './types/index.ts';
 import type { BacktestResult, BacktestProgress } from './backtest/index.ts';
 
@@ -648,6 +650,17 @@ export class APIServer {
     this.onResetTradeHistory = cb;
   }
 
+  /** Register EvolutionOrchestrator governance state & manual rollback handlers */
+  private onGetEvolutionState: (() => EvolutionGovernanceState) | null = null;
+  private onEvolutionRollback: ((reason: string) => RollbackResult) | null = null;
+  setEvolutionHandlers(
+    getState: () => EvolutionGovernanceState,
+    rollback: (reason: string) => RollbackResult,
+  ): void {
+    this.onGetEvolutionState = getState;
+    this.onEvolutionRollback = rollback;
+  }
+
   /** v2.0.79: Register a callback for resetting paper engine trades */
   setResetPaperTradesHandler(cb: () => void): void {
     this.onResetPaperTrades = cb;
@@ -737,6 +750,7 @@ export class APIServer {
         pathname.startsWith('/api/settings/') ||
         pathname === '/api/providers' ||
         pathname === '/api/architecture' ||
+        pathname === '/api/evolution/state' ||
         pathname === '/api/tg-signal' ||
         pathname === '/api/trades' ||
         pathname === '/api/portfolio' ||
@@ -1133,6 +1147,17 @@ export class APIServer {
             recentRecommendations,
           },
           replyGuard: this.data?.consensus?.replyGuard ?? null,
+          evolution: (() => {
+            const govState = this.onGetEvolutionState?.();
+            return {
+              activeVersion: govState?.activeGenome.version ?? 1,
+              promptRevision: govState?.activeGenome.promptRevision ?? 'prompt-v0-baseline',
+              episodeCount: govState?.episodeStore.count ?? 0,
+              episodeDim: govState?.episodeStore.dim ?? 12,
+              externalVectorDb: false,
+              cliConcurrency: getCliConcurrencyStats(),
+            };
+          })(),
           defaultProvider: router.getDefaultProvider(),
           defaultModel: router.getDefaultModelForProvider(router.getDefaultProvider()),
           telemetry: router.getTelemetry(),
@@ -1284,6 +1309,38 @@ export class APIServer {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ success: true, message: 'Backtest stop requested' }));
         if (this.onBacktestStop) this.onBacktestStop();
+        return;
+      }
+
+      // GET: EvolutionOrchestrator governance state & EpisodeVectorMemory stats
+      if (pathname === '/api/evolution/state' && req.method === 'GET') {
+        if (!this.onGetEvolutionState) {
+          res.writeHead(503, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: 'Evolution governance state unavailable' }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(this.onGetEvolutionState()));
+        return;
+      }
+
+      // POST: manual rollback to parent genome version
+      if (pathname === '/api/evolution/rollback' && req.method === 'POST') {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
+        if (!this.onEvolutionRollback || !this.onGetEvolutionState) {
+          res.writeHead(503, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: 'Evolution rollback handler unavailable' }));
+          return;
+        }
+        const reason = typeof parsedBody['reason'] === 'string' ? parsedBody['reason'] : 'Operator requested rollback';
+        const result = this.onEvolutionRollback(reason);
+        res.writeHead(result.rolledBack ? 200 : 409, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          success: result.rolledBack,
+          ...result,
+          state: this.onGetEvolutionState(),
+        }));
         return;
       }
 

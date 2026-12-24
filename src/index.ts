@@ -56,6 +56,7 @@ function isBuySide(side: unknown): boolean {
 import { safeLeverage } from './trading/position-utils.ts';
 import { PaperTradingEngine, type ExecutionReport } from './trading/paper-engine.ts';
 import { EvolutionOrchestrator } from './evolution/index.ts';
+import { encodeEpisodeFeatures } from './evolution/episode-vector-memory.ts';
 import { savePortfolio, saveDebateHistory, loadDebateHistory, saveEMState, loadEMState } from './evolution/persistence.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -2195,6 +2196,10 @@ class MATSSystem {
         this.evolution.persistState();
         this.pushToAPI();
       });
+      this.apiServer.setEvolutionHandlers(
+        () => this.evolution.getGovernanceState(),
+        (reason) => this.evolution.manualRollback(reason),
+      );
 
       // v2.0.79: Reset paper engine trades
       this.apiServer.setResetPaperTradesHandler(() => {
@@ -5702,6 +5707,47 @@ ${currentPrompt || '(empty — this is the first input)'}`;
       } catch (err) {
         log.warn(`[close-learning] Dynamic vol threshold update failed: ${err instanceof Error ? err.message : String(err)}`);
       }
+
+      // Record into EvolutionOrchestrator's zero-lookahead EpisodeVectorMemory
+      // and check deterministic auto-rollback policy on real closed outcomes.
+      try {
+        const netBps = Number.isFinite(pnlPct) ? pnlPct * 10_000 : 0;
+        const holdMin = trade.openedAt > 0 && trade.closedAt > 0
+          ? Math.max(0, (trade.closedAt - trade.openedAt) / 60_000)
+          : 0;
+        const entryFeats = (trade.entryMarketFeatures ?? {}) as Record<string, number>;
+        const vec = encodeEpisodeFeatures({
+          momentum5m: entryFeats['momentum5m'],
+          momentum15m: entryFeats['momentum15m'],
+          momentum4h: entryFeats['momentum4h'],
+          momentum24h: entryFeats['momentum24h'],
+          volatility: entryFeats['volatility'],
+          fundingRate: entryFeats['fundingRate'],
+          orderBookImbalance: entryFeats['orderBookImbalance'],
+          rangePosition: entryFeats['rangePosition'],
+          atrPct: entryFeats['atrPct'],
+          conviction: entryFeats['conviction'],
+          timestampMs: trade.openedAt || trade.closedAt || Date.now(),
+        });
+        this.evolution.episodeMemory.add({
+          id: String(trade.id || `${safeSymbol}-${trade.closedAt ?? Date.now()}`),
+          timestamp: trade.closedAt ?? Date.now(),
+          symbol: safeSymbol,
+          side: tradeSide,
+          regime: String(trade.regime ?? 'unknown'),
+          vector: Array.from(vec),
+          netReturnBps: netBps,
+          holdMinutes: holdMin,
+          exitReason: String(trade.closeReason ?? 'unknown'),
+          genomeVersion: this.evolution.getActiveGenome().version,
+        });
+        this.evolution.episodeMemory.save();
+        const ddPct = (this.portfolio.getPortfolio().currentDrawdownPct ?? 0) * 100;
+        const rb = this.evolution.recordLivePerformance(netBps, ddPct);
+        if (rb.rolledBack) {
+          log.warn(`🚨 [evolution] AUTO-ROLLBACK v${rb.fromVersion} -> v${rb.toVersion}: ${rb.reason}`);
+        }
+      } catch { /* non-fatal */ }
 
       log.info(`🧬 [close-learning] ${isWin ? '✅ WIN' : '❌ LOSS'} ${trade.side.toUpperCase()} ${symbol} PnL: $${trade.pnl.toFixed(2)} (${(pnlPct * 100).toFixed(1)}%) — all learning mechanisms fed${this.globalConsecutiveLosses > 0 ? ` (consecutive losses: ${this.globalConsecutiveLosses})` : ''}`);
     } catch (err) {
