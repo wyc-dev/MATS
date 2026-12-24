@@ -129,6 +129,32 @@ export async function hlRateLimitedFetch(
 }
 
 /**
+ * Rate-limited fetch for NON-IDEMPOTENT Hyperliquid /exchange mutations.
+ * Acquires the global rate-limit slot and enforces an AbortController timeout,
+ * but NEVER blind-retries on timeout, network error, or non-429 status — so
+ * callers reconcile exchange state instead of risking duplicate orders.
+ */
+export async function hlExchangeFetch(
+  url: string,
+  options?: RequestInit,
+  timeoutMs: number = 15000,
+): Promise<Response> {
+  await acquire();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    if (res.status === 429) {
+      cooldownUntil = Date.now() + 2000;
+      log.warn(`HL exchange 429 for ${url.split('/').pop() ?? url} — global cooldown 2000ms (no blind retry)`);
+    }
+    return res;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * Rate-limited fetch that returns parsed JSON.
  * Convenience wrapper for the common pattern: fetch → json.
  */

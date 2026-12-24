@@ -7,7 +7,18 @@
 
 import { v4 as uuidv4 } from 'uuid';
 import { createLogger } from '../observability/logger.ts';
-import { hlRateLimitedFetch } from '../utils/hl-global-limiter.ts';
+import { hlRateLimitedFetch, hlExchangeFetch } from '../utils/hl-global-limiter.ts';
+import {
+  numberToPlainDecimal,
+  roundPrice,
+  roundSize,
+  triggerMarketLimitPrice,
+  type RoundingDirection,
+} from './hl-rounding.ts';
+import { hlNonceStore } from './hl-nonce.ts';
+import { HL_TAKER_FEE_RATE } from './cost-model.ts';
+import { HL_STOP_LOSS_BPS } from '../risk/volatility-protection.ts';
+import { halfInitialMarginBps, safePerpLeverage } from '../risk/perp-leverage-safety.ts';
 import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { encode as msgpackEncode } from '@msgpack/msgpack';
@@ -80,15 +91,29 @@ function stripTrailingZeros(s: string): string {
   return s.replace(/0+$/, '').replace(/\.$/, '');
 }
 
-function formatPrice(price: number, _decimals?: number): string {
-  let decimals: number;
-  if (price >= 10000) decimals = 0;
-  else if (price >= 1000) decimals = 1;
-  else if (price >= 100) decimals = 2;
-  else if (price >= 10) decimals = 3;
-  else if (price >= 1) decimals = 4;
-  else decimals = 6;
-  return stripTrailingZeros(price.toFixed(decimals));
+/** Prefix for all Hyperliquid client order IDs (cloid) placed by MATS: ASCII "mats". */
+const MATS_CLOID_PREFIX = '0x6d617473';
+const SLTP_DEDUP_REL_TOLERANCE = 0.0005; // 5 bps
+
+function makeMatsCloid(): string {
+  return `${MATS_CLOID_PREFIX}${uuidv4().replace(/-/g, '').slice(0, 24)}`;
+}
+
+function isMatsCloid(cloid?: string): boolean {
+  return typeof cloid === 'string' && cloid.toLowerCase().startsWith(MATS_CLOID_PREFIX);
+}
+
+function within5Bps(a: number, b: number): boolean {
+  return Math.abs(a - b) / Math.max(Math.abs(a), Math.abs(b), 1e-12) < SLTP_DEDUP_REL_TOLERANCE;
+}
+
+/**
+ * Format a perpetual price according to Hyperliquid's exact tick rules
+ * (<= 5 significant figures AND <= 6 - szDecimals decimal places, integer
+ * exception preserved, trailing zeros stripped, no scientific notation).
+ */
+function formatPriceForAsset(price: number, szDecimals: number, direction: RoundingDirection): string {
+  return roundPrice(numberToPlainDecimal(price), { kind: 'perp', szDecimals, direction });
 }
 
 /** Compute the action hash: keccak256(msgpack(action) + nonce + vault_flag) */
@@ -288,6 +313,12 @@ export class HyperliquidEngine implements RealTradingEngine {
    *  pending for 15 seconds (HL typically processes in < 2s). */
   private pendingOrders: Map<string, { sl?: number; tp?: number; ts: number }> = new Map();
   private readonly PENDING_TTL_MS = 15_000;
+  /** Exchange order IDs placed by this process (fallback ownership check alongside cloid). */
+  private ownedOrderIds: Set<number> = new Set();
+
+  private isMatsOrder(o: { oid: number; cloid?: string }): boolean {
+    return isMatsCloid(o.cloid) || this.ownedOrderIds.has(o.oid);
+  }
 
   constructor(walletAddress: string, privateKeyHex: string) {
     this.walletAddress = walletAddress;
@@ -804,7 +835,11 @@ export class HyperliquidEngine implements RealTradingEngine {
    * HL uses per-asset leverage settings — the order itself doesn't specify leverage.
    * If we don't call this, HL uses the account's default (which may be 40x).
    */
-  async updateLeverage(symbol: string, leverage: number, isCross: boolean = true): Promise<boolean> {
+  async updateLeverage(
+    symbol: string,
+    leverage: number,
+    isCross: boolean = process.env['HL_MARGIN_MODE'] === 'cross',
+  ): Promise<boolean> {
     try {
       const asset = await getAssetIndex(symbol);
       if (!asset) {
@@ -819,10 +854,10 @@ export class HyperliquidEngine implements RealTradingEngine {
         leverage,
       };
 
-      const nonce = Date.now();
+      const nonce = hlNonceStore.next();
       const signature = signL1Action(this.privateKeyHex, action, nonce);
 
-      const res = await hlRateLimitedFetch(HL_EXCHANGE_URL, {
+      const res = await hlExchangeFetch(HL_EXCHANGE_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, nonce, signature }),
@@ -848,38 +883,65 @@ export class HyperliquidEngine implements RealTradingEngine {
         return { success: false, error: `Unknown asset: ${order.symbol}. Run meta refresh first.` };
       }
 
-      // v2.0.32: Set leverage on HL before placing the order.
-      // HL uses per-asset leverage settings; without this call, HL uses the
-      // account default (e.g. 40x) instead of the intended leverage.
-      const desiredLeverage = (order.metadata?.['leverage'] as number) ?? 10;
-      if (desiredLeverage !== asset.maxLeverage) {
-        await this.updateLeverage(order.symbol, desiredLeverage, true);
+      const isBuy = order.side === 'buy';
+      const szDecimals = asset.szDecimals;
+      const sltp = this.stopLossTakeProfit.get(order.id as string);
+      const isReduceOnly = order.metadata?.['reduceOnly'] === true || Boolean(sltp);
+
+      // Default to isolated margin unless HL_MARGIN_MODE=cross is explicitly set.
+      // For fresh entries, enforce liquidation-clears-stop safety before sending.
+      if (!isReduceOnly) {
+        const useCross = process.env['HL_MARGIN_MODE'] === 'cross';
+        const rawDesired = Number(order.metadata?.['leverage'] ?? 10);
+        const requestedLeverage = Number.isFinite(rawDesired) && rawDesired >= 1 ? rawDesired : 10;
+        const rawStopBps = Number(order.metadata?.['stopLossBps']);
+        const stopLossBps = Number.isInteger(rawStopBps) && rawStopBps > 0 && rawStopBps < 10_000
+          ? rawStopBps
+          : HL_STOP_LOSS_BPS;
+        const safe = safePerpLeverage({
+          requested: requestedLeverage,
+          maxLeverage: asset.maxLeverage,
+          maintenanceMarginBps: halfInitialMarginBps(asset.maxLeverage),
+          takerFeeBps: Math.ceil(HL_TAKER_FEE_RATE * 10_000),
+          stopLossBps,
+        });
+        if (!safe) {
+          return {
+            success: false,
+            error: `Refused ${order.symbol}: isolated liquidation sits inside ${stopLossBps} bps stop-loss even at 1x leverage`,
+          };
+        }
+        if (safe.lowered !== null) {
+          log.warn(`[placeOrder] Leverage lowered for ${order.symbol}: ${requestedLeverage}x -> ${safe.leverage}x (${safe.lowered})`);
+        }
+        await this.updateLeverage(order.symbol, safe.leverage, useCross);
       }
 
-      const isBuy = order.side === 'buy';
-      const pxDecimals = asset.pxDecimals;
-      const szDecimals = asset.szDecimals;
-
-      // Build order spec
+      // Build order spec with exact Hyperliquid tick/lot rules and MATS cloid
       const orderSpec: Record<string, unknown> = {
         a: asset.index,
         b: isBuy,
-        p: formatPrice(order.price, pxDecimals),
-        s: stripTrailingZeros(order.quantity.toFixed(szDecimals)),
-        r: false,
+        p: formatPriceForAsset(order.price, szDecimals, isBuy ? 'down' : 'up'),
+        s: roundSize(numberToPlainDecimal(order.quantity), szDecimals),
+        r: order.metadata?.['reduceOnly'] === true,
         t: { limit: { tif: 'Ioc' } }, // IOC for market-like execution
+        c: makeMatsCloid(),
       };
 
       // Handle SL/TP orders
-      const sltp = this.stopLossTakeProfit.get(order.id as string);
       if (sltp) {
         const triggerPx = sltp.sl ?? sltp.tp;
         const tpsl = sltp.sl ? 'sl' : 'tp';
         if (triggerPx) {
+          const triggerDir: RoundingDirection = tpsl === 'sl'
+            ? (isBuy ? 'down' : 'up')
+            : (isBuy ? 'up' : 'down');
+          const triggerPxStr = formatPriceForAsset(triggerPx, szDecimals, triggerDir);
+          orderSpec['p'] = triggerMarketLimitPrice(triggerPxStr, isBuy ? 'buy' : 'sell', { kind: 'perp', szDecimals });
           orderSpec['t'] = {
             trigger: {
               isMarket: true,
-              triggerPx: formatPrice(triggerPx, pxDecimals),
+              triggerPx: triggerPxStr,
               tpsl,
             },
           };
@@ -934,7 +996,7 @@ export class HyperliquidEngine implements RealTradingEngine {
         }
 
         if (aggressivePx !== null) {
-          (orderSpec as any).p = formatPrice(aggressivePx, pxDecimals);
+          orderSpec['p'] = formatPriceForAsset(aggressivePx, szDecimals, isBuy ? 'down' : 'up');
         }
       }
 
@@ -945,7 +1007,7 @@ export class HyperliquidEngine implements RealTradingEngine {
         grouping: 'na',
       };
 
-      const nonce = Date.now();
+      const nonce = hlNonceStore.next();
       const signature = signL1Action(this.privateKeyHex, action, nonce);
 
       const payload: Record<string, unknown> = {
@@ -954,7 +1016,7 @@ export class HyperliquidEngine implements RealTradingEngine {
         signature,
       };
 
-      const res = await hlRateLimitedFetch(HL_EXCHANGE_URL, {
+      const res = await hlExchangeFetch(HL_EXCHANGE_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -984,11 +1046,13 @@ export class HyperliquidEngine implements RealTradingEngine {
       // yet — it may never fill. Returning success for resting orders caused
       // phantom paper mirrors to be created without real exchange positions.
       if (status?.filled?.oid) {
+        this.ownedOrderIds.add(status.filled.oid);
         log.info(`Order filled: ${order.side} ${order.quantity} ${order.symbol} oid=${status.filled.oid} avgPx=${status.filled.avgPx}`);
         return { success: true, orderId: String(status.filled.oid) };
       }
 
       if (status?.resting?.oid) {
+        this.ownedOrderIds.add(status.resting.oid);
         log.info(`Order resting (not filled): ${order.side} ${order.quantity} ${order.symbol} oid=${status.resting.oid} — not creating mirror`);
         return { success: false, error: 'Order placed but not filled (resting on book). No position created.' };
       }
@@ -1004,28 +1068,30 @@ export class HyperliquidEngine implements RealTradingEngine {
 
   async cancelOrder(orderId: string, symbol?: string): Promise<boolean> {
     try {
-      // v2.0.32: Use correct asset index for the order's coin.
-      // If symbol is provided, use it; otherwise fall back to positions[0].
-      let assetIdx = 0;
-      if (symbol) {
-        const asset = await getAssetIndex(symbol);
-        assetIdx = asset?.index ?? 0;
-      } else {
-        const positions = await this.getPositions();
-        assetIdx = positions[0]?.symbol
-          ? (await getAssetIndex(positions[0].symbol))?.index ?? 0
-          : 0;
+      if (!symbol) {
+        log.warn(`cancelOrder(${orderId}): refused — symbol is required (never default to BTC/asset 0)`);
+        return false;
+      }
+      const asset = await getAssetIndex(symbol);
+      if (!asset) {
+        log.warn(`cancelOrder(${orderId}): refused — unknown asset ${symbol}`);
+        return false;
+      }
+      const oid = parseInt(orderId, 10);
+      if (!Number.isSafeInteger(oid) || oid <= 0) {
+        log.warn(`cancelOrder(${orderId}): refused — invalid orderId`);
+        return false;
       }
 
       const action = {
         type: 'cancel',
-        cancels: [{ a: assetIdx, o: parseInt(orderId) }],
+        cancels: [{ a: asset.index, o: oid }],
       };
 
-      const nonce = Date.now();
+      const nonce = hlNonceStore.next();
       const signature = signL1Action(this.privateKeyHex, action, nonce);
 
-      const res = await hlRateLimitedFetch(HL_EXCHANGE_URL, {
+      const res = await hlExchangeFetch(HL_EXCHANGE_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, nonce, signature }),
@@ -1062,9 +1128,9 @@ export class HyperliquidEngine implements RealTradingEngine {
         type: 'cancel',
         cancels: [{ a: assetIdx, o: oid }],
       };
-      const nonce = Date.now();
+      const nonce = hlNonceStore.next();
       const signature = signL1Action(this.privateKeyHex, action, nonce);
-      const res = await hlRateLimitedFetch(HL_EXCHANGE_URL, {
+      const res = await hlExchangeFetch(HL_EXCHANGE_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, nonce, signature }),
@@ -1090,11 +1156,16 @@ export class HyperliquidEngine implements RealTradingEngine {
       const asset = await getAssetIndex(symbol);
       if (!asset) return 0;
 
-      // Get open orders for both DEXs
+      // Get open orders for both DEXs — only cancel orders owned by MATS (cloid or tracked oid)
       const openOrders = await this.getOpenOrders();
-      const symbolOrders = openOrders.filter(o =>
+      const symbolAll = openOrders.filter(o =>
         o.coin.toLowerCase() === symbol.toLowerCase()
       );
+      const symbolOrders = symbolAll.filter(o => this.isMatsOrder(o));
+      const skippedManual = symbolAll.length - symbolOrders.length;
+      if (skippedManual > 0) {
+        log.warn(`⏭️ Skipping ${skippedManual} non-MATS open order(s) for ${symbol} (never cancel manual orders)`);
+      }
 
       if (symbolOrders.length === 0) return 0;
 
@@ -1104,9 +1175,9 @@ export class HyperliquidEngine implements RealTradingEngine {
         cancels,
       };
 
-      const nonce = Date.now();
+      const nonce = hlNonceStore.next();
       const signature = signL1Action(this.privateKeyHex, action, nonce);
-      const res = await hlRateLimitedFetch(HL_EXCHANGE_URL, {
+      const res = await hlExchangeFetch(HL_EXCHANGE_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, nonce, signature }),
@@ -1257,16 +1328,20 @@ export class HyperliquidEngine implements RealTradingEngine {
       try {
         const existingOrders = await this.getOpenOrders();
         const closeSide = pos.side === 'buy' ? 'A' : 'B'; // HL: 'A'=Ask(sell), 'B'=Bid(buy). Sell to close long, buy to close short.
-        const myOrders = existingOrders.filter(o =>
+        const symbolSideOrders = existingOrders.filter(o =>
           o.coin.toLowerCase() === pos.symbol.toLowerCase() &&
           o.side === closeSide
         );
+        const myOrders = symbolSideOrders.filter(o => this.isMatsOrder(o));
+        if (symbolSideOrders.length > myOrders.length) {
+          log.warn(`⏭️ Skipping ${symbolSideOrders.length - myOrders.length} non-MATS trigger order(s) for ${pos.symbol}`);
+        }
 
         // Check pending cache first (fast path, no API call needed)
         const pending = this.pendingOrders.get(pos.symbol.toLowerCase());
         if (pending && (Date.now() - pending.ts) < this.PENDING_TTL_MS) {
-          const slMatch = sl === undefined || (pending.sl !== undefined && Math.abs(pending.sl - sl) < 1);
-          const tpMatch = tp === undefined || (pending.tp !== undefined && Math.abs(pending.tp - tp) < 1);
+          const slMatch = sl === undefined || (pending.sl !== undefined && within5Bps(pending.sl, sl));
+          const tpMatch = tp === undefined || (pending.tp !== undefined && within5Bps(pending.tp, tp));
           if (slMatch && tpMatch) {
             log.info(`⏭️ SL/TP pending in local cache for ${pos.symbol} — skipping placement (age=${Date.now() - pending.ts}ms)`);
             skipPlacement = true;
@@ -1274,15 +1349,17 @@ export class HyperliquidEngine implements RealTradingEngine {
         }
 
         if (!skipPlacement) {
-          // Dedup check: if both SL and TP already exist at target prices, skip
-          const slRounded = sl !== undefined ? parseFloat(sl.toFixed(2)) : undefined;
-          const tpRounded = tp !== undefined ? parseFloat(tp.toFixed(2)) : undefined;
-          const hasSL = slRounded !== undefined && myOrders.some(o =>
-            o.triggerPx && Math.abs(parseFloat(o.triggerPx) - slRounded) < 1
-          );
-          const hasTP = tpRounded !== undefined && myOrders.some(o =>
-            o.triggerPx && Math.abs(parseFloat(o.triggerPx) - tpRounded) < 1
-          );
+          // Dedup check: 5 bps relative tolerance (handles sub-dollar and high-priced assets alike)
+          const slTarget = sl;
+          const tpTarget = tp;
+          const hasSL = slTarget !== undefined && slTarget > 0 && myOrders.some(o => {
+            const px = o.triggerPx ? parseFloat(o.triggerPx) : NaN;
+            return Number.isFinite(px) && px > 0 && within5Bps(px, slTarget);
+          });
+          const hasTP = tpTarget !== undefined && tpTarget > 0 && myOrders.some(o => {
+            const px = o.triggerPx ? parseFloat(o.triggerPx) : NaN;
+            return Number.isFinite(px) && px > 0 && within5Bps(px, tpTarget);
+          });
           const slNeeded = sl !== undefined && sl > 0;
           const tpNeeded = tp !== undefined && tp > 0;
           // v2.0.66: Only skip if prices match AND we have at most 2 orders
@@ -1324,22 +1401,28 @@ export class HyperliquidEngine implements RealTradingEngine {
       let slPlaced = !sl; // if no SL needed, consider it "placed"
       let tpPlaced = !tp; // if no TP needed, consider it "placed"
 
+      const closeOrderSide: 'buy' | 'sell' = pos.side === 'buy' ? 'sell' : 'buy';
+      const triggerSizeStr = roundSize(numberToPlainDecimal(pos.quantity), asset.szDecimals);
+
       if (sl && sl > 0) {
+        const slTriggerPx = formatPriceForAsset(sl, asset.szDecimals, pos.side === 'buy' ? 'up' : 'down');
+        const slLimitPx = triggerMarketLimitPrice(slTriggerPx, closeOrderSide, { kind: 'perp', szDecimals: asset.szDecimals });
         const slAction = {
           type: 'order',
           orders: [{
             a: asset.index,
-            b: pos.side === 'buy' ? false : true, // opposite side
-            p: formatPrice(sl, pxDecimals),
-            s: stripTrailingZeros(pos.quantity.toFixed(asset.szDecimals)),
+            b: closeOrderSide === 'buy',
+            p: slLimitPx,
+            s: triggerSizeStr,
             r: true, // reduce-only
-            t: { trigger: { isMarket: true, triggerPx: formatPrice(sl, pxDecimals), tpsl: 'sl' } },
+            t: { trigger: { isMarket: true, triggerPx: slTriggerPx, tpsl: 'sl' } },
+            c: makeMatsCloid(),
           }],
           grouping: 'na',
         };
-        const nonce = Date.now();
+        const nonce = hlNonceStore.next();
         const signature = signL1Action(this.privateKeyHex, slAction, nonce);
-        const slRes = await hlRateLimitedFetch(HL_EXCHANGE_URL, {
+        const slRes = await hlExchangeFetch(HL_EXCHANGE_URL, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: slAction, nonce, signature }),
@@ -1347,31 +1430,35 @@ export class HyperliquidEngine implements RealTradingEngine {
         const slResult = await slRes.json() as { response?: { data?: { statuses?: Array<string | { error: string; resting?: { oid: number } }> } } };
         const slStatus = slResult.response?.data?.statuses?.[0];
         if (slStatus === 'success' || (typeof slStatus === 'object' && slStatus.resting)) {
-          log.info(`✅ SL trigger order placed on HL: ${pos.symbol} @ $${sl.toFixed(2)}`);
+          if (typeof slStatus === 'object' && slStatus.resting?.oid) this.ownedOrderIds.add(slStatus.resting.oid);
+          log.info(`✅ SL trigger order placed on HL: ${pos.symbol} @ $${slTriggerPx} (limit $${slLimitPx})`);
           slPlaced = true;
         } else {
           const errMsg = typeof slStatus === 'object' ? slStatus.error : String(slStatus);
-          log.error(`❌ SL trigger order rejected by HL: ${pos.symbol} @ $${sl.toFixed(2)} — ${errMsg}`);
+          log.error(`❌ SL trigger order rejected by HL: ${pos.symbol} @ $${slTriggerPx} — ${errMsg}`);
           slPlaced = false;
         }
       }
 
       if (tp && tp > 0) {
+        const tpTriggerPx = formatPriceForAsset(tp, asset.szDecimals, pos.side === 'buy' ? 'down' : 'up');
+        const tpLimitPx = triggerMarketLimitPrice(tpTriggerPx, closeOrderSide, { kind: 'perp', szDecimals: asset.szDecimals });
         const tpAction = {
           type: 'order',
           orders: [{
             a: asset.index,
-            b: pos.side === 'buy' ? false : true,
-            p: formatPrice(tp, pxDecimals),
-            s: stripTrailingZeros(pos.quantity.toFixed(asset.szDecimals)),
+            b: closeOrderSide === 'buy',
+            p: tpLimitPx,
+            s: triggerSizeStr,
             r: true,
-            t: { trigger: { isMarket: true, triggerPx: formatPrice(tp, pxDecimals), tpsl: 'tp' } },
+            t: { trigger: { isMarket: true, triggerPx: tpTriggerPx, tpsl: 'tp' } },
+            c: makeMatsCloid(),
           }],
           grouping: 'na',
         };
-        const tpNonce = Date.now() + 1; // different nonce
+        const tpNonce = hlNonceStore.next();
         const tpSig = signL1Action(this.privateKeyHex, tpAction, tpNonce);
-        const tpRes = await hlRateLimitedFetch(HL_EXCHANGE_URL, {
+        const tpRes = await hlExchangeFetch(HL_EXCHANGE_URL, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: tpAction, nonce: tpNonce, signature: tpSig }),
@@ -1379,11 +1466,12 @@ export class HyperliquidEngine implements RealTradingEngine {
         const tpResult = await tpRes.json() as { response?: { data?: { statuses?: Array<string | { error: string; resting?: { oid: number } }> } } };
         const tpStatus = tpResult.response?.data?.statuses?.[0];
         if (tpStatus === 'success' || (typeof tpStatus === 'object' && tpStatus.resting)) {
-          log.info(`✅ TP trigger order placed on HL: ${pos.symbol} @ $${tp.toFixed(2)}`);
+          if (typeof tpStatus === 'object' && tpStatus.resting?.oid) this.ownedOrderIds.add(tpStatus.resting.oid);
+          log.info(`✅ TP trigger order placed on HL: ${pos.symbol} @ $${tpTriggerPx} (limit $${tpLimitPx})`);
           tpPlaced = true;
         } else {
           const errMsg = typeof tpStatus === 'object' ? tpStatus.error : String(tpStatus);
-          log.error(`❌ TP trigger order rejected by HL: ${pos.symbol} @ $${tp.toFixed(2)} — ${errMsg}`);
+          log.error(`❌ TP trigger order rejected by HL: ${pos.symbol} @ $${tpTriggerPx} — ${errMsg}`);
           tpPlaced = false;
         }
       }
@@ -1422,16 +1510,15 @@ export class HyperliquidEngine implements RealTradingEngine {
       const openOrders = await this.getOpenOrders();
       const myOrders = openOrders.filter(o =>
         o.coin.toLowerCase() === symbol.toLowerCase() &&
-        o.side === closeSide
+        o.side === closeSide &&
+        this.isMatsOrder(o)
       );
-      // v2.0.32: Use correct asset index for cancel (not positions[0])
       const asset = await getAssetIndex(symbol);
-      const assetIdx = asset?.index ?? 0;
-      for (const o of myOrders) {
-        await this.cancelOrderWithAsset(assetIdx, o.oid);
-      }
-      if (myOrders.length > 0) {
-        log.info(`🗑️ Cancelled ${myOrders.length} trigger order(s) for ${symbol} (${closeSide} side) before close`);
+      if (asset && myOrders.length > 0) {
+        for (const o of myOrders) {
+          await this.cancelOrderWithAsset(asset.index, o.oid);
+        }
+        log.info(`🗑️ Cancelled ${myOrders.length} MATS trigger order(s) for ${symbol} (${closeSide} side) before close`);
       }
 
       const order: Order = {
@@ -1447,6 +1534,7 @@ export class HyperliquidEngine implements RealTradingEngine {
         createdAt: Date.now(),
         updatedAt: Date.now(),
         agentId: '' as any,
+        metadata: { reduceOnly: true },
       };
 
       const result = await this.placeOrder(order);
@@ -1470,8 +1558,9 @@ export class HyperliquidEngine implements RealTradingEngine {
     tpsl?: string;
     sz: string;
     oid: number;
+    cloid?: string;
   }>> {
-    const allOrders: Array<{ coin: string; side: string; orderType: string; triggerPx?: string; tpsl?: string; sz: string; oid: number }> = [];
+    const allOrders: Array<{ coin: string; side: string; orderType: string; triggerPx?: string; tpsl?: string; sz: string; oid: number; cloid?: string }> = [];
 
     for (const dex of [undefined, 'xyz']) {
       try {
@@ -1488,6 +1577,7 @@ export class HyperliquidEngine implements RealTradingEngine {
           side: string;
           sz: string;
           oid: number;
+          cloid?: string;
           limitPx: string;
           reduceOnly: boolean;
           orderType?: { limit?: { tif: string }; trigger?: { isMarket: boolean; triggerPx: string; tpsl: string } };
@@ -1506,6 +1596,7 @@ export class HyperliquidEngine implements RealTradingEngine {
             tpsl: trigger?.tpsl,
             sz: o.sz,
             oid: o.oid,
+            cloid: o.cloid,
           });
         }
       } catch { /* non-critical */ }
