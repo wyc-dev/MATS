@@ -1,5 +1,5 @@
 // 診斷:MarketStateAggregator 嘅 regime 判斷——唔同 volatility/trend 組合
-import { MarketStateAggregator } from '/Users/y.c./Downloads/mats_backend/src/data/binance-websocket.ts';
+import { MarketStateAggregator } from '../src/data/binance-websocket.ts';
 
 const agg = new MarketStateAggregator();
 

@@ -1,6 +1,6 @@
 // 驗證:六個市場嘅 regime 判斷——修正計劃對每個市場都準確?
-import { MarketStateAggregator } from '/Users/y.c./Downloads/mats_backend/src/data/binance-websocket.ts';
-import { regimeToOrdinal } from '/Users/y.c./Downloads/mats_backend/src/evolution/olr-engine.ts';
+import { MarketStateAggregator } from '../src/data/binance-websocket.ts';
+import { regimeToOrdinal } from '../src/evolution/olr-engine.ts';
 import { execSync } from 'node:child_process';
 
 const agg = new MarketStateAggregator();

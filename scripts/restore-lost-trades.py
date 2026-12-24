@@ -22,7 +22,7 @@ Archive(trade-history-archive.jsonl) 194 筆但 94% exitPrice 有毒(同 BTC 價
 import json, re, os, sys, uuid, datetime
 from collections import Counter
 
-PDF_PATH = '/Users/y.c./Downloads/MATS — Daily PnL (Private).pdf'
+PDF_PATH = os.environ.get('MATS_PNL_PDF_PATH', '')
 ARCHIVE_PATH = 'data/archive/trade-history-archive.jsonl'
 STATE_PATH = 'data/evolution/portfolio-state.json'
 try:

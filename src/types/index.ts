@@ -636,7 +636,7 @@ export interface TradeRecord {
 }
 
 // ─── EXP: Thesis Experience Vector Memory (v2.0.138) ───
-// See /Users/y.c./Downloads/EXP_core_plan.md for the full blueprint.
+// See internal EXP_core_plan.md for the full blueprint.
 // Each closed trade becomes one ThesisExperienceRecord stored in data/exp/trades.jsonl.
 
 /** A single rationale extracted (by LLM) from an entryThesis, plus its embedding vector. */

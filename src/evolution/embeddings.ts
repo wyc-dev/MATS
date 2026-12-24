@@ -1,6 +1,6 @@
 // ─── EXP Embedding Layer (v2.0.138) ───
 // Abstract embedding provider + transformers.js MiniLM production impl + vector math.
-// See /Users/y.c./Downloads/EXP_core_plan.md §4 (方案 B: all-MiniLM-L6-v2, 384-dim).
+// See internal EXP_core_plan.md §4 (方案 B: all-MiniLM-L6-v2, 384-dim).
 //
 // Machine constraint: NEVER use 30B+ local models. MiniLM is 22MB ONNX, CPU-friendly,
 // loaded lazily on warmup() (downloads from HuggingFace CDN on first use).

@@ -1,5 +1,5 @@
 // 測試:並行攞多個 asset 嘅 5m candle——check 係咪成功
-import { candleCache } from '/Users/y.c./Downloads/mats_backend/src/data/candle-cache.ts';
+import { candleCache } from '../src/data/candle-cache.ts';
 
 async function main(): Promise<void> {
   const symbols = ['btc', 'eth', 'silver', 'skhx', 'gold', 'sp500'];

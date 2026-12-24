@@ -505,7 +505,7 @@ MATS 有兩個客戶端，都係「訊號消費者」——後端係唯一嘅訊
 | 客戶端 | 定位 | 執行 | 讀取 |
 |:-------|:-----|:-----|:-----|
 | **mats_app** | Expo React Native 手機 app（官方客戶端） | 用戶喺 app 揀風險等級 + 持倉狀態 → 對應矩陣格 → paper/real 執行 | Supabase `asset_analyses`（1×3 矩陣） |
-| **mats_frontend** | Web 純客戶端（零 AI 運算，獨立 folder `/Users/y.c./Downloads/MATS_Frontend`） | paper = 前端 PaperEngine 計算寫 Supabase；real = 用戶 wallet 自託管簽名（HL API） | Supabase `asset_analyses` + `ui_snapshots`（後端每 cycle clean-snapshot feed，含完整 agent_thoughts）+ 用戶 section（RLS） |
+| **mats_frontend** | Web 純客戶端（零 AI 運算，獨立 repo `MATS_Frontend`） | paper = 前端 PaperEngine 計算寫 Supabase；real = 用戶 wallet 自託管簽名（HL API） | Supabase `asset_analyses` + `ui_snapshots`（後端每 cycle clean-snapshot feed，含完整 agent_thoughts）+ 用戶 section（RLS） |
 
 **核心原則**：
 - 後端每 cycle：HACP 共識 → `asset_analyses`（矩陣）+ `ui_snapshots`（完整 UI 快照，R6 完整 agent_thoughts）→ Supabase

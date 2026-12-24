@@ -31,8 +31,8 @@ COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/src ./src
 COPY --from=builder /app/tsconfig.json ./
 COPY --from=builder /app/ui/dist ./ui/dist
-COPY --from=builder /app/data ./data
-COPY --from=builder /app/.env.example ./.env
+RUN mkdir -p /app/data
+COPY --from=builder /app/.env.example ./.env.example
 
 # Expose API port
 EXPOSE 3456

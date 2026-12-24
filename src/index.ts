@@ -2922,23 +2922,17 @@ ${currentPrompt || '(empty — this is the first input)'}`;
 
       this.apiServer.setUpdateEnvSettingsHandler(async (settings: Record<string, string>) => {
         try {
-          // v2.0.857-fix3-attack (B1/B2/B4): harden the env-write path.
-          //  - ALLOWLIST: only known keys may be written — an attacker posting
-          //    arbitrary keys could overwrite HYPERLIQUID_PRIVATE_KEY etc.
-          //  - KEY SAFE: keys must be alphanumeric+underscore (no regex
-          //    metachars — B1 regex injection could match the wrong line).
-          //  - VALUE SAFE: values must not contain \n/\r (B4 multi-line .env
-          //    injection could append arbitrary env vars).
+          // Security: never allow HTTP clients to overwrite secrets, wallet keys,
+          // service tokens, or inject !command directives into .env.
           const ALLOWED_ENV_KEYS = new Set([
-            'HYPERLIQUID_WALLET_ADDRESS', 'HYPERLIQUID_PRIVATE_KEY',
-            'OLLAMA_API_KEY', 'MASSIVE_API_KEY', 'OLLAMA_PLAN',
-            'TELEGRAM_BOT_API', 'TELEGRAM_CHAT_ID',
-            'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY',
-            'BINANCE_AW_ADDRESS', 'BSTOCKS_ENABLED',
+            'OLLAMA_PLAN',
+            'TELEGRAM_CHAT_ID',
+            'BSTOCKS_ENABLED',
           ]);
           const envPath = path.join(process.cwd(), '.env');
           let envContent = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf-8') : '';
           for (const [rawKey, value] of Object.entries(settings)) {
+            if (typeof value !== 'string') continue;
             // Skip if value is masked (contains ••••) — means user didn't change it
             if (value.includes('••••')) continue;
             // ALLOWLIST + KEY SAFE: reject unknown keys or regex-metachar keys
@@ -2946,9 +2940,9 @@ ${currentPrompt || '(empty — this is the first input)'}`;
               log.warn(`[settings] rejected env key ${JSON.stringify(rawKey)} (not in allowlist / invalid)`);
               continue;
             }
-            // VALUE SAFE: reject newlines (multi-line .env injection)
-            if (/[\r\n]/.test(value)) {
-              log.warn(`[settings] rejected ${rawKey} value containing newline (injection attempt)`);
+            // VALUE SAFE: reject newlines (multi-line .env injection) and !command prefixes
+            if (/[\r\n]/.test(value) || value.trimStart().startsWith('!')) {
+              log.warn(`[settings] rejected ${rawKey} value (newline or !command forbidden)`);
               continue;
             }
             const key = rawKey;
@@ -2963,11 +2957,6 @@ ${currentPrompt || '(empty — this is the first input)'}`;
             process.env[key] = value;
           }
           fs.writeFileSync(envPath, envContent, 'utf-8');
-          // v2.0.857-fix2: if SUPABASE_URL / SERVICE_ROLE_KEY were updated,
-          // re-init the analysis writer immediately (no restart needed).
-          if ('SUPABASE_URL' in settings || 'SUPABASE_SERVICE_ROLE_KEY' in settings) {
-            try { this.analysisWriter.reconfigure(); } catch { /* non-critical */ }
-          }
           log.info('⚙️ Env settings updated from UI Settings modal');
           return { success: true };
         } catch (err) {

@@ -3,25 +3,60 @@
 
 import { z } from 'zod';
 import { config as dotenvConfig } from 'dotenv';
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 
 dotenvConfig();
 
-// v2.0.869-P13(主神 env 安全):resolve !command 值——允許敏感 key(如 private key)
-// 存喺 macOS Keychain,而唔係明文 .env。用法:
-//   HYPERLIQUID_PRIVATE_KEY=!security find-generic-password -ws 'mats-hyperliquid-private-key'
-// 同 models.json 嘅 !command 語法一致。失敗 → 空 string(令 Zod default 生效)。
-// v2.0.869-P13-attack:導出供測試 + sanitize 輸出(只攞第一行——去除內部換行)。
+// Restrict !command resolution strictly to macOS Keychain lookups via execFileSync
+// (no shell interpretation, zero arbitrary command execution).
+const SHELL_META_RE = /[;&|`$><\\()\r\n]/;
+
+function tokenizeKeychainArgs(command: string): string[] | null {
+  const tokens: string[] = [];
+  let current = '';
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    if (quote) {
+      if (ch === quote) quote = null;
+      else current += ch;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (current) {
+        tokens.push(current);
+        current = '';
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (quote) return null;
+  if (current) tokens.push(current);
+  return tokens;
+}
+
 export function resolveCommandValues(env: Record<string, string | undefined> = process.env): void {
   for (const [key, value] of Object.entries(env)) {
     if (typeof value === 'string' && value.startsWith('!') && value.length > 1) {
+      const cmd = value.slice(1).trim();
+      if (!cmd.startsWith('security find-generic-password ') || SHELL_META_RE.test(cmd)) {
+        console.warn(`[config] rejected unsafe !command for ${key} (only shell-free "security find-generic-password" is allowed)`);
+        env[key] = '';
+        continue;
+      }
+      const tokens = tokenizeKeychainArgs(cmd);
+      if (!tokens || tokens.length < 3 || tokens[0] !== 'security' || tokens[1] !== 'find-generic-password') {
+        console.warn(`[config] rejected malformed Keychain !command for ${key}`);
+        env[key] = '';
+        continue;
+      }
       try {
-        const raw = execSync(value.slice(1), { encoding: 'utf-8', timeout: 5000 });
-        // sanitize:只攞第一行(去除內部換行/多行輸出——private key 應該單行)
+        const raw = execFileSync('/usr/bin/security', tokens.slice(1), { encoding: 'utf-8', timeout: 5000 });
         const resolved = raw.split(/\r?\n/)[0]?.trim() ?? '';
         env[key] = resolved;
       } catch (err) {
-        console.warn(`[config] failed to resolve !command for ${key}: ${err instanceof Error ? err.message : String(err)}`);
+        console.warn(`[config] failed to resolve Keychain !command for ${key}: ${err instanceof Error ? err.message : String(err)}`);
         env[key] = '';
       }
     }

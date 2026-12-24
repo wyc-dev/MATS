@@ -1,7 +1,7 @@
 // 驗證:修正計劃(volatility=0 → unknown 0.5)係咪有效?
 // 用「而家嘅市場資訊」——模擬修正後嘅 regime 分布
-import { MarketStateAggregator } from '/Users/y.c./Downloads/mats_backend/src/data/binance-websocket.ts';
-import { regimeToOrdinal } from '/Users/y.c./Downloads/mats_backend/src/evolution/olr-engine.ts';
+import { MarketStateAggregator } from '../src/data/binance-websocket.ts';
+import { regimeToOrdinal } from '../src/evolution/olr-engine.ts';
 
 const agg = new MarketStateAggregator();
 

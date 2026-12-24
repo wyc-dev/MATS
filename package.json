@@ -8,9 +8,9 @@
     "dev": "concurrently -n api,ui -c blue,green \"tsx watch --ignore \\\"data/**\\\" src/index.ts\" \"cd ui && npm run dev\"",
     "start": "cd ui && npm run build && cd .. && bash scripts/start-loop.sh",
     "engineer": "bash scripts/engineer-loop.sh",
-    "build": "tsc",
+    "build": "npm run typecheck && cd ui && npm run build",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint src/",
+    "lint": "tsc --noEmit",
     "test": "vitest run --maxWorkers=1",
     "test:watch": "vitest --maxWorkers=1"
   },

@@ -2,6 +2,7 @@
 // Lightweight HTTP server exposing system state via REST + SSE for the React UI
 
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createLogger } from './observability/logger.ts';
@@ -247,9 +248,71 @@ export interface APIData {
 
 type SSECallback = (data: APIData) => void;
 
+const MAX_REQUEST_BODY_BYTES = 65_536;
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+export function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return LOOPBACK_HOSTS.has(normalized);
+}
+
+export function verifyBearerToken(authHeader: string | undefined, expectedToken: string): boolean {
+  if (!expectedToken || !authHeader) return false;
+  const match = /^Bearer\s+(\S+)$/i.exec(authHeader.trim());
+  if (!match) return false;
+  const provided = Buffer.from(match[1]!, 'utf8');
+  const expected = Buffer.from(expectedToken, 'utf8');
+  if (provided.length !== expected.length) return false;
+  return crypto.timingSafeEqual(provided, expected);
+}
+
+export function resolveStaticFile(rootDir: string, requestPathname: string): { status: 200; filePath: string } | { status: 403 } {
+  const base = path.resolve(rootDir);
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(requestPathname);
+  } catch {
+    return { status: 403 };
+  }
+  const rel = (decoded === '/' ? 'index.html' : decoded).replace(/^\/+/, '');
+  const candidate = path.resolve(base, rel);
+  if (candidate !== base && !candidate.startsWith(base + path.sep)) {
+    return { status: 403 };
+  }
+  if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+    return { status: 200, filePath: candidate };
+  }
+  return { status: 200, filePath: path.resolve(base, 'index.html') };
+}
+
+function buildAllowedOrigins(port: number): Set<string> {
+  const origins = new Set<string>([
+    `http://localhost:5173`,
+    `http://127.0.0.1:5173`,
+    `http://localhost:${port}`,
+    `http://127.0.0.1:${port}`,
+  ]);
+  const extra = process.env['CORS_ALLOWED_ORIGINS'] ?? '';
+  for (const raw of extra.split(',')) {
+    const trimmed = raw.trim();
+    if (trimmed) origins.add(trimmed);
+  }
+  return origins;
+}
+
+class PayloadTooLargeError extends Error {
+  constructor() {
+    super('Payload too large');
+  }
+}
+
 export class APIServer {
   private server: http.Server | null = null;
   private port: number;
+  private host: string;
+  private apiToken: string;
+  private allowedOrigins: Set<string>;
   private sseClients: Set<http.ServerResponse> = new Set();
   private data: APIData | null = null;
   private uiDir: string;
@@ -312,14 +375,83 @@ export class APIServer {
   /** Terminal Agent — user input → LLM integration → Root Command Prompt */
   private onTerminalAgentInput: ((input: string, currentPrompt: string) => Promise<{ success: boolean; prompt?: string; error?: string }>) | null = null;
 
-  constructor(port = 3456) {
+  constructor(port = 3456, host?: string) {
     this.port = port;
+    this.host = (host ?? process.env['API_HOST'] ?? '').trim() || '127.0.0.1';
+    this.apiToken = (process.env['MATS_API_TOKEN'] ?? '').trim();
+    this.allowedOrigins = buildAllowedOrigins(port);
     const possiblePaths = [
       path.resolve(import.meta.dirname ?? process.cwd(), '../ui/dist'),
       path.resolve(process.cwd(), 'ui/dist'),
       path.resolve(process.cwd(), '../ui/dist'),
     ];
     this.uiDir = possiblePaths.find(p => fs.existsSync(p)) ?? possiblePaths[0]!;
+  }
+
+  private async readBodyText(req: http.IncomingMessage, maxBytes = MAX_REQUEST_BODY_BYTES): Promise<string> {
+    const contentLength = Number(req.headers['content-length']);
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      throw new PayloadTooLargeError();
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for await (const chunk of req) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        throw new PayloadTooLargeError();
+      }
+      chunks.push(buf);
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  }
+
+  private async readJsonBody<T>(req: http.IncomingMessage, res: http.ServerResponse, maxBytes = MAX_REQUEST_BODY_BYTES): Promise<T | null> {
+    let raw: string;
+    try {
+      raw = await this.readBodyText(req, maxBytes);
+    } catch (err) {
+      if (err instanceof PayloadTooLargeError) {
+        res.writeHead(413, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: 'Payload too large' }));
+        return null;
+      }
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, error: 'Failed to read request body' }));
+      return null;
+    }
+    if (!raw.trim()) {
+      return {} as T;
+    }
+    const contentType = String(req.headers['content-type'] ?? '').toLowerCase();
+    if (contentType && !contentType.includes('application/json')) {
+      res.writeHead(415, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, error: 'Content-Type must be application/json' }));
+      return null;
+    }
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, message: 'Invalid JSON', error: 'Invalid JSON' }));
+      return null;
+    }
+  }
+
+  private isAuthorized(req: http.IncomingMessage, res: http.ServerResponse): boolean {
+    const authRequired = this.apiToken.length > 0 || !isLoopbackHost(this.host);
+    if (!authRequired) return true;
+    if (this.apiToken.length > 0 && verifyBearerToken(req.headers.authorization, this.apiToken)) {
+      return true;
+    }
+    res.writeHead(401, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      success: false,
+      error: this.apiToken.length > 0
+        ? 'Unauthorized: invalid or missing Bearer token'
+        : 'Unauthorized: MATS_API_TOKEN is required when bound to a non-loopback host',
+    }));
+    return false;
   }
 
   /** Register a callback for graceful shutdown */
@@ -556,14 +688,41 @@ export class APIServer {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
       const pathname = url.pathname;
 
-      // CORS headers
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      // Strict CORS allowlist (never emit wildcard '*')
+      const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+      const originAllowed = !origin || this.allowedOrigins.has(origin);
+      if (origin && originAllowed) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+      }
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
       if (req.method === 'OPTIONS') {
-        res.writeHead(204);
+        res.writeHead(originAllowed ? 204 : 403);
         res.end();
+        return;
+      }
+
+      // Reject cross-origin mutating requests (CSRF / DNS-rebinding protection)
+      const isMutating = MUTATING_METHODS.has(req.method ?? '');
+      if (isMutating && origin && !originAllowed) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: 'Forbidden origin' }));
+        return;
+      }
+
+      // Require Bearer auth on all mutating routes and sensitive GET routes
+      // (always enforced when MATS_API_TOKEN is set or bound to a non-loopback host).
+      const isSensitiveGet =
+        pathname.startsWith('/api/settings/') ||
+        pathname === '/api/tg-signal' ||
+        pathname === '/api/trades' ||
+        pathname === '/api/portfolio' ||
+        pathname === '/api/pnl' ||
+        pathname === '/api/bstocks/balance' ||
+        pathname === '/api/bstocks/status';
+      if ((isMutating || isSensitiveGet) && !this.isAuthorized(req, res)) {
         return;
       }
 
@@ -616,11 +775,10 @@ export class APIServer {
         return;
       }
       if (pathname === '/api/tg-signal' && req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk: Buffer) => { body += chunk.toString(); });
-        req.on('end', () => {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
           try {
-            const patch = JSON.parse(body || '{}') as Record<string, unknown>;
+            const patch = parsedBody as Record<string, unknown>;
             const updated = tgSignalPusher.updateSettings({
               chatId: typeof patch['chatId'] === 'string' ? patch['chatId'] : undefined,
               openEnabled: typeof patch['openEnabled'] === 'boolean' ? patch['openEnabled'] : undefined,
@@ -633,7 +791,6 @@ export class APIServer {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ error: 'invalid body' }));
           }
-        });
         return;
       }
       if (pathname === '/api/tg-signal/discover' && req.method === 'POST') {
@@ -659,7 +816,7 @@ export class APIServer {
         const data = this.profitabilityProvider
           ? this.profitabilityProvider()
           : { holdTime: {}, bias: {}, fee: { totalFees: 0, trades: 0, avgFeePerTrade: 0 } };
-        res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(data));
         return;
       }
@@ -682,7 +839,7 @@ export class APIServer {
               month3: { ...emptyDay, principal: { paper: 1000, real: 0 } },
               year1: { ...emptyDay, principal: { paper: 1000, real: 0 } },
             };
-        res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(data));
         return;
       }
@@ -785,11 +942,10 @@ export class APIServer {
 
       // POST: update agent model
       if (pathname === '/api/models/assign' && req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk: string) => { body += chunk; });
-        req.on('end', () => {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
           try {
-            const { role, model } = JSON.parse(body) as { role: string; model: string };
+            const { role, model } = parsedBody as { role: string; model: string };
             const success = setAgentModel(role as any, model);
             res.writeHead(success ? 200 : 400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({
@@ -801,17 +957,15 @@ export class APIServer {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, message: 'Invalid JSON' }));
           }
-        });
         return;
       }
 
       // POST: reset agent model to default
       if (pathname === '/api/models/reset' && req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk: string) => { body += chunk; });
-        req.on('end', () => {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
           try {
-            const { role } = JSON.parse(body) as { role: string };
+            const { role } = parsedBody as { role: string };
             resetAgentModel(role as any);
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({
@@ -822,7 +976,6 @@ export class APIServer {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, message: 'Invalid JSON' }));
           }
-        });
         return;
       }
 
@@ -855,11 +1008,10 @@ export class APIServer {
 
       // POST: trigger backtest
       if (pathname === '/api/backtest' && req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk: string) => { body += chunk; });
-        req.on('end', () => {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
           try {
-            const params = JSON.parse(body) as { years?: number; symbol?: string; interval?: string; maxCandles?: number; model?: string; reverse?: boolean };
+            const params = parsedBody as { years?: number; symbol?: string; interval?: string; maxCandles?: number; model?: string; reverse?: boolean };
             const years = Math.min(12, Math.max(1, params.years ?? 3)) as 1 | 3 | 5 | 7 | 10 | 12;
             const symbol = (params.symbol ?? 'BTCUSDT').toUpperCase();
             const interval = (params.interval ?? '1d') as '5m' | '1h' | '1d' | '1w';
@@ -885,7 +1037,6 @@ export class APIServer {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, message: 'Invalid JSON' }));
           }
-        });
         return;
       }
 
@@ -931,11 +1082,10 @@ export class APIServer {
 
       // v2.0.153: POST — delete a single trade by ID
       if (pathname === '/api/trades/delete' && req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk: Buffer) => { body += chunk.toString(); });
-        req.on('end', async () => {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
           try {
-            const { tradeId } = JSON.parse(body) as { tradeId: string };
+            const { tradeId } = parsedBody as { tradeId: string };
             if (!tradeId) {
               res.writeHead(400, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ success: false, error: 'tradeId required' }));
@@ -953,17 +1103,15 @@ export class APIServer {
             res.writeHead(500, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, error: err instanceof Error ? err.message : String(err) }));
           }
-        });
         return;
       }
 
       // v2.0.170: POST — update a trade field (entryThesis / exitThesis / postReview)
       if (pathname === '/api/trades/update-field' && req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk: Buffer) => { body += chunk.toString(); });
-        req.on('end', async () => {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
           try {
-            const { tradeId, field, value } = JSON.parse(body) as { tradeId: string; field: 'entryThesis' | 'exitThesis' | 'postReview'; value: string };
+            const { tradeId, field, value } = parsedBody as { tradeId: string; field: 'entryThesis' | 'exitThesis' | 'postReview'; value: string };
             if (!tradeId || !field) {
               res.writeHead(400, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ success: false, error: 'tradeId and field required' }));
@@ -986,17 +1134,15 @@ export class APIServer {
             res.writeHead(500, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, error: err instanceof Error ? err.message : String(err) }));
           }
-        });
         return;
       }
 
       // v2.0.189: POST — System Engineer corrects trade record via LLM
       if (pathname === '/api/trades/correct' && req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk: Buffer) => { body += chunk.toString(); });
-        req.on('end', async () => {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
           try {
-            const { tradeId, instruction } = JSON.parse(body) as { tradeId: string; instruction: string };
+            const { tradeId, instruction } = parsedBody as { tradeId: string; instruction: string };
             if (!tradeId || !instruction) {
               res.writeHead(400, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ success: false, error: 'tradeId and instruction required' }));
@@ -1014,7 +1160,6 @@ export class APIServer {
             res.writeHead(500, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, error: err instanceof Error ? err.message : String(err) }));
           }
-        });
         return;
       }
 
@@ -1029,11 +1174,10 @@ export class APIServer {
 
       // POST: set trade mode (paper/real)
       if (pathname === '/api/market-agent/trade-mode' && req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk: string) => { body += chunk; });
-        req.on('end', () => {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
           try {
-            const { mode } = JSON.parse(body) as { mode: string };
+            const { mode } = parsedBody as { mode: string };
             if (mode === 'paper' || mode === 'real') {
               if (this.onMarketAgentSetTradeMode) this.onMarketAgentSetTradeMode(mode);
               res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1046,7 +1190,6 @@ export class APIServer {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, message: 'Invalid JSON' }));
           }
-        });
         return;
       }
 
@@ -1059,11 +1202,10 @@ export class APIServer {
 
       // POST: set hyperliquid asset type
       if (pathname === '/api/market-agent/asset-type' && req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk: string) => { body += chunk; });
-        req.on('end', () => {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
           try {
-            const { assetType } = JSON.parse(body) as { assetType: string };
+            const { assetType } = parsedBody as { assetType: string };
             const validTypes = ['crypto_perps', 'tradfi', 'indices', 'stocks', 'commodities', 'fx'];
             if (validTypes.includes(assetType)) {
               if (this.onMarketAgentSetAssetType) this.onMarketAgentSetAssetType(assetType as HyperliquidAssetType);
@@ -1077,17 +1219,15 @@ export class APIServer {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, message: 'Invalid JSON' }));
           }
-        });
         return;
       }
 
       // POST: set position size (0.01-0.20 = 1%-20%)
       if (pathname === '/api/market-agent/position-size' && req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk: string) => { body += chunk; });
-        req.on('end', () => {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
           try {
-            const { pct } = JSON.parse(body) as { pct: number };
+            const { pct } = parsedBody as { pct: number };
             const clamped = Math.max(0.01, Math.min(0.50, pct));
             if (this.onMarketAgentSetPositionSize) this.onMarketAgentSetPositionSize(clamped);
             res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1096,17 +1236,15 @@ export class APIServer {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, message: 'Invalid JSON' }));
           }
-        });
         return;
       }
 
       // v2.0.XX: POST: set max portion (0.10-1.00 = 10%-100%)
       if (pathname === '/api/market-agent/max-portion' && req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk: string) => { body += chunk; });
-        req.on('end', () => {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
           try {
-            const { pct } = JSON.parse(body) as { pct: number };
+            const { pct } = parsedBody as { pct: number };
             const clamped = Math.max(0.10, Math.min(1.00, pct));
             if (this.onMarketAgentSetMaxPortion) this.onMarketAgentSetMaxPortion(clamped);
             res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1115,7 +1253,6 @@ export class APIServer {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, message: 'Invalid JSON' }));
           }
-        });
         return;
       }
 
@@ -1123,11 +1260,10 @@ export class APIServer {
       // Body: { "symbol": "btc" }
       // Closes the position in both local portfolio and (if real mode) on the exchange.
       if (pathname === '/api/positions/close' && req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk: string) => { body += chunk; });
-        req.on('end', async () => {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
           try {
-            const { symbol } = JSON.parse(body) as { symbol: string };
+            const { symbol } = parsedBody as { symbol: string };
             if (!symbol || typeof symbol !== 'string') {
               res.writeHead(400, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ success: false, message: 'Symbol is required' }));
@@ -1146,7 +1282,6 @@ export class APIServer {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, message: 'Invalid JSON' }));
           }
-        });
         return;
       }
 
@@ -1171,11 +1306,10 @@ export class APIServer {
       // v2.0.127: POST — manual trade execution (bypasses conviction gate + thesis validation).
       // Body: { "action": "sell", "symbol": "xyz:SILVER", "positionSizePct": 0.10, "leverage": 5 }
       if (pathname === '/api/positions/manual-trade' && req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk: string) => { body += chunk; });
-        req.on('end', async () => {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
           try {
-            const { action, symbol, positionSizePct, leverage } = JSON.parse(body) as {
+            const { action, symbol, positionSizePct, leverage } = parsedBody as {
               action: string; symbol: string; positionSizePct?: number; leverage?: number;
             };
             if (!symbol || typeof symbol !== 'string') {
@@ -1202,17 +1336,15 @@ export class APIServer {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, message: 'Invalid JSON' }));
           }
-        });
         return;
       }
 
       // POST: set leverage (1-10)
       if (pathname === '/api/market-agent/leverage' && req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk: string) => { body += chunk; });
-        req.on('end', () => {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
           try {
-            const { leverage } = JSON.parse(body) as { leverage: number };
+            const { leverage } = parsedBody as { leverage: number };
             const clamped = Math.max(1, Math.min(10, Math.round(leverage)));
             if (this.onMarketAgentSetLeverage) this.onMarketAgentSetLeverage(clamped);
             res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1221,17 +1353,15 @@ export class APIServer {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, message: 'Invalid JSON' }));
           }
-        });
         return;
       }
 
       // POST: set cycle period (1-10 minutes)
       if (pathname === '/api/market-agent/cycle-period' && req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk: string) => { body += chunk; });
-        req.on('end', () => {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
           try {
-            const { minutes } = JSON.parse(body) as { minutes: number };
+            const { minutes } = parsedBody as { minutes: number };
             const clamped = Math.max(1, Math.min(10, Math.round(minutes)));
             if (this.onSetCyclePeriod) this.onSetCyclePeriod(clamped);
             res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1240,17 +1370,15 @@ export class APIServer {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, message: 'Invalid JSON' }));
           }
-        });
         return;
       }
 
       // POST: set risk profile (aggressive | moderate | conservative)
       if (pathname === '/api/market-agent/risk-profile' && req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk: string) => { body += chunk; });
-        req.on('end', () => {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
           try {
-            const { profile } = JSON.parse(body) as { profile: string };
+            const { profile } = parsedBody as { profile: string };
             // v2.0.857: aggressive/conservative removed — only 'moderate' is
             // valid. Any other value → 400 with a clear message. The endpoint
             // is kept for client compat but always coerces to moderate.
@@ -1266,7 +1394,6 @@ export class APIServer {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, message: 'Invalid JSON' }));
           }
-        });
         return;
       }
 
@@ -1280,11 +1407,10 @@ export class APIServer {
 
       // POST: Terminal Agent — user input → LLM integration → Root Command Prompt
       if (pathname === '/api/terminal-agent/input' && req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk: string) => { body += chunk; });
-        req.on('end', async () => {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
           try {
-            const { input, currentPrompt } = JSON.parse(body) as { input: string; currentPrompt?: string };
+            const { input, currentPrompt } = parsedBody as { input: string; currentPrompt?: string };
             if (!input || typeof input !== 'string' || input.length > 5000) {
               res.writeHead(400, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ success: false, error: 'Invalid input. Must be a non-empty string (max 5000 chars).' }));
@@ -1302,7 +1428,6 @@ export class APIServer {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, error: 'Invalid JSON' }));
           }
-        });
         return;
       }
 
@@ -1310,11 +1435,10 @@ export class APIServer {
       // Used when the backend restarts and loses its in-memory rootCommandPrompt,
       // but the UI still has it in localStorage. The UI sends it on mount.
       if (pathname === '/api/terminal-agent/sync-prompt' && req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk: string) => { body += chunk; });
-        req.on('end', () => {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
           try {
-            const { prompt } = JSON.parse(body) as { prompt: string };
+            const { prompt } = parsedBody as { prompt: string };
             if (typeof prompt !== 'string' || prompt.length > 500) {
               res.writeHead(400, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ success: false, error: 'Invalid prompt. Must be a string (max 500 chars).' }));
@@ -1329,7 +1453,6 @@ export class APIServer {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, error: 'Invalid JSON' }));
           }
-        });
         return;
       }
 
@@ -1337,11 +1460,10 @@ export class APIServer {
       // Sets the manualSymbolLock so autoSelectTopPair() doesn't override it.
       // The UI triggers this when the user clicks a pair in the Top Volume table.
       if (pathname === '/api/market-agent/select-symbol' && req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk: string) => { body += chunk; });
-        req.on('end', () => {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
           try {
-            const { symbol } = JSON.parse(body) as { symbol: string };
+            const { symbol } = parsedBody as { symbol: string };
             if (!symbol || typeof symbol !== 'string' || symbol.length > 50) {
               res.writeHead(400, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ success: false, message: 'Invalid symbol. Must be a non-empty string (max 50 chars).' }));
@@ -1359,7 +1481,6 @@ export class APIServer {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, message: 'Invalid JSON' }));
           }
-        });
         return;
       }
 
@@ -1391,11 +1512,10 @@ export class APIServer {
       // The backend uses this list + open positions to determine which
       // symbols agents should analyze, instead of auto-selecting top pair.
       if (pathname === '/api/market-agent/trading-markets' && req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk: string) => { body += chunk; });
-        req.on('end', () => {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
           try {
-            const { markets } = JSON.parse(body) as { markets: string[] };
+            const { markets } = parsedBody as { markets: string[] };
             if (!Array.isArray(markets)) {
               res.writeHead(400, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ success: false, message: 'markets must be an array' }));
@@ -1414,7 +1534,6 @@ export class APIServer {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, message: 'Invalid JSON' }));
           }
-        });
         return;
       }
 
@@ -1423,11 +1542,10 @@ export class APIServer {
       // Keys are symbol names, values are the ONLY allowed direction ('buy' or 'sell').
       // A symbol not in the map has no restriction.
       if (pathname === '/api/market-agent/direction-restrictions' && req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk: string) => { body += chunk; });
-        req.on('end', () => {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
           try {
-            const { restrictions } = JSON.parse(body) as { restrictions: Record<string, string> };
+            const { restrictions } = parsedBody as { restrictions: Record<string, string> };
             if (!restrictions || typeof restrictions !== 'object' || Array.isArray(restrictions)) {
               res.writeHead(400, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ success: false, message: 'restrictions must be an object mapping symbol → "buy"|"sell"' }));
@@ -1452,7 +1570,6 @@ export class APIServer {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, message: 'Invalid JSON' }));
           }
-        });
         return;
       }
 
@@ -1486,10 +1603,10 @@ export class APIServer {
       }
       if (pathname === '/api/bstocks/verify' && req.method === 'POST') {
         if (this.onBStocksVerify) {
-          let body = '';
-          for await (const chunk of req) body += chunk;
+          const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+          if (parsedBody === null) return;
           let qrCodeId = '';
-          try { qrCodeId = (JSON.parse(body || '{}') as { qrCodeId?: string }).qrCodeId ?? ''; } catch { /* keep '' */ }
+          try { qrCodeId = (parsedBody as { qrCodeId?: string }).qrCodeId ?? ''; } catch { /* keep '' */ }
           const result = this.onBStocksVerify(qrCodeId);
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(result));
@@ -1523,10 +1640,10 @@ export class APIServer {
       }
       if (pathname === '/api/bstocks/cmc-call' && req.method === 'POST') {
         if (this.onCmcCall) {
-          let body = '';
-          for await (const chunk of req) body += chunk;
+          const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+          if (parsedBody === null) return;
           let tool = ''; let args: Record<string, unknown> = {};
-          try { const j = JSON.parse(body || '{}') as { tool?: string; args?: Record<string, unknown> }; tool = j.tool ?? ''; args = j.args ?? {}; } catch { /* keep '' */ }
+          try { const j = parsedBody as { tool?: string; args?: Record<string, unknown> }; tool = j.tool ?? ''; args = j.args ?? {}; } catch { /* keep '' */ }
           const result = await this.onCmcCall(tool, args);
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(result));
@@ -1538,10 +1655,10 @@ export class APIServer {
       }
       if (pathname === '/api/bstocks/agent-studio' && req.method === 'POST') {
         if (this.onAgentStudioAnalyze) {
-          let body = '';
-          for await (const chunk of req) body += chunk;
+          const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+          if (parsedBody === null) return;
           let symbols: string[] = [];
-          try { const j = JSON.parse(body || '{}') as { symbols?: string[] }; symbols = Array.isArray(j.symbols) ? j.symbols : []; } catch { /* keep [] */ }
+          try { const j = parsedBody as { symbols?: string[] }; symbols = Array.isArray(j.symbols) ? j.symbols : []; } catch { /* keep [] */ }
           const result = await this.onAgentStudioAnalyze(symbols);
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(result));
@@ -1553,10 +1670,10 @@ export class APIServer {
       }
       if (pathname === '/api/bstocks/agent-studio/poll' && req.method === 'POST') {
         if (this.onAgentStudioPoll) {
-          let body = '';
-          for await (const chunk of req) body += chunk;
+          const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+          if (parsedBody === null) return;
           let jobId = ''; let jobToken = '';
-          try { const j = JSON.parse(body || '{}') as { jobId?: string; jobToken?: string }; jobId = j.jobId ?? ''; jobToken = j.jobToken ?? ''; } catch { /* keep '' */ }
+          try { const j = parsedBody as { jobId?: string; jobToken?: string }; jobId = j.jobId ?? ''; jobToken = j.jobToken ?? ''; } catch { /* keep '' */ }
           const result = await this.onAgentStudioPoll(jobId, jobToken);
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(result));
@@ -1584,11 +1701,11 @@ export class APIServer {
       }
       if (pathname === '/api/bstocks/swap' && req.method === 'POST') {
         if (this.onBStocksSwap) {
-          let body = '';
-          for await (const chunk of req) body += chunk;
+          const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+          if (parsedBody === null) return;
           let fromToken = ''; let toToken = ''; let qty = '';
           try {
-            const j = JSON.parse(body || '{}') as { fromToken?: string; toToken?: string; qty?: string };
+            const j = parsedBody as { fromToken?: string; toToken?: string; qty?: string };
             fromToken = j.fromToken ?? ''; toToken = j.toToken ?? ''; qty = j.qty ?? '';
           } catch { /* keep '' */ }
           const result = this.onBStocksSwap(fromToken, toToken, qty);
@@ -1726,11 +1843,10 @@ export class APIServer {
 
       // v2.0.116: POST — update env settings
       if (pathname === '/api/settings/env' && req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk: string) => { body += chunk; });
-        req.on('end', () => {
+        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (parsedBody === null) return;
           try {
-            const { settings } = JSON.parse(body) as { settings: Record<string, string> };
+            const { settings } = parsedBody as { settings: Record<string, string> };
             if (!settings || typeof settings !== 'object') {
               res.writeHead(400, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ success: false, message: 'settings must be an object' }));
@@ -1752,7 +1868,6 @@ export class APIServer {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, message: 'Invalid JSON' }));
           }
-        });
         return;
       }
 
@@ -1795,32 +1910,18 @@ export class APIServer {
         return;
       }
 
-      // v2.0.868:PNL dashboard 目錄(獨立頁——當日累計 PnL)
-      // v2.0.870-pnl-range-fix: 只喺「冇副檔名」時 fallback 到 pnl.html——
-      // 唔係所有非 .html（MATS_icon.svg 會被當 HTML 返回）
-      if (pathname.startsWith('/PNL/')) {
-        const pnlDir = path.join(process.cwd(), 'PNL');
-        let fp = path.join(pnlDir, pathname.replace('/PNL/', ''));
-        if (path.extname(fp) === '') fp = path.join(pnlDir, 'pnl.html');
-        if (fs.existsSync(fp)) {
-          const ext = path.extname(fp);
-          const mime: Record<string, string> = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
-          res.writeHead(200, { 'Content-Type': mime[ext] ?? 'application/octet-stream' });
-          res.end(fs.readFileSync(fp));
-          return;
-        }
-        res.writeHead(404); res.end('PNL not found');
-        return;
-      }
+      // Private /PNL/ dashboard removed from public repository.
 
       // ── Serve UI static files ──
       // Try to serve the built React app
       if (fs.existsSync(this.uiDir)) {
-        let filePath = path.join(this.uiDir, pathname === '/' ? 'index.html' : pathname);
-
-        if (!fs.existsSync(filePath)) {
-          filePath = path.join(this.uiDir, 'index.html');
+        const resolvedStatic = resolveStaticFile(this.uiDir, pathname);
+        if (resolvedStatic.status === 403) {
+          res.writeHead(403, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: 'Forbidden path' }));
+          return;
         }
+        const filePath = resolvedStatic.filePath;
 
         const ext = path.extname(filePath);
         const mimeTypes: Record<string, string> = {
@@ -1861,33 +1962,22 @@ export class APIServer {
       }
     });
 
-    this.server.listen(this.port, () => {
-      log.info(`🌐 API Server running on http://localhost:${this.port}`);
-      log.info(`   SSE: http://localhost:${this.port}/api/events`);
+    if (!isLoopbackHost(this.host) && !this.apiToken) {
+      log.warn(`⚠️ API Server bound to non-loopback host ${this.host} without MATS_API_TOKEN — mutating and sensitive routes fail closed (401).`);
+    }
+
+    this.server.listen(this.port, this.host, () => {
+      log.info(`🌐 API Server running on http://${this.host}:${this.port}`);
+      log.info(`   SSE: http://${this.host}:${this.port}/api/events`);
       if (fs.existsSync(this.uiDir)) {
-        log.info(`   UI: http://localhost:${this.port}`);
+        log.info(`   UI: http://${this.host}:${this.port}`);
       }
     });
 
-    // v2.0.108: Handle EADDRINUSE — kill the old process and retry
+    // Fail cleanly on EADDRINUSE instead of SIGKILLing an unknown process mid-write.
     this.server.on('error', (err: NodeJS.ErrnoException) => {
       if (err.code === 'EADDRINUSE') {
-        log.warn(`⚠️ Port ${this.port} already in use — killing old process and retrying...`);
-        import('child_process').then(({ exec }) => {
-          exec(`lsof -ti:${this.port} | xargs kill -9`, (killErr) => {
-            if (killErr) {
-              log.error(`Failed to kill process on port ${this.port}: ${killErr.message}`);
-              log.error(`Please manually kill the process: lsof -ti:${this.port} | xargs kill -9`);
-              return;
-            }
-            // Retry after 1s
-            setTimeout(() => {
-              this.server!.listen(this.port, () => {
-                log.info(`🌐 API Server running on http://localhost:${this.port} (recovered after killing old process)`);
-              });
-            }, 1000);
-          });
-        });
+        log.error(`Port ${this.port} on ${this.host} is already in use. Stop the existing server cleanly or set API_PORT.`);
       } else {
         log.error(`API Server error: ${err.message}`);
       }
