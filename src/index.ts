@@ -47,12 +47,47 @@ import { PortfolioTracker, normalizeSymbol, isThesisPlaceholder } from './tradin
 
 /** v2.0.868-attack13:side normalize helper——'sell'/'short' → sell、'buy'/'long' → buy。
  *  HL/import 可能傳 'SELL'/'SHORT'——大小寫 + 語義都統一(唔會方向顛倒) */
-function isSellSide(side: unknown): boolean {
-  return ['sell', 'short'].includes(String(side ?? '').toLowerCase());
-}
-function isBuySide(side: unknown): boolean {
-  return ['buy', 'long'].includes(String(side ?? '').toLowerCase());
-}
+import {
+  isSellSide,
+  isBuySide,
+  type PnlSeries,
+  parseBlockBool,
+  parseLockNumEnv,
+  klineBlockConfig,
+  sellAlertConfig,
+  dataQualityConfig,
+  localSltpWatchConfig,
+  chartConvictionConfig,
+  llmCalibrationConfig,
+  llmDirectionConfig,
+  evFilterConfig,
+  OLR_HARD_FLOOR,
+  breakoutGateConfig,
+  fpGateConfig,
+  momentumOlrConflictConfig,
+  closeCalibConfig,
+  P9_CONSENSUS_DEFER_MARGIN_PCT,
+  P9_HOLD_MIN_MINUTES,
+  llppConfig,
+  KLINE_CACHE_TTL_MS,
+  catDirMentionDirection,
+  hourOfDayFromTs,
+  currentHourOfDay,
+  exitPriceLockConfig,
+  P9_SOFTGATE_DISABLE,
+} from './runtime/config-helpers.ts';
+import {
+  checkRootCommandPromptRules as checkRootCommandPromptRulesPure,
+  verifyDecisionAgainstRootPrompt as verifyDecisionAgainstRootPromptPure,
+  parseRiskPreference as parseRiskPreferencePure,
+} from './runtime/root-prompt-rules.ts';
+import { runLocalSltpWatchTask } from './runtime/sltp-watcher.ts';
+import {
+  serializePortfolioView,
+  computeDailyPnlReport,
+  buildMarketDescriptionText,
+} from './runtime/portfolio-presenter.ts';
+export type { PnlSeries };
 import { safeLeverage } from './trading/position-utils.ts';
 import { PaperTradingEngine, type ExecutionReport } from './trading/paper-engine.ts';
 import { EvolutionOrchestrator } from './evolution/index.ts';
@@ -136,14 +171,6 @@ import { EVFilter } from './analysis/ev-filter.ts';
 import { RegimeWinRateLearner } from './analysis/regime-win-rate-learner.ts';
 import { tgSignalPusher } from './services/tg-signal.ts';
 
-/** v2.0.868:單日 PnL 序列結構(PNL dashboard 用) */
-export interface PnlSeries {
-  points: Array<{ t: number; cum: number }>;
-  total: number;
-  trades: number;
-  wins: number;
-  list: Array<Record<string, unknown>>;
-}
 import { supabaseTradeWriter } from './services/supabase-trade-writer.ts';
 import { CloseDecisionCalibrator } from './analysis/close-decision-calibrator.ts';
 import { getHealConfig, healMaeMfeBatch, sleep } from './trading/mae-mfe-healer.ts';
@@ -185,148 +212,7 @@ import type { ConsensusResult, Ticker, AgentThought, AgentStatus, DebateRound, C
 
 const log = createLogger({ phase: 'system' });
 
-// ─── v2.0.863: K-Line + Data Quality block flags(可獨立關閉)──────────
-function parseBlockBool(v: string | undefined, def: boolean): boolean {
-  if (v === undefined || v.trim() === '') return def;
-  const s = v.trim().toLowerCase();
-  if (s === 'true' || s === '1' || s === 'yes') return true;
-  if (s === 'false' || s === '0' || s === 'no') return false;
-  return def;
-}
-const klineBlockConfig = { enabled: parseBlockBool(process.env['KLINE_BLOCK_ENABLED'], true) } as const;
-// v2.0.873-P9-attack-round3（主神 2026-08-28 攻擊輪）: SELL-ALERT env gate——
-// 文檔承諾 `SELL_ALERT_ENABLED=false` 可回滾但 code 冇 gate = 漏洞。
-// 同 KLINE_BLOCK_ENABLED 對照組一致: 所有 context 注入都有 env 回滾掣。
-const sellAlertConfig = { enabled: parseBlockBool(process.env['SELL_ALERT_ENABLED'], true) } as const;
-const dataQualityConfig = { enabled: parseBlockBool(process.env['DATA_QUALITY_BLOCK_ENABLED'], true) } as const;
-// v2.0.873-P9-sltp-watch: Real SL/TP 本地兜底 watcher（#5 深挖——DRAM 單
-// price 真穿 SL 而 HL trigger 冇觸發 + 本地 check 死碼 = 雙裸奔）。
-const localSltpWatchConfig = { enabled: parseBlockBool(process.env['LOCAL_SLT_WATCH'], true) } as const;
-const chartConvictionConfig = { enabled: parseBlockBool(process.env['CHART_AWARE_CONVICTION'], true) } as const;
-const llmCalibrationConfig = { enabled: parseBlockBool(process.env['LLM_CONVICTION_CALIBRATION'], true) } as const;
-// P9-verifier-retire(2026-09-09, 架構驗證第四次實錘): LLM Direction Verifier 已證偽——
-// windowStats 整體準確率 193/535 = 36%(1h-up 得 3% 反預測)——比 coin flip 差;
-// 而且 keptNoCurrentPrice 積壓 1,022,405 條 pending——verifyAllPending 每 cycle 掃 102 萬條(效能災難)。
-// 已證偽 + 誤導 + 效能三殺 → 預設停用(env LLM_DIRECTION_VERIFIER=true 可逆)。
-const llmDirectionConfig = { enabled: parseBlockBool(process.env['LLM_DIRECTION_VERIFIER'], false) } as const;
-const evFilterConfig = { enabled: parseBlockBool(process.env['EV_FILTER'], true) } as const;
-// v2.0.870-P6: OLR 硬閘——OLR P(win) < 30% → block（LLM 唔可以 override 統計信號）。
-// 40 單實證 trade 35(bnb -3.4%)thesis「OLR BUY P(win)=29% is against, but...」照入。
-// threshold 30% 只 block 29%,唔誤傷 41% 贏單（#30/#39）。env OLR_HARD_FLOOR 可調。
-const OLR_HARD_FLOOR = (() => {
-  const v = Number(process.env['OLR_HARD_FLOOR'] ?? '0.30');
-  return Number.isFinite(v) && v > 0 && v < 1 ? v : 0.30;
-})();
-// v2.0.870-P6: Breakout 確認——未突破就買/賣 → skip（時機層）。
-const breakoutGateConfig = { enabled: parseBlockBool(process.env['BREAKOUT_CONFIRMATION'], true) } as const;
-// v2.0.870-FIX(主神批准): FP Multiplier——令 FP shrink 有硬 teeth（正 edge 中性,負 edge 壓制）
-const fpGateConfig = { enabled: parseBlockBool(process.env['FP_GATE_MULTIPLIER'], false) } as const;
-// v2.0.873-P9-deadweight（主神 2026-08-28 方案 A）: momentum-olr-conflict 停用——
-// counterfactual 269 單驗證 0 觸發(從未實際影響決策) + 依賴已證偽 OLR(ρ=+0.02)。
-// env MOMENTUM_OLR_CONFLICT_GATE=true 可逆(保留 code 供回滾)。
-const momentumOlrConflictConfig = { enabled: parseBlockBool(process.env['MOMENTUM_OLR_CONFLICT_GATE'], false) } as const;
-const closeCalibConfig = { enabled: parseBlockBool(process.env['CLOSE_DECISION_CALIBRATION'], true) } as const;
-/** v2.0.873-P9-lock-pipeline（方案 C, 2026-08-28）: consensus close 浮盈延遲門檻
- *  1% → 0.5%（margin-basis）——數據支持: consensus 蝕單 30 個中 25 個（83%）
- *  曾浮盈 ≥0.5% margin（重放: θ=0.5% 救返 24 單, WR +9%）; 同鎖利管道正交
- *  （一個 close 側延遲, 一個 lock 側鎖利）。低風險: 最多延遲 2 cycle + SL/虧損
- *  倉唔延遲（止血優先）。env P9_CONSENSUS_DEFER_MARGIN_PCT 可調（回滾 1.0）。 */
-const P9_CONSENSUS_DEFER_MARGIN_PCT = (() => {
-  const raw = Number(process.env['P9_CONSENSUS_DEFER_MARGIN_PCT']);
-  // 攻擊輪 clamp: [0.3, 5]——<0.3 太鬆（任何浮盈都延遲 = 無限 hold）, >5 太緊（閘失效）
-  return Number.isFinite(raw) && raw >= 0.3 && raw <= 5 ? raw : 0.5;
-})();
-/** v2.0.873-P9-holdmin（主神 2026-08-29「SILVER buy/sell 都蝕錢,出場時機很差」）:
- *  新倉 holdMin 保護——開倉 <15min 唔可以俾 consensus close 過早切走
- *  （<15min consensus close 15 單中 12 單有鎖利空間,合共 −17.89% 被過早平倉）。
- *  env P9_HOLD_MIN_MINUTES 可調（回滾 0 = 關閉）。 */
-const P9_HOLD_MIN_MINUTES = (() => {
-  const raw = Number(process.env['P9_HOLD_MIN_MINUTES']);
-  // clamp [0, 60]——0 = 關閉, 15 = 預設, >60 太長（止血優先）
-  return Number.isFinite(raw) && raw >= 0 && raw <= 60 ? raw : 15;
-})();
-/** v2.0.873-P9-llpp（主神 2026-08-30）: 輕虧損過早保護——consensus close 輕虧損倉
- *  （-3%~0% margin）延遲 maxDefer cycles, 俾價格時間走返（SL 兜底）。
- *  實驗支持（PLAN_lightloss-protection.md）: 32% premature, SL-aware replay
- *  真實 SL → defer6 cycles Δ+48.36pp, SL 止蝕 5, 漏洞 0。
- *  架構 = P9-defer 鏡像（純延遲, 冇主動 cut——系統每 cycle 自行重新評估）。
- *  env 回滾: P9_LIGHTLOSS_PROTECT=false */
-const llppConfig = createLLPPConfig(process.env as NodeJS.ProcessEnv);
-/** v2.0.863-attack: K-LINE fetch TTL cache — 防 cycle period 縮短/多 call 令
- *  candleSnapshot 頻繁 fetch。5 分鐘 cycle 每 cycle 一次;cycle < TTL 時用 cache。 */
-const KLINE_CACHE_TTL_MS = 120_000; // 2 分鐘
-
-
-/** v2.0.720: Check if an audit category string mentions a specific direction.
- *  Used by the audit gate to match critical incidents to candidate decisions. */
-function catDirMentionDirection(category: string, dir: 'buy' | 'sell'): boolean {
-  if (dir === 'buy') return category.includes('buy') || category.includes('long');
-  return category.includes('sell') || category.includes('short');
-}
-
-/** v2.0.221 (Fix 1): Extract hour-of-day from a timestamp (epoch ms) and
- *  normalise to 0-1 (hour/23). Returns 0.5 (noon) when ts is missing or invalid.
- *  This feeds the new OLR `hourOfDay` feature so the model can learn time-of-day
- *  patterns like "SKHX BUY at 16:00 loses 100%".
- *
- *  🕐 TIMEZONE: `new Date(ts).getHours()` = SERVER LOCAL time.
- *  入參 ts 係 epoch ms = UTC 基準, 但 getHours() 用運行環境 local TZ 轉換。
- *  目前 server TZ = Asia/Hong_Kong (GMT+8) → 輸出 HK 鐘點。
- *  ⚠️ 如果 server 改為 UTC 或他區, 呢個 feature 會學錯時段（唔再係 HK 鐘點）——
- *  OLR hourOfDay 特徵同 UI 顯示會唔一致。要固定時區應改用
- *  `new Date(ts).toLocaleString('en', { timeZone: 'Asia/Hong_Kong', hour: '2-digit', hour12: false })` 或
- *  `Intl.DateTimeFormat` 顯式傳 timeZone。 */
-function hourOfDayFromTs(ts?: number): number {
-  if (!ts || !Number.isFinite(ts) || ts <= 0) return 0.5; // noon — neutral default
-  const hour = new Date(ts).getHours(); // 0-23 local time（server TZ——而家 = HK GMT+8）
-  return hour / 23;
-}
-
-/** v2.0.221 (Fix 1): Current hour-of-day normalised to 0-1. Used for live
- *  feature extraction where no explicit timestamp is available.
- *  🕐 TIMEZONE: 同 hourOfDayFromTs——`new Date().getHours()` = SERVER LOCAL time
- *  （而家 Asia/Hong_Kong GMT+8; 若 server TZ 改要一齊改, 或改用 Intl 顯式 timeZone）。 */
-function currentHourOfDay(): number {
-  return new Date().getHours() / 23;
-}
-
-// ─── v2.0.862: PAEL Exit-Price Lock config (TP-side one-vote exit) ──────
-// Owner directive: TP side gets a one-vote exit when MFE reaches the asset's
-// typical favourable zone; SL is NEVER touched (keeps noise room). Env-tunable,
-// independently disableable (false → exact pre-PAEL close behaviour).
-function parseLockBoolEnv(v: string | undefined, def: boolean): boolean {
-  if (v === undefined || v.trim() === '') return def;
-  const s = v.trim().toLowerCase();
-  if (s === 'true' || s === '1' || s === 'yes') return true;
-  if (s === 'false' || s === '0' || s === 'no') return false;
-  return def;
-}
-function parseLockNumEnv(v: string | undefined, def: number): number {
-  if (v === undefined || v.trim() === '') return def;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : def;
-}
-const exitPriceLockConfig = {
-  /** Master switch — false restores exact pre-PAEL close behaviour. */
-  enabled: parseLockBoolEnv(process.env['EXIT_PRICE_CLOSE_ENABLED'], true),
-  /** Minimum hold (minutes) before the lock gate may fire — a 5-min MFE
-   *  spike is noise, not a zone (matches meta-agent TIME CHECK spirit). */
-  minHoldMinutes: Math.max(1, Math.floor(parseLockNumEnv(process.env['EXIT_PRICE_LOCK_MIN_HOLD_MIN'], 15))),
-} as const;
-
-/** P9-softgate-ablation(2026-09-09): 減法落地——樣本充足(n≥15)+誤傷>53% soft gate 停用。
- *  前哨裁決(scripts/p1-ablation-replay.ts + p9-softgate-ablation.ts):
- *    success-pattern 55%(n=47)/reversal-point 60%(n=35)/convexity 55%(n=33)/mae-pattern 53%(n=17)
- *    出手組 avg 全部 > 全場 +0.43% = 收緊咗本應賺嘅倉(大賺 cover 命中細蝕——停用反而釋放正期望);
- *    causal 78%(n=9)/eq-ev 63%(n=8) 樣本不足 → 保留收集; shape/trend-alignment/four-window 有效對照 → 保留。
- *  env 回滾: P9_SOFTGATE_DISABLE=''(全部恢復)或指定子集(逗號分隔)。
- *  P9-provenance-restrict(2026-09-09): += cal-trust(誤傷 55%,n=56 樣本最大之一)。
- *  P9-softgate-ablation-v2(2026-09-09, 主神 ⑤ 驗證矩陣後): += causal(78%,n=9)/chart-aware(75%,n=8)/eq-ev(63%,n=8)
- *  ——唔包 macro(出手組 avg −0.27% = 壓得啱,保留)。 */
-const P9_SOFTGATE_DISABLE = new Set(
-  (process.env['P9_SOFTGATE_DISABLE'] ?? 'success-pattern,reversal-point,convexity,mae-pattern,cal-trust,causal,chart-aware,eq-ev')
-    .split(',').map((s: string) => s.trim()).filter(Boolean),
-);
+// Config constants and pure side/time helpers moved to ./runtime/config-helpers.ts
 
 /** v2.0.226 / v2.0.211: Compute learning weight based on close context.
  *  Extracted to src/evolution/learning-weight.ts for unit testability.
@@ -717,6 +603,7 @@ class MATSSystem {
   private cycleIntervalMs: number = config.system.decisionIntervalMs;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private restPollTimer: ReturnType<typeof setInterval> | null = null;
+  private apiWiringDispose: (() => void) | null = null;
   /** v2.0.140: UI push timer — pushes portfolio + position updates every 10s
    *  so the UI auto-refreshes Mark prices + PnL between decision cycles. */
   private uiPushTimer: ReturnType<typeof setInterval> | null = null;
@@ -2739,6 +2626,14 @@ ${currentPrompt || '(empty — this is the first input)'}`;
       // completes so the current cycle keeps its snapshot integrity.
       let selectSymbolTimer: ReturnType<typeof setTimeout> | null = null;
       let selectSymbolRetryTimer: ReturnType<typeof setInterval> | null = null;
+      let tradingMarketsCycleTimerRef: ReturnType<typeof setTimeout> | null = null;
+      let pendingThrottleTimerRef: ReturnType<typeof setTimeout> | null = null;
+      this.apiWiringDispose = () => {
+        if (selectSymbolTimer) { clearTimeout(selectSymbolTimer); selectSymbolTimer = null; }
+        if (selectSymbolRetryTimer) { clearInterval(selectSymbolRetryTimer); selectSymbolRetryTimer = null; }
+        if (tradingMarketsCycleTimerRef) { clearTimeout(tradingMarketsCycleTimerRef); tradingMarketsCycleTimerRef = null; }
+        if (pendingThrottleTimerRef) { clearTimeout(pendingThrottleTimerRef); pendingThrottleTimerRef = null; }
+      };
       const applySelectSymbol = (symbol: string): void => {
         // v2.0.858-attack: edge case — the user may have removed this symbol
         // from tradingMarkets while the switch was deferred. Don't force an
@@ -2816,7 +2711,7 @@ ${currentPrompt || '(empty — this is the first input)'}`;
         // This prevents multiple overlapping cycle triggers when UI sends
         // rapid updates (e.g. adding 3 markets in quick succession).
         if (tradingMarketsCycleTimer) clearTimeout(tradingMarketsCycleTimer);
-        tradingMarketsCycleTimer = setTimeout(() => {
+        tradingMarketsCycleTimer = tradingMarketsCycleTimerRef = setTimeout(() => {
           tradingMarketsCycleTimer = null;
           if (!this.cycleInProgress && !isShuttingDown()) {
             log.info(`📊 Trading markets settled — triggering single HACP cycle for all ${this.tradingMarkets.length} market(s)`);
@@ -2844,7 +2739,7 @@ ${currentPrompt || '(empty — this is the first input)'}`;
           // state matters.
           pendingThrottledMarkets = markets;
           if (!pendingThrottleTimer) {
-            pendingThrottleTimer = setTimeout(() => {
+            pendingThrottleTimer = pendingThrottleTimerRef = setTimeout(() => {
               pendingThrottleTimer = null;
               const pending = pendingThrottledMarkets;
               pendingThrottledMarkets = null;
@@ -3890,6 +3785,10 @@ ${currentPrompt || '(empty — this is the first input)'}`;
     if (this.restPollTimer) {
       clearInterval(this.restPollTimer);
       this.restPollTimer = null;
+    }
+    if (this.apiWiringDispose) {
+      this.apiWiringDispose();
+      this.apiWiringDispose = null;
     }
   }
 
@@ -8392,232 +8291,21 @@ ${recentExamples}
    * @returns { passed: boolean, reason?: string, rulesChecked: number }
    */
   private checkRootCommandPromptRules(prompt: string): { passed: boolean; reason?: string; rulesChecked: number } {
-    const rules = prompt.split('\n')
-      .map(l => l.trim())
-      .filter(l => l.startsWith('- '))
-      .map(l => l.slice(2).trim());
-
-    if (rules.length === 0) return { passed: true, rulesChecked: 0 };
-
-    let rulesChecked = 0;
-    const now = new Date();
-    const activeSymbol = this.marketAgent?.getSelectedSymbol() ?? '';
-    const tradingMarkets = this.tradingMarkets ?? [];
-    const allSymbols = [...new Set([activeSymbol, ...tradingMarkets])].filter(s => s);
-
-    for (const rule of rules) {
-      rulesChecked++;
-      const ruleLower = rule.toLowerCase();
-
-      // ── Time-based rules ──
-      // Pattern: "only trade on [day] [timezone]" or "no trading [time] [timezone]"
-      const dayMatch = ruleLower.match(/only.*trade.*on\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday)/);
-      if (dayMatch) {
-        const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-        const allowedDay = dayMatch[1]!;
-        const currentDay = days[now.getDay()];
-        if (currentDay !== allowedDay) {
-          return { passed: false, reason: `Time rule: only trade on ${allowedDay}, today is ${currentDay}`, rulesChecked };
-        }
-        continue;
-      }
-
-      // Pattern: "no trading after HH:MM [timezone]" or "only trade HH:MM-HH:MM [timezone]"
-      const timeRangeMatch = ruleLower.match(/(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})/);
-      const afterMatch = ruleLower.match(/(?:after|before)\s+(\d{1,2}):(\d{2})/);
-      const tzMatch = ruleLower.match(/(gmt|utc|hkt|et|est|pst|jst|cst)/);
-      const tz: string = tzMatch?.[1] ?? 'gmt';
-
-      if (timeRangeMatch) {
-        const startH = parseInt(timeRangeMatch[1]!);
-        const startM = parseInt(timeRangeMatch[2]!);
-        const endH = parseInt(timeRangeMatch[3]!);
-        const endM = parseInt(timeRangeMatch[4]!);
-        const currentH = this.getCurrentHourInTZ(now, tz);
-        const currentM = now.getUTCMinutes();
-        const currentTotalMin = currentH * 60 + currentM;
-        const startTotalMin = startH * 60 + startM;
-        const endTotalMin = endH * 60 + endM;
-        if (currentTotalMin < startTotalMin || currentTotalMin > endTotalMin) {
-          return { passed: false, reason: `Time rule: only trade ${startH}:${String(startM).padStart(2,'0')}-${endH}:${String(endM).padStart(2,'0')} ${tz.toUpperCase()}, current is ${currentH}:${String(currentM).padStart(2,'0')} ${tz.toUpperCase()}`, rulesChecked };
-        }
-        continue;
-      }
-
-      if (afterMatch) {
-        const targetH = parseInt(afterMatch[1]!);
-        const targetM = parseInt(afterMatch[2]!);
-        const isAfter = ruleLower.includes('after');
-        const currentH = this.getCurrentHourInTZ(now, tz);
-        const currentM = now.getUTCMinutes();
-        const currentTotalMin = currentH * 60 + currentM;
-        const targetTotalMin = targetH * 60 + targetM;
-        if (isAfter && currentTotalMin > targetTotalMin) {
-          return { passed: false, reason: `Time rule: no trading after ${targetH}:${String(targetM).padStart(2,'0')} ${tz.toUpperCase()}, current is ${currentH}:${String(currentM).padStart(2,'0')} ${tz.toUpperCase()}`, rulesChecked };
-        }
-        if (!isAfter && currentTotalMin < targetTotalMin) {
-          return { passed: false, reason: `Time rule: no trading before ${targetH}:${String(targetM).padStart(2,'0')} ${tz.toUpperCase()}, current is ${currentH}:${String(currentM).padStart(2,'0')} ${tz.toUpperCase()}`, rulesChecked };
-        }
-        continue;
-      }
-
-      // ── Asset-based rules ──
-      // Pattern: "only trade [asset]" or "exclude [asset]" or "no [asset]"
-      const excludeMatch = ruleLower.match(/(?:exclude|no)\s+([a-z:]+)/);
-      if (excludeMatch) {
-        const excludedAsset = excludeMatch[1]!.trim();
-        const isExcluded = allSymbols.some(s => normalizeSymbol(s).includes(excludedAsset));
-        if (isExcluded) {
-          return { passed: false, reason: `Asset rule: ${excludedAsset} is excluded but is in current trading markets`, rulesChecked };
-        }
-        continue;
-      }
-
-      const onlyMatch = ruleLower.match(/only.*trade\s+([a-z:,\s]+)/);
-      if (onlyMatch && !dayMatch) {
-        const allowedAssets = onlyMatch[1]!.split(/[,\s]+/).map(a => a.trim()).filter(a => a.length > 0);
-        const hasDisallowed = allSymbols.some(s => {
-          const norm = normalizeSymbol(s).toLowerCase();
-          return !allowedAssets.some(a => norm.includes(a));
-        });
-        if (hasDisallowed && allowedAssets.length > 0) {
-          return { passed: false, reason: `Asset rule: only trade ${allowedAssets.join(', ')}, but current markets include other assets`, rulesChecked };
-        }
-        continue;
-      }
-
-      // ── Direction-based rules ──
-      // Pattern: "buy only" or "no sell" or "sell only"
-      if (ruleLower.includes('buy only') || ruleLower.includes('no sell') || ruleLower.includes('no short')) {
-        // This is a soft rule — we don't abort the cycle, but the directive
-        // is injected into agent context (via marketDesc) so agents respect it.
-        // The hard enforcement happens at Phase 6 (decision verification).
-        continue;
-      }
-      if (ruleLower.includes('sell only') || ruleLower.includes('no buy') || ruleLower.includes('no long')) {
-        continue;
-      }
-
-      // ── Condition-based rules ──
-      // Pattern: "no trading during high volatility" etc.
-      // These are soft rules — injected into agent context, not hard gates.
-      // The agents read the Root Command Prompt and are expected to respect it.
-      continue;
-    }
-
-    return { passed: true, rulesChecked };
+    return checkRootCommandPromptRulesPure(prompt, {
+      activeSymbol: this.marketAgent?.getSelectedSymbol() ?? "",
+      tradingMarkets: this.tradingMarkets ?? [],
+    });
   }
 
-  /** v2.0.143: Get current hour in a specific timezone (for time-based rules). */
-  private getCurrentHourInTZ(now: Date, tz: string): number {
-    try {
-      const tzMap: Record<string, string> = {
-        gmt: 'Europe/London',
-        utc: 'UTC',
-        hkt: 'Asia/Hong_Kong',
-        et: 'America/New_York',
-        est: 'America/New_York',
-        pst: 'America/Los_Angeles',
-        jst: 'Asia/Tokyo',
-        cst: 'America/Chicago',
-      };
-      const ianaTz = tzMap[tz] ?? 'UTC';
-      const formatter = new Intl.DateTimeFormat('en-US', {
-        timeZone: ianaTz,
-        hour: 'numeric',
-        hour12: false,
-      });
-      return parseInt(formatter.format(now));
-    } catch {
-      // Fallback: use UTC hour
-      return now.getUTCHours();
-    }
-  }
-
-  /**
-   * v2.0.143: Terminal Agent Phase 6 — Decision verification.
-   *
-   * After Meta-Agent produces a decision, verify it against the Root Command
-   * Prompt. If the decision violates a user directive (e.g. "BUY only" but
-   * Meta-Agent says SELL), override to HOLD.
-   *
-   * @returns true if decision is allowed, false if overridden to HOLD
-   */
   private verifyDecisionAgainstRootPrompt(
-    action: 'buy' | 'sell' | 'hold',
+    action: "buy" | "sell" | "hold",
     symbol: string,
   ): { allowed: boolean; reason?: string } {
-    if (!this.rootCommandPrompt || this.rootCommandPrompt.trim().length === 0) {
-      return { allowed: true };
-    }
-    if (action === 'hold') return { allowed: true };
-
-    const rules = this.rootCommandPrompt.split('\n')
-      .map(l => l.trim())
-      .filter(l => l.startsWith('- '))
-      .map(l => l.slice(2).trim().toLowerCase());
-
-    for (const rule of rules) {
-      // Direction restrictions
-      if ((rule.includes('buy only') || rule.includes('no sell') || rule.includes('no short')) && action === 'sell') {
-        return { allowed: false, reason: `Root Command Prompt directive violated: "${rule}" — SELL blocked` };
-      }
-      if ((rule.includes('sell only') || rule.includes('no buy') || rule.includes('no long')) && action === 'buy') {
-        return { allowed: false, reason: `Root Command Prompt directive violated: "${rule}" — BUY blocked` };
-      }
-
-      // Asset restrictions
-      const excludeMatch = rule.match(/(?:exclude|no)\s+([a-z:]+)/);
-      if (excludeMatch) {
-        const excludedAsset = excludeMatch[1]!.trim();
-        if (normalizeSymbol(symbol).toLowerCase().includes(excludedAsset)) {
-          return { allowed: false, reason: `Root Command Prompt directive violated: "${rule}" — ${symbol} is excluded` };
-        }
-      }
-    }
-
-    return { allowed: true };
+    return verifyDecisionAgainstRootPromptPure(this.rootCommandPrompt, action, symbol);
   }
 
-  /**
-   * v2.0.143: Parse risk preference from Root Command Prompt.
-   *
-   * Detects natural language risk preference keywords and maps them to
-   * minConfidenceForTrade values that override the evolution engine's default.
-   *
-   * Supported keywords (case-insensitive, English + Chinese):
-   * - Aggressive: "激進" "aggressive" "高風險" "high risk" "進取" "bold" → 0.20
-   * - Conservative: "保守" "conservative" "低風險" "low risk" "謹慎" "cautious" → 0.60
-   * - Balanced: "平衡" "balanced" "moderate" "適中" → 0.40
-   *
-   * If no risk preference keyword is found, returns null (no override).
-   *
-   * @returns { preference, minConfidenceForTrade } or null
-   */
   private parseRiskPreference(prompt: string): { preference: string; minConfidenceForTrade: number } | null {
-    const p = prompt.toLowerCase();
-
-    // Aggressive — lower the bar, let low-confidence trades through
-    if (p.includes('激進') || p.includes('aggressive') || p.includes('高風險') ||
-        p.includes('high risk') || p.includes('進取') || p.includes('bold') ||
-        p.includes('攻擊') || p.includes('attack')) {
-      return { preference: 'aggressive', minConfidenceForTrade: 0.20 };
-    }
-
-    // Conservative — raise the bar, only high-confidence trades
-    if (p.includes('保守') || p.includes('conservative') || p.includes('低風險') ||
-        p.includes('low risk') || p.includes('謹慎') || p.includes('cautious') ||
-        p.includes('防守') || p.includes('defensive')) {
-      return { preference: 'conservative', minConfidenceForTrade: 0.60 };
-    }
-
-    // Balanced — moderate
-    if (p.includes('平衡') || p.includes('balanced') || p.includes('moderate') ||
-        p.includes('適中') || p.includes('neutral')) {
-      return { preference: 'balanced', minConfidenceForTrade: 0.40 };
-    }
-
-    return null;
+    return parseRiskPreferencePure(prompt);
   }
 
   /** Cold-start backfill: replay historical HL candles as shadow trades
@@ -16945,267 +16633,18 @@ const adjustedThreshold = Number.isFinite(effectiveThreshold)
     }
   }
 
-  /** Serialize portfolio (Map → plain object) for JSON transmission */
-  private serializePortfolio(p: Readonly<import('./types/index.ts').Portfolio>): Record<string, unknown> {
-    const positions: Record<string, unknown> = {};
-    const isRealMode = this.tradingManager?.getTradeMode() === 'real';
-
-    // v2.0.32: In real mode, build a set of symbols that actually exist on HL.
-    // Any local mirror not on HL is stale (closed on exchange) and must NOT
-    // be shown in the UI — otherwise the system keeps trying to place SL/TP
-    // for a position that doesn't exist, causing console errors.
-    const hlSymbols = new Set<string>();
-    if (isRealMode && this.cachedExchangePositions) {
-      for (const ep of this.cachedExchangePositions) {
-        hlSymbols.add(ep.symbol.includes(':') ? ep.symbol : ep.symbol.toLowerCase());
-      }
-    }
-
-    for (const [key, pos] of p.positions) {
-      // v2.0.32: In real mode, skip local mirrors that don't exist on HL.
-      // This prevents stale positions from showing in the UI and causing
-      // SL/TP placement errors on the exchange.
-      // v2.0.52: BUT keep legacy paper positions (opened in paper mode, now
-      // in real mode) — they're not on HL and shouldn't be filtered out.
-      if (isRealMode && this.cachedExchangePositions) {
-        // v2.0.52: Legacy paper positions are managed locally, not on HL.
-        const isLegacyPaper = this.legacyPositionModes.get(key) === 'paper';
-        if (!hlSymbols.has(key) && !isLegacyPaper) {
-          continue;
-        }
-      }
-
-      // v2.0.19: in real mode, if we have a cached exchange position for this
-      // symbol, overlay the real entry price + unrealized PnL so the UI shows
-      // the actual Hyperliquid position, not just the local mirror.
-      // v2.0.31: colon-prefixed symbols are case-sensitive, match by case-insensitive comparison
-      //
-      // v2.0.43: FIX — previously the overlay mixed two inconsistent data sources:
-      //   currentPrice  ← local mirror (live websocket)
-      //   unrealizedPnl ← HL API (computed with HL's mark price at fetch time)
-      //   unrealizedPnlPct ← local mirror (computed with local price)
-      // This caused the UI to show a Mark price that didn't match the PnL or
-      // PnL%. Now we use exPos for entry/PnL/leverage, the live websocket price
-      // for currentPrice, and recompute unrealizedPnlPct from exPos.unrealizedPnl
-      // so all three fields are internally consistent.
-      const exPos = isRealMode && this.cachedExchangePositions
-        ? this.cachedExchangePositions.find(ep => ep.symbol.toLowerCase() === key.toLowerCase())
-        : undefined;
-      // v2.0.43: Use the live websocket price for Mark (exPos.currentPrice is
-      // stale — set to entryPx at fetch time and never updated).
-      const livePrice = pos.currentPrice;
-      if (exPos) {
-        // v2.0.43: Recompute unrealizedPnlPct from the HL API PnL and the live
-        // mark price so it's consistent with both. Margin = qty * entry / lev.
-        const margin = exPos.averageEntryPrice > 0
-          ? exPos.quantity * exPos.averageEntryPrice / safeLeverage(exPos.leverage)
-          : 0;
-        positions[key] = {
-          id: pos.id,
-          symbol: pos.symbol,
-          side: pos.side,
-          quantity: exPos.quantity,
-          averageEntryPrice: exPos.averageEntryPrice,
-          currentPrice: livePrice,
-          unrealizedPnl: exPos.unrealizedPnl,
-          unrealizedPnlPct: margin > 0 ? exPos.unrealizedPnl / margin : 0,
-          stopLossPrice: pos.stopLossPrice,
-          takeProfitPrice: pos.takeProfitPrice,
-          leverage: exPos.leverage,
-          openedAt: pos.openedAt,
-          updatedAt: Date.now(),
-          agentId: pos.agentId,
-          exchange: pos.exchange ?? 'hyperliquid',
-          // v2.0.134: Include entryThesis so UI can display the opening rationale
-          entryThesis: pos.entryThesis,
-          holdReason: pos.holdReason,
-          // v2.0.143: Include MAE/MFE tracking for Trade Incident Panel
-          minValueReached: pos.minValueReached,
-          maxValueReached: pos.maxValueReached,
-        };
-      } else {
-        positions[key] = {
-          id: pos.id,
-          symbol: pos.symbol,
-          side: pos.side,
-          quantity: pos.quantity,
-          averageEntryPrice: pos.averageEntryPrice,
-          currentPrice: pos.currentPrice,
-          unrealizedPnl: pos.unrealizedPnl,
-          unrealizedPnlPct: pos.unrealizedPnlPct,
-          stopLossPrice: pos.stopLossPrice,
-          takeProfitPrice: pos.takeProfitPrice,
-          leverage: pos.leverage,
-          openedAt: pos.openedAt,
-          updatedAt: pos.updatedAt,
-          agentId: pos.agentId,
-          exchange: pos.exchange ?? 'hyperliquid',
-          // v2.0.134: Include entryThesis so UI can display the opening rationale
-          entryThesis: pos.entryThesis,
-          holdReason: pos.holdReason,
-          // v2.0.143: Include MAE/MFE tracking for Trade Incident Panel
-          minValueReached: pos.minValueReached,
-          maxValueReached: pos.maxValueReached,
-        };
-      }
-    }
-
-    // v2.0.153: Also include realPositions (stored by importExchangePosition)
-    // so the UI shows real positions immediately after executeTrade, without
-    // waiting for syncExchangePositions to copy them to p.positions.
-    if (isRealMode) {
-      for (const [key, pos] of this.portfolio['realPositions'] as Map<string, any>) {
-        if (positions[key]) continue; // already shown from p.positions or cachedExchangePositions
-        positions[key] = {
-          id: pos.id,
-          symbol: pos.symbol,
-          side: pos.side,
-          quantity: pos.quantity,
-          averageEntryPrice: pos.averageEntryPrice,
-          currentPrice: pos.currentPrice,
-          unrealizedPnl: pos.unrealizedPnl,
-          unrealizedPnlPct: pos.unrealizedPnlPct,
-          stopLossPrice: pos.stopLossPrice,
-          takeProfitPrice: pos.takeProfitPrice,
-          leverage: pos.leverage,
-          openedAt: pos.openedAt,
-          updatedAt: pos.updatedAt ?? Date.now(),
-          agentId: pos.agentId ?? 'hyperliquid-real',
-          exchange: pos.exchange ?? 'hyperliquid',
-          entryThesis: pos.entryThesis,
-          holdReason: pos.holdReason,
-          minValueReached: pos.minValueReached,
-          maxValueReached: pos.maxValueReached,
-        };
-      }
-    }
-
-    // v2.0.19: in real mode, also add any exchange positions that don't have
-    // a local mirror (e.g. opened manually on HL outside this system) so the
-    // UI Portfolio module shows the complete real position set.
-    // v2.0.43: Use live mark price from market state (exPos.currentPrice is
-    // stale — set to entryPx at fetch time). Recompute unrealizedPnlPct from
-    // margin (notional / leverage), not notional.
-    if (isRealMode && this.cachedExchangePositions) {
-      for (const exPos of this.cachedExchangePositions) {
-        // v2.0.31: preserve original case for colon-prefixed symbols
-        const key = exPos.symbol.includes(':') ? exPos.symbol : exPos.symbol.toLowerCase();
-        if (!positions[key]) {
-          // v2.0.43: Try to get live price from market state or local mirror.
-          // v2.0.139: also fall back to cachedPriceMap (populated by
-          // refreshPositionMarkPrices) so the Mark reflects the live price
-          // even when there's no local mirror (exPos.currentPrice is stale
-          // entryPx — never updated by HL getPositions).
-          const localPos = p.positions.get(key);
-          const baseSym = exPos.symbol.includes(':') ? (exPos.symbol.split(':').slice(-1)[0] ?? exPos.symbol) : exPos.symbol;
-          const cachedLive = this.cachedPriceMap.get(exPos.symbol.toLowerCase()) ?? this.cachedPriceMap.get(baseSym.toLowerCase()) ?? 0;
-          const livePrice = localPos?.currentPrice || cachedLive || exPos.currentPrice;
-          const margin = exPos.averageEntryPrice > 0
-            ? exPos.quantity * exPos.averageEntryPrice / safeLeverage(exPos.leverage)
-            : 0;
-          // v2.0.50: If exPos.openedAt is 0 (fill not found), use local mirror's
-          // openedAt or Date.now() — never show Jan 1 1970 in the UI.
-          const safeOpenedAt = exPos.openedAt > 0
-            ? exPos.openedAt
-            : (localPos?.openedAt ?? Date.now());
-          // v2.0.XX: Read SL/TP from the real positions map (set by adjustPosition)
-          // instead of hardcoding undefined. The real positions map stores the
-          // validated SL/TP that was placed on HL via trigger orders.
-          // v2.0.80: If no local mirror exists (realPos undefined), compute
-          // default SL/TP from entry price (2% SL, 5% TP) so the UI always
-          // shows safety levels — same defaults as importExchangePosition().
-          const realPos = this.portfolio.getRealPositions().find(rp =>
-            rp.symbol.toLowerCase() === key.toLowerCase()
-          );
-          const fallbackSL = exPos.side === 'buy'
-            ? exPos.averageEntryPrice * (1 - 0.02)
-            : exPos.averageEntryPrice * (1 + 0.02);
-          const fallbackTP = exPos.side === 'buy'
-            ? exPos.averageEntryPrice * (1 + 0.05)
-            : exPos.averageEntryPrice * (1 - 0.05);
-          positions[key] = {
-            id: `hl-${exPos.symbol}-${safeOpenedAt}`,
-            symbol: exPos.symbol,
-            side: exPos.side,
-            quantity: exPos.quantity,
-            averageEntryPrice: exPos.averageEntryPrice,
-            currentPrice: livePrice,
-            unrealizedPnl: exPos.unrealizedPnl,
-            unrealizedPnlPct: margin > 0 ? exPos.unrealizedPnl / margin : 0,
-            stopLossPrice: realPos?.stopLossPrice ?? fallbackSL,
-            takeProfitPrice: realPos?.takeProfitPrice ?? fallbackTP,
-            leverage: exPos.leverage,
-            openedAt: safeOpenedAt,
-            updatedAt: Date.now(),
-            agentId: 'hyperliquid-real',
-            exchange: 'hyperliquid',
-            // v2.0.134: Include entryThesis from real position if available
-            entryThesis: realPos?.entryThesis,
-            holdReason: realPos?.holdReason,
-            // v2.0.162: Include MAE/MFE from real position if available
-            minValueReached: realPos?.minValueReached,
-            maxValueReached: realPos?.maxValueReached,
-          };
-        }
-      }
-    }
-
-    // v2.0.42: Recent 20 trades win rate — reflects current performance.
-    const recent20 = this.paperEngine.getRecentWinLoss(20);
-
-    // ═══ REAL vs PAPER account display switch ═══
-    // 前文後理 (data provenance):
-    // - `p.balance` / `p.totalEquity` / `p.totalPnl` are PAPER (simulated)
-    //   account numbers — the virtual balance mutated by paper trades only.
-    // - In REAL mode these paper numbers are MEANINGLESS for the real
-    //   account. The REAL values come from Hyperliquid's own API:
-    //   `cachedExchangeBalance` (fetched via tradingManager.getBalance() →
-    //   hyperliquid-engine _fetchBalance() → HL clearinghouseState).
-    // - HL accountValue (total) = free (withdrawable) + marginUsed, and
-    //   INCLUDES unrealized PnL on open positions. This is the "Genuine
-    //   Balance" the UI should display.
-    // - Therefore: in real mode we swap in HL values for balance/equity and
-    //   null out paper-only concepts (totalPnl, maxDrawdown). Win rate +
-    //   trade count stay local (they mix paper + real history).
-    // - If HL balance not yet fetched → null → UI shows '--'.
-    const exBal = isRealMode ? this.cachedExchangeBalance : null;
-    // v2.0.856-attack4 (H1/H2): guard non-finite HL values — parseFloat of a
-    // malformed HL response ("abc") yields NaN; a NaN balance/equity flows to
-    // the UI and renders "$NaN". Coerce non-finite → null (UI shows '--').
-    // v2.0.856-attack5 (I3): same guard for PAPER branch — a corrupted paper
-    // portfolio (NaN balance from a bad restore) must not flow to the UI.
-    const safeFree = exBal && Number.isFinite(exBal.free) ? exBal.free : null;
-    const safeTotal = exBal && Number.isFinite(exBal.total) ? exBal.total : null;
-    const displayBalance = isRealMode
-      ? safeFree
-      : (Number.isFinite(p.balance) ? p.balance : null);
-    const displayEquity = isRealMode
-      ? safeTotal
-      : (Number.isFinite(p.totalEquity) ? p.totalEquity : null);
-    return {
-      balance: displayBalance as number,
-      initialBalance: p.initialBalance,
-      totalEquity: displayEquity as number,
-      totalPnl: isRealMode ? null : p.totalPnl,
-      totalPnlPct: isRealMode ? null : p.totalPnlPct,
-      // v2.0.42: UI shows CURRENT drawdown (decreases on recovery), not
-      // historical max (which only increases and would show 27% forever).
-      maxDrawdown: isRealMode ? null : p.maxDrawdown,
-      maxDrawdownPct: isRealMode ? null : (p as any).currentDrawdownPct ?? p.maxDrawdownPct,
-      peakEquity: p.peakEquity,
-      dailyPnl: p.dailyPnl,
-      dailyLossLimit: p.dailyLossLimit,
-      tradeCount: p.tradeCount,
-      winCount: p.winCount,
-      lossCount: p.lossCount,
-      // v2.0.42: Recent 20 trades win rate.
-      recent20WinRate: recent20.winRate,
-      recent20Count: recent20.total,
-      lastUpdated: p.lastUpdated,
-      positions,
-      // v2.0.140: EXP digest summary for UI ExperienceDigestionSection
-      expDigest: this.expMemory?.getDigestSummary() ?? '',
-    };
+  private serializePortfolio(p: Readonly<import("./types/index.ts").Portfolio>): Record<string, unknown> {
+    return serializePortfolioView({
+      portfolio: p,
+      portfolioTracker: this.portfolio,
+      paperEngine: this.paperEngine,
+      isRealMode: this.tradingManager?.getTradeMode() === "real",
+      cachedExchangePositions: this.cachedExchangePositions,
+      cachedExchangeBalance: this.cachedExchangeBalance,
+      cachedPriceMap: this.cachedPriceMap,
+      legacyPositionModes: this.legacyPositionModes,
+      expMemory: this.expMemory,
+    });
   }
 
   private persistPortfolio(): void {
@@ -17456,124 +16895,12 @@ const adjustedThreshold = Number.isFinite(effectiveThreshold)
     } catch { /* non-fatal */ }
   }
 
-  /** v2.0.868:當日累計 PnL(paper + real——今日/昨日 closedAt 排序累計 + 完整 trade 詳情) */
-  private computeDailyPnl(): {
-    today: { date: string; principal: { paper: number; real: number }; paper: PnlSeries; real: PnlSeries };
-    yesterday: { date: string; principal: { paper: number; real: number }; paper: PnlSeries; real: PnlSeries };
-    weekly: { date: string; principal: { paper: number; real: number }; paper: PnlSeries; real: PnlSeries };
-    // v2.0.870-pnl-range: 2 WEEK（14 日）+ 1 MONTH（30 日）
-    week2: { date: string; principal: { paper: number; real: number }; paper: PnlSeries; real: PnlSeries };
-    month1: { date: string; principal: { paper: number; real: number }; paper: PnlSeries; real: PnlSeries };
-    // v2.0.873-P9-th-archive: 3 MONTH（90 日）+ 1 YEAR（365 日）
-    month3: { date: string; principal: { paper: number; real: number }; paper: PnlSeries; real: PnlSeries };
-    year1: { date: string; principal: { paper: number; real: number }; paper: PnlSeries; real: PnlSeries };
-  } {
-    const now = new Date();
-    // 🕐 TIMEZONE: HK 今日 00:00（GMT+8）——用 Intl formatToParts 顯式攞 HK 日期,
-    // 再轉 UTC epoch（HK 00:00 = UTC 前一日 16:00）。唔依賴 server TZ——
-    // 就算 server 改 UTC/他區, 「今日 PnL」仍然係 HK 00:00 分界。
-    // 統一方案（主神 2026-09-02 裁決）: 同 portfolio.ts todayString()（HK 日期）一致。
-    const hkParts = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Hong_Kong', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
-    const hkY = Number(hkParts.find(p => p.type === 'year')!.value);
-    const hkM = Number(hkParts.find(p => p.type === 'month')!.value);
-    const hkD = Number(hkParts.find(p => p.type === 'day')!.value);
-    const todayStart = Date.UTC(hkY, hkM - 1, hkD) - 8 * 3600 * 1000; // HK 00:00 嘅 UTC epoch
-    const DAY = 24 * 3600 * 1000;
-    const yesterdayStart = todayStart - DAY;
-    const toSeries = (trades: Array<Record<string, unknown>>, start: number, end: number): PnlSeries => {
-      const filtered = trades
-        .filter((t) => Number.isFinite(t['closedAt'] as number) && (t['closedAt'] as number) >= start && (t['closedAt'] as number) < end)
-        .sort((a, b) => (a['closedAt'] as number) - (b['closedAt'] as number));
-      let cum = 0;
-      const points = filtered.map((t) => { cum += safeNum(t['pnl'] as number, 0); return { t: t['closedAt'] as number, cum }; });
-      // 完整 trade 詳情(PNL 頁交易紀錄用)
-      const list = filtered.map((t) => ({
-        symbol: t['symbol'] ?? '',
-        side: t['side'] ?? '',
-        entryPrice: t['entryPrice'] ?? null,
-        exitPrice: t['exitPrice'] ?? null,
-        pnl: safeNum(t['pnl'] as number, 0),
-        pnlPct: safeNum(t['pnlPct'] as number, 0),
-        leverage: t['leverage'] ?? null,
-        openedAt: t['openedAt'] ?? null,
-        closedAt: t['closedAt'] ?? null,
-        closeReason: t['closeReason'] ?? '',
-        entryThesis: t['entryThesis'] ?? '',
-        exitThesis: t['exitThesis'] ?? '',
-        postReview: t['postReview'] ?? '',
-        minValue: t['minValueReached'] ?? null,
-        maxValue: t['maxValueReached'] ?? null,
-      }));
-      return {
-        points,
-        total: cum,
-        trades: filtered.length,
-        wins: filtered.filter((t) => safeNum(t['pnl'] as number, 0) > 0).length,
-        list,
-      };
-    };
-    const paperAll = Array.from((this.paperEngine?.getTrades?.() ?? []) as never as Array<Record<string, unknown>>);
-    const realAll = Array.from(this.portfolio?.getClosedRealTrades?.() ?? []) as never as Array<Record<string, unknown>>;
-    // 🕐 TIMEZONE: PNL 日期格式化用 HK (GMT+8) 顯式 timeZone——同 todayStart/portfolio
-    // todayString() 一致（主神 2026-09-02 裁決）。en-CA locale 保證 YYYY-MM-DD 格式。
-    const fmt = (ts: number) => new Date(ts).toLocaleDateString('en-CA', { timeZone: 'Asia/Hong_Kong' }); // 🕐 HK 日期 (GMT+8)
-    // v2.0.868-fix:本金(principal——% 模式「對比本金增長」用)
-    // paper:初始餘額;real:HL 帳戶餘額(cachedExchangeBalance)
-    const paperPrincipal = Number.isFinite(this.portfolio?.getPortfolio?.()?.initialBalance as number) && (this.portfolio?.getPortfolio?.()?.initialBalance as number) > 0
-      ? (this.portfolio?.getPortfolio?.()?.initialBalance as number)
-      : 1000;
-    const realPrincipal = Number.isFinite(this.cachedExchangeBalance?.total as number) && (this.cachedExchangeBalance?.total as number) > 0
-      ? (this.cachedExchangeBalance?.total as number)
-      : 0;
-    return {
-      today: {
-        date: fmt(todayStart),
-        principal: { paper: paperPrincipal, real: realPrincipal },
-        paper: toSeries(paperAll, todayStart, todayStart + DAY),
-        real: toSeries(realAll, todayStart, todayStart + DAY),
-      },
-      yesterday: {
-        date: fmt(yesterdayStart),
-        principal: { paper: paperPrincipal, real: realPrincipal },
-        paper: toSeries(paperAll, yesterdayStart, todayStart),
-        real: toSeries(realAll, yesterdayStart, todayStart),
-      },
-      // v2.0.868:最近 7 日(含今日——今日未完都計)
-      weekly: {
-        date: fmt(todayStart - 6 * DAY),
-        principal: { paper: paperPrincipal, real: realPrincipal },
-        paper: toSeries(paperAll, todayStart - 6 * DAY, todayStart + DAY),
-        real: toSeries(realAll, todayStart - 6 * DAY, todayStart + DAY),
-      },
-      // v2.0.870-pnl-range: 最近 14 日（2 WEEK）
-      week2: {
-        date: fmt(todayStart - 13 * DAY),
-        principal: { paper: paperPrincipal, real: realPrincipal },
-        paper: toSeries(paperAll, todayStart - 13 * DAY, todayStart + DAY),
-        real: toSeries(realAll, todayStart - 13 * DAY, todayStart + DAY),
-      },
-      // v2.0.870-pnl-range: 最近 30 日（1 MONTH）
-      month1: {
-        date: fmt(todayStart - 29 * DAY),
-        principal: { paper: paperPrincipal, real: realPrincipal },
-        paper: toSeries(paperAll, todayStart - 29 * DAY, todayStart + DAY),
-        real: toSeries(realAll, todayStart - 29 * DAY, todayStart + DAY),
-      },
-      // v2.0.873-P9-th-archive: 最近 90 日（3 MONTH）
-      month3: {
-        date: fmt(todayStart - 89 * DAY),
-        principal: { paper: paperPrincipal, real: realPrincipal },
-        paper: toSeries(paperAll, todayStart - 89 * DAY, todayStart + DAY),
-        real: toSeries(realAll, todayStart - 89 * DAY, todayStart + DAY),
-      },
-      // v2.0.873-P9-th-archive: 最近 365 日（1 YEAR）
-      year1: {
-        date: fmt(todayStart - 364 * DAY),
-        principal: { paper: paperPrincipal, real: realPrincipal },
-        paper: toSeries(paperAll, todayStart - 364 * DAY, todayStart + DAY),
-        real: toSeries(realAll, todayStart - 364 * DAY, todayStart + DAY),
-      },
-    };
+  private computeDailyPnl() {
+    return computeDailyPnlReport({
+      paperEngine: this.paperEngine,
+      portfolioTracker: this.portfolio,
+      cachedExchangeBalance: this.cachedExchangeBalance,
+    });
   }
 
   /** v2.0.866: 每 cycle 驗證 pending close 決定(延遲驗證——close 後價格方向) */
@@ -17585,108 +16912,15 @@ const adjustedThreshold = Number.isFinite(effectiveThreshold)
    *   DRAM 單教訓: price 真穿 SL 而 HL trigger 冇觸發 + 本地 check 死碼 = 雙裸奔。
    *   env LOCAL_SLT_WATCH=false 回滾。純加法——唔影響 HL trigger 正常路徑。 */
   private async runLocalSltpWatch(): Promise<void> {
-    const engine = this.tradingManager?.getEngineForExchange('hyperliquid');
-    if (!engine) return;
-
-    // 1. HL 實時 trigger orders（主 DEX + xyz）——判斷邊啲倉位有 HL 保護
-    let hlOrders: Array<{ coin?: unknown; reduceOnly?: unknown; triggerPx?: unknown; orderType?: unknown }> = [];
-    try {
-      const raw = await engine.getOpenOrders();
-      if (Array.isArray(raw)) hlOrders = raw as typeof hlOrders;
-    } catch (err) {
-      log.warn(`[local-sltp-watch] getOpenOrders failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`);
-      return; // 攞唔到 HL 訂單 → 唔可以安全判斷 → 唔郁（有咩事 HL trigger 自己兜）
-    }
-
-    // v2.0.873-P9-sltp-watch-attack: xyz 資產權威價——WS activeAssetCtx 唔訂閱
-    // xyz:（DRAM/SILVER/SKHX 等主要風險源）, getMarkPriceStrict 對佢哋永遠 null
-    // → watcher 靜默失效。逐 dex allMids（getMidPrices）一次過攞全部 real
-    // 倉位嘅 mid——主 DEX 用 WS mark（更即時）, xyz 用 allMids（唯一真價）。
-    const openSymbols = this.portfolio.getOpenSymbols().filter((s) => {
-      const p = this.portfolio.getPosition(s);
-      return p && p.agentId === 'hyperliquid-real' && (p.quantity ?? 0) > 0;
+    await runLocalSltpWatchTask({
+      engine: this.tradingManager?.getEngineForExchange("hyperliquid"),
+      portfolio: this.portfolio,
+      unprotectedWarnMap: this._sltpUnprotectedWarn,
+      totalCycles: this.totalCycles,
+      gateOutcomeTracker: this.gateOutcomeTracker,
+      getMarkPriceStrict: (sym) => this.getMarkPriceStrict(sym),
+      closeTrade: (sym, exitThesis, reason) => this.closeTrade(sym, exitThesis, reason),
     });
-    let xyzMids: Map<string, number> | null = null;
-    if (openSymbols.some((s) => s.includes(':'))) {
-      try {
-        if (typeof (engine as { getMidPrices?: (s: string[]) => Promise<Map<string, number>> }).getMidPrices === 'function') {
-          xyzMids = await (engine as { getMidPrices: (s: string[]) => Promise<Map<string, number>> }).getMidPrices(openSymbols);
-        }
-      } catch (err) {
-        log.warn(`[local-sltp-watch] getMidPrices failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
-
-    for (const sym of openSymbols) {
-      const pos = this.portfolio.getPosition(sym);
-      if (!pos) continue;
-
-      // 2. HL 權威價——主 DEX 用 WS mark（strict）; xyz 用 allMids mid
-      let hlPrice: number | null = null;
-      if (sym.includes(':')) {
-        const mid = xyzMids?.get(sym.toLowerCase());
-        if (mid !== undefined && Number.isFinite(mid) && mid > 0) hlPrice = mid;
-      } else {
-        hlPrice = this.getMarkPriceStrict(normalizeSymbol(sym));
-      }
-      if (hlPrice === null || !Number.isFinite(hlPrice) || hlPrice <= 0) continue;
-
-      // 3. 裁決（純函數——全部 guard 可測試）
-      const hasTrigger = hasHlTriggerForSymbol(hlOrders, sym);
-      const decision = decideLocalSltp({
-        pos: {
-          symbol: sym,
-          side: isSellSide(pos.side) ? 'sell' : 'buy',
-          stopLossPrice: pos.stopLossPrice,
-          takeProfitPrice: pos.takeProfitPrice,
-        },
-        hlPrice,
-        hlHasTrigger: hasTrigger,
-        positionExists: !!(pos && pos.quantity > 0),
-      });
-
-      // v2.0.873-P9-sltp-watch #5c: 放置驗證 LOUD——本地有 SL/TP 期望而 HL 上
-      // 冇對應 trigger order = 裸奔倉位（DRAM 單就係咁: price 真穿 SL 而 HL
-      // trigger 唔存在）。每 cycle 偵測到即 LOUD（唔准靜默）——syncSLTP 會嘗試
-      // 補放, 但補放失敗時冇人知 → 呢度係缺失偵測器。
-      const localHasSltp = (pos.stopLossPrice ?? null) !== null || (pos.takeProfitPrice ?? null) !== null;
-      if (localHasSltp && !hasTrigger) {
-        // 唔每 cycle spam——每 symbol 最少隔 3 個 cycle 警一次
-        // 攻擊硬化(V6):Map 無限增長——垃圾 symbol 可以 memory leak → 超過 200
-        // 個 symbol 強制清理最舊(正常 tradingMarkets ~15-20 個——200 係安全上限)
-        if (this._sltpUnprotectedWarn.size > 200) {
-          const oldest = this._sltpUnprotectedWarn.keys().next().value as string | undefined;
-          if (oldest !== undefined) this._sltpUnprotectedWarn.delete(oldest);
-        }
-        const unprotKey = `unprot:${normalizeSymbol(sym)}`;
-        const lastWarn = this._sltpUnprotectedWarn.get(unprotKey) ?? 0;
-        if (this.totalCycles - lastWarn >= 3) {
-          this._sltpUnprotectedWarn.set(unprotKey, this.totalCycles);
-          log.warn(`🚨 [sltp-unprotected] ${sym} ${String(pos.side ?? '?').toUpperCase()}: 本地期望 SL/TP (SL=${pos.stopLossPrice?.toFixed(2) ?? '-'} TP=${pos.takeProfitPrice?.toFixed(2) ?? '-'}) 但 HL 上冇 trigger order —— 倉位裸奔! syncSLTP 會嘗試補放, 但本地 watcher 接管檢查（price=$ ${hlPrice.toFixed(2)}）`);
-        }
-      }
-
-      if (decision.action === 'skip') continue;
-
-      // 4. 命中 → 本地 close（closeReason='sl_tp'/'tp_hit'——white-list 內）
-      log.warn(`🛡️ [local-sltp-watch] ${sym} ${String(pos.side ?? '?').toUpperCase()} @ $${hlPrice.toFixed(2)} — ${decision.reason === 'sl_tp' ? 'SL' : 'TP'} 擊穿（HL trigger 缺失, 本地兕底接管）`);
-      const exitThesis = `[LOCAL SLTP WATCH] ${sym} ${pos.side.toUpperCase()} ${decision.reason === 'sl_tp' ? 'SL' : 'TP'} triggered @ $${hlPrice.toFixed(2)} (HL mark price, local fallback — HL trigger absent)`;
-      try {
-        const ok = await this.closeTrade(sym, exitThesis, decision.reason);
-        if (ok) {
-          this.gateOutcomeTracker.record({
-            symbol: sym,
-            gate: 'local-sltp-watch',
-            direction: pos.side === 'sell' ? 'sell' : 'buy',
-            side: pos.side === 'sell' ? 'sell' : 'buy',
-            entryPrice: hlPrice,
-            cycle: this.totalCycles,
-          });
-        }
-      } catch (err) {
-        log.warn(`[local-sltp-watch] closeTrade failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
   }
 
   private verifyPendingCloseDecisions(): void {
@@ -17893,93 +17127,15 @@ const adjustedThreshold = Number.isFinite(effectiveThreshold)
   }
 
   private buildMarketDescription(state: AggregatedMarketState): string {
-    const calSummary = this.marketState?.calibrator?.getCalibrationSummary?.() ?? '';
-    const lines: string[] = [
-      `=== Market State ===`,
-      `Symbol: ${state.primarySymbol}`,
-      `Price: $${state.price.toFixed(2)}`,
-      `24h Change: ${state.change24h >= 0 ? '+' : ''}${state.change24h.toFixed(2)}%`,
-    ];
-
-    if (state.volume24h > 0) {
-      lines.push(`24h Volume: $${(state.volume24h / 1_000_000).toFixed(2)}M`);
-    } else {
-      lines.push(`24h Volume: DATA_UNAVAILABLE — ignoring volume signal this cycle`);
-    }
-
-    lines.push(`Order Book Imbalance: ${(state.orderBookImbalance * 100).toFixed(1)}%`);
-
-    if (state.volatility > 0) {
-      lines.push(`Volatility: ${(state.volatility * 100).toFixed(3)}%`);
-    } else {
-      lines.push(`Volatility: DATA_UNAVAILABLE — ignoring volatility signal this cycle`);
-    }
-
-    lines.push(
-      `Trend: ${state.trend.toUpperCase()}`,
-      `Regime: ${state.regime.toUpperCase()}`,
-    );
-    // P28-A: 注入真動量/量值證據數字(帶來源聲明)——唔再得兩個結論字
-    lines.push(...this.marketContextMomentumBlock(state.primarySymbol));
-
-    // v2.0.115: Inject short-term price trend so agents can see multi-cycle direction
-    const priceTrend = this.marketState?.getRecentPriceTrend?.(state.primarySymbol, 20);
-    if (priceTrend) {
-      const arrow = priceTrend.direction === 'up' ? '↑' : priceTrend.direction === 'down' ? '↓' : '→';
-      lines.push(`Short-term Trend: ${arrow} ${priceTrend.direction.toUpperCase()} ${priceTrend.pctChange >= 0 ? '+' : ''}${priceTrend.pctChange.toFixed(2)}% over last ${priceTrend.ticks} ticks ($${priceTrend.startPrice.toFixed(2)} → $${priceTrend.endPrice.toFixed(2)})`);
-      if (Math.abs(priceTrend.pctChange) > 2) {
-        lines.push(`⚠️ SIGNIFICANT TREND: Price has moved ${priceTrend.pctChange >= 0 ? 'up' : 'down'} ${Math.abs(priceTrend.pctChange).toFixed(1)}% — trend-following entry recommended`);
-      }
-    }
-
-    lines.push(
-      calSummary,
-      `Last Updated: ${new Date(state.updatedAt).toISOString()}`, // 🕐 UTC ISO（若想 HK 顯示加 timeZone）
-      `---`,
-    );
-
-    // Sigmoid·GA sentiment with real WS data
-    if (this.sentimentEngine) {
-      const hlOB = this.hyperliquidWs?.getOrderBookImbalance() ?? 0;
-      const hlSpread = this.hyperliquidWs?.getSpread() ?? 0;
-      const hlLargeTrades = this.hyperliquidWs?.getLargeTradeCount(60_000) ?? 0;
-      const totalLargeTrades = hlLargeTrades;
-      const hlMarkPrice = this.hyperliquidWs?.getLatestMarkPrice();
-      // v2.0.105: Filter raw OB imbalance through adaptive EMA before sentiment
-      // v2.0.106: Use the active symbol's per-asset filter
-      const rawOB = hlOB !== 0 ? hlOB : state.orderBookImbalance;
-      const activeSymFilter = this.assetFilterRegistry?.getFilter(state.primarySymbol ?? '');
-      const effectiveOB = activeSymFilter?.filterEMA('orderBookImbalance', rawOB) ?? rawOB;
-      const largeTradeNorm = Math.min(1, totalLargeTrades / 10);
-
-      this.sentimentEngine.compute({
-        price: state.price,
-        volume24h: state.volume24h,
-        orderBookImbalance: effectiveOB,
-        spread: hlSpread > 0 ? hlSpread : 0.0001,
-        fearGreedIndex: getLastFearGreedValue(),
-        volatilityRegime: state.volatility > 0.02 ? 0.7 : state.volatility > 0.01 ? 0.4 : 0.2,
-        fundingRate: hlMarkPrice?.fundingRate,
-        largeTradeCount: largeTradeNorm,
-      });
-
-      lines.push(this.sentimentEngine.formatForAgentContext());
-      lines.push('');
-      lines.push('=== GA CHROMOSOME (Sentiment Model) ===');
-      lines.push(this.sentimentEngine.getChromosomeSummary());
-    }
-
-    // v2.0.106: Inject per-asset adaptive filter summaries into agent context.
-    // Meta-Agent MUST receive this and factor it into every decision.
-    if (this.assetFilterRegistry && this.assetFilterRegistry.getAllFilters().size > 0) {
-      lines.push('');
-      lines.push(this.assetFilterRegistry.getMetaAgentSummary());
-    } else if (this.adaptiveFilter) {
-      lines.push('');
-      lines.push(this.adaptiveFilter.getCompactSummary());
-    }
-
-    return lines.join('\n');
+    return buildMarketDescriptionText({
+      state,
+      marketState: this.marketState,
+      marketContextMomentumBlock: (sym) => this.marketContextMomentumBlock(sym),
+      sentimentEngine: this.sentimentEngine,
+      hyperliquidWs: this.hyperliquidWs,
+      assetFilterRegistry: this.assetFilterRegistry,
+      adaptiveFilter: this.adaptiveFilter,
+    });
   }
 
   private printSystemStatus(): string {
