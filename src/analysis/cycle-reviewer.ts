@@ -175,7 +175,6 @@ export function writeCurrentInvestigationSection(filePath: string, sectionTitle:
       const after = nextMarker < 0 ? '' : prev.slice(nextMarker);
       updated = before + body + (after.length > 0 ? `\n${after}` : '\n');
     }
-    const tmp = filePath + '.tmp';
     atomicWriteSync(filePath, updated); // v2.0.884-atomic-unify: 統一 shared helper（unique tmp 內部處理,唔再自己 tmp+rename）
   } catch (err) {
     try { console.warn(`[investigation] section write failed: ${err instanceof Error ? err.message : String(err)}`); } catch { /* noop */ }

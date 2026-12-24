@@ -51,7 +51,8 @@
 // Persistence: data/evolution/cycle-history.json (atomic, versioned).
 
 import { createLogger } from '../observability/logger.ts';
-import { writeFileSync, readFileSync, renameSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
+import { atomicWriteFileSafe } from '../utils/concurrency.ts';
 
 const log = createLogger({ phase: 'cycle-history' });
 
@@ -441,9 +442,7 @@ export class CycleHistoryRetriever {
     const p = path ?? this.cfg.persistPath;
     try {
       const obj = { version: 1, states: [...this.states.values()], savedAt: Date.now() };
-      const tmp = p + '.tmp';
-      writeFileSync(tmp, JSON.stringify(obj));
-      renameSync(tmp, p);
+      atomicWriteFileSafe(p, JSON.stringify(obj));
       this.dirty = false;
       this.lastGood = this.snapshotStates();
     } catch (err) {

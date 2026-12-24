@@ -11,7 +11,8 @@
 //   - Query: Wilson score lower bound to penalise small samples
 
 import { createLogger } from '../observability/logger.ts';
-import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { atomicWriteFileSafe } from '../utils/concurrency.ts';
 import { wilsonScore, computeVectorConditionalWinRate, formatVectorConditional } from './evolution-utils.ts';
 import type { NumericEmbedProvider } from './numeric-autoencoder.ts';
 
@@ -101,9 +102,7 @@ export class PatternTagTracker {
   persist(): void {
     if (!this.dirty) return;
     try {
-      const tmp = CONFIG.persistPath + '.tmp';
-      writeFileSync(tmp, JSON.stringify(this.records, null, 2), 'utf-8');
-      renameSync(tmp, CONFIG.persistPath);
+      atomicWriteFileSafe(CONFIG.persistPath, JSON.stringify(this.records, null, 2));
       this.dirty = false;
       log.info(`Persisted ${this.records.length} pattern tag records`);
     } catch (err: unknown) {

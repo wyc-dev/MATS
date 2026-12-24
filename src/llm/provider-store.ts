@@ -2,8 +2,9 @@
 // Atomically persists non-secret multi-provider routing preferences to
 // `data/evolution/provider-config.json`. API keys are NEVER written here.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { atomicWriteFileSafe } from '../utils/concurrency.ts';
 import { ALL_PROVIDER_TYPES, type LLMProviderType } from './provider.ts';
 
 export interface PersistedProviderConfig {
@@ -67,9 +68,7 @@ export function saveProviderApiKey(
   const next = lineRe.test(existing)
     ? existing.replace(lineRe, `${envKey}=${trimmed}`)
     : `${existing}${existing.endsWith('\n') || existing.length === 0 ? '' : '\n'}${envKey}=${trimmed}\n`;
-  const tmpPath = `${envFilePath}.${process.pid}.tmp`;
-  writeFileSync(tmpPath, next, { encoding: 'utf-8', mode: 0o600 });
-  renameSync(tmpPath, envFilePath);
+  atomicWriteFileSafe(envFilePath, next, { mode: 0o600 });
 }
 
 export class ProviderConfigStore {
@@ -132,9 +131,6 @@ export class ProviderConfigStore {
 
   private persist(): void {
     try {
-      const dir = dirname(this.filePath);
-      if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-      const tmp = `${this.filePath}.${process.pid}.tmp`;
       // Strip any accidental secret fields by copying only the known non-secret schema
       const safe: PersistedProviderConfig = {
         defaultProvider: this.state.defaultProvider,
@@ -143,8 +139,7 @@ export class ProviderConfigStore {
         ...(this.state.ollamaBaseUrl ? { ollamaBaseUrl: this.state.ollamaBaseUrl } : {}),
         ...(this.state.openaiBaseUrl ? { openaiBaseUrl: this.state.openaiBaseUrl } : {}),
       };
-      writeFileSync(tmp, JSON.stringify(safe, null, 2), 'utf-8');
-      renameSync(tmp, this.filePath);
+      atomicWriteFileSafe(this.filePath, JSON.stringify(safe, null, 2));
     } catch {
       // Non-fatal in read-only test contexts
     }

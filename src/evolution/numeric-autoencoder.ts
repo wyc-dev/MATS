@@ -39,7 +39,8 @@
 // Persistence: `data/evolution/na-model.json`, atomic write, versioned.
 
 import { createLogger } from '../observability/logger.ts';
-import { writeFileSync, readFileSync, renameSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
+import { atomicWriteFileSafe } from '../utils/concurrency.ts';
 import { resolve } from 'node:path';
 
 const log = createLogger({ phase: 'na' });
@@ -371,9 +372,7 @@ export class NumericAutoencoder implements NumericEmbedProvider {
     const p = path ?? this.cfg.modelPath;
     try {
       const state = this.snapshotState();
-      const tmp = p + '.tmp';
-      writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf-8');
-      renameSync(tmp, p);
+      atomicWriteFileSafe(p, JSON.stringify(state, null, 2));
       this.dirty = false;
       this.lastGoodWeights = state; // save last good for NaN recovery (V1)
       log.info(`[NA] Persisted model: ${this._sampleCount} samples, step=${this.trainStep}`);

@@ -8,6 +8,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { createLogger } from '../observability/logger.ts';
 import { hlRateLimitedFetch, hlExchangeFetch } from '../utils/hl-global-limiter.ts';
+import { AsyncKeyedLock, SingleFlight } from '../utils/concurrency.ts';
 import {
   numberToPlainDecimal,
   roundPrice,
@@ -233,15 +234,11 @@ interface AssetMeta {
 let assetIndexCache: Map<string, AssetMeta> | null = null;
 let assetCacheTimestamp = 0;
 const ASSET_CACHE_TTL = 300_000; // 5 minutes
+const assetMetaFlight = new SingleFlight<Map<string, AssetMeta> | null>();
 
-async function getAssetIndex(symbol: string): Promise<AssetMeta | null> {
-  const now = Date.now();
-  if (assetIndexCache && now - assetCacheTimestamp < ASSET_CACHE_TTL) {
-    return assetIndexCache.get(symbol.toUpperCase()) ?? null;
-  }
-
+async function refreshAssetIndexCache(): Promise<Map<string, AssetMeta> | null> {
   try {
-    assetIndexCache = new Map();
+    const nextCache = new Map<string, AssetMeta>();
 
     // Fetch DEX 0 (crypto perps) meta
     const res0 = await hlRateLimitedFetch(HL_INFO_URL, {
@@ -254,7 +251,7 @@ async function getAssetIndex(symbol: string): Promise<AssetMeta | null> {
         universe: Array<{ name: string; szDecimals: number; pxDecimals: number; maxLeverage: number }>;
       };
       data0.universe.forEach((asset, index) => {
-        assetIndexCache!.set(asset.name.toUpperCase(), {
+        nextCache.set(asset.name.toUpperCase(), {
           name: asset.name,
           index,
           szDecimals: asset.szDecimals,
@@ -279,7 +276,7 @@ async function getAssetIndex(symbol: string): Promise<AssetMeta | null> {
           universe: Array<{ name: string; szDecimals: number; pxDecimals?: number; maxLeverage: number }>;
         };
         dataXyz.universe.forEach((asset, index) => {
-          assetIndexCache!.set(asset.name.toUpperCase(), {
+          nextCache.set(asset.name.toUpperCase(), {
             name: asset.name,
             index: index + XYZ_DEX_OFFSET,
             szDecimals: asset.szDecimals,
@@ -290,13 +287,26 @@ async function getAssetIndex(symbol: string): Promise<AssetMeta | null> {
       }
     } catch { /* xyz DEX meta optional */ }
 
-    assetCacheTimestamp = now;
-    log.info(`Asset index cache refreshed: ${assetIndexCache.size} assets (DEX 0 + xyz)`);
-    return assetIndexCache.get(symbol.toUpperCase()) ?? null;
+    if (nextCache.size > 0) {
+      assetIndexCache = nextCache;
+      assetCacheTimestamp = Date.now();
+      log.info(`Asset index cache refreshed: ${nextCache.size} assets (DEX 0 + xyz)`);
+      return nextCache;
+    }
+    return assetIndexCache;
   } catch (err) {
     log.warn(`Failed to fetch asset meta: ${err instanceof Error ? err.message : String(err)}`);
-    return null;
+    return assetIndexCache;
   }
+}
+
+async function getAssetIndex(symbol: string): Promise<AssetMeta | null> {
+  const now = Date.now();
+  if (assetIndexCache && now - assetCacheTimestamp < ASSET_CACHE_TTL) {
+    return assetIndexCache.get(symbol.toUpperCase()) ?? null;
+  }
+  const cache = await assetMetaFlight.do('hl-asset-meta', refreshAssetIndexCache);
+  return cache?.get(symbol.toUpperCase()) ?? null;
 }
 
 // ─── Hyperliquid Real Engine ───
@@ -307,6 +317,8 @@ export class HyperliquidEngine implements RealTradingEngine {
   private privateKeyHex: string;
   /** SL/TP monitoring: positionId → { sl, tp } */
   private stopLossTakeProfit: Map<string, { sl?: number; tp?: number }> = new Map();
+  /** Per-symbol FIFO lock preventing concurrent order/SLTP/close races. */
+  private readonly symbolLock = new AsyncKeyedLock();
   /** v2.0.65: Pending orders cache — symbol → { slPrice, tpPrice, timestamp }.
    *  Prevents race-condition duplicates when syncSLTP() and hacp adjustPositions()
    *  both call adjustPosition() within the same cycle. Orders are considered
@@ -877,6 +889,10 @@ export class HyperliquidEngine implements RealTradingEngine {
   }
 
   async placeOrder(order: Order): Promise<{ success: boolean; orderId?: string; error?: string }> {
+    return this.symbolLock.run(normalizeSymbol(order.symbol), () => this.placeOrderUnlocked(order));
+  }
+
+  private async placeOrderUnlocked(order: Order): Promise<{ success: boolean; orderId?: string; error?: string }> {
     try {
       const asset = await getAssetIndex(order.symbol);
       if (!asset) {
@@ -1152,6 +1168,10 @@ export class HyperliquidEngine implements RealTradingEngine {
    * closing a position (to avoid conflicts with existing trigger orders).
    */
   async cancelAllOrdersForSymbol(symbol: string): Promise<number> {
+    return this.symbolLock.run(normalizeSymbol(symbol), () => this.cancelAllOrdersForSymbolUnlocked(symbol));
+  }
+
+  private async cancelAllOrdersForSymbolUnlocked(symbol: string): Promise<number> {
     try {
       const asset = await getAssetIndex(symbol);
       if (!asset) return 0;
@@ -1202,6 +1222,18 @@ export class HyperliquidEngine implements RealTradingEngine {
   }
 
   async adjustPosition(
+    positionId: string,
+    sl?: number,
+    tp?: number,
+    knownPosition?: { quantity: number; side: 'buy' | 'sell'; averageEntryPrice: number; currentPrice?: number },
+  ): Promise<boolean> {
+    // Only acquire symbolLock when positionId looks like a symbol (non-UUID) or normalize safely;
+    // UUIDs won't match symbol keys, so serialize under normalized key consistently.
+    const lockKey = normalizeSymbol(positionId);
+    return this.symbolLock.run(lockKey, () => this.adjustPositionUnlocked(positionId, sl, tp, knownPosition));
+  }
+
+  private async adjustPositionUnlocked(
     positionId: string,
     sl?: number,
     tp?: number,
@@ -1487,6 +1519,10 @@ export class HyperliquidEngine implements RealTradingEngine {
   }
 
   async closePosition(symbol: string): Promise<boolean> {
+    return this.symbolLock.run(normalizeSymbol(symbol), () => this.closePositionUnlocked(symbol));
+  }
+
+  private async closePositionUnlocked(symbol: string): Promise<boolean> {
     try {
       const positions = await this.getPositions();
       // v2.0.33: If getPositions() returned empty, this is likely an API
@@ -1537,7 +1573,7 @@ export class HyperliquidEngine implements RealTradingEngine {
         metadata: { reduceOnly: true },
       };
 
-      const result = await this.placeOrder(order);
+      const result = await this.placeOrderUnlocked(order);
       return result.success;
     } catch (err) {
       log.error(`closePosition failed: ${err instanceof Error ? err.message : String(err)}`);

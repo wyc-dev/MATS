@@ -2,8 +2,9 @@
 // Ensures every signed POST /exchange request gets a strictly increasing nonce
 // even across same-millisecond bursts, NTP clock jumps backward, or restarts.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { atomicWriteFileSafe } from '../utils/concurrency.ts';
 
 const DEFAULT_NONCE_PATH = join(process.cwd(), 'data', 'evolution', 'hl-nonce.json');
 
@@ -33,11 +34,7 @@ export class MonotonicNonceStore {
 
   private persist(nonce: number): void {
     try {
-      const dir = dirname(this.filePath);
-      if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-      const tmp = `${this.filePath}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ lastNonce: nonce }), 'utf-8');
-      renameSync(tmp, this.filePath);
+      atomicWriteFileSafe(this.filePath, JSON.stringify({ lastNonce: nonce }));
     } catch {
       // Non-fatal in read-only test contexts; in-memory monotonicity still holds.
     }

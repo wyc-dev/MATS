@@ -5,6 +5,7 @@ import { config } from './config/index.ts';
 import { rootLogger, createLogger } from './observability/logger.ts';
 import { setupShutdownHandlers, registerShutdownHandler, isShuttingDown } from './utils/shutdown.ts';
 import { hlRateLimitedFetch } from './utils/hl-global-limiter.ts';
+import { AsyncKeyedLock, AsyncMutex, atomicWriteFileSafe } from './utils/concurrency.ts';
 import { withTimeout } from './utils/with-timeout.ts';
 import { SupabaseAnalysisWriter } from './services/supabase-writer.ts';
 import { buildAssetAnalysis } from './services/analysis-matrix.ts';
@@ -764,6 +765,8 @@ class MATSSystem {
   private recentMarketConditions: Array<{ cycle: number; regime: string; volatility: number; price: number }> = [];
   private totalCycles = 0;
   private cycleInProgress = false;
+  private readonly decisionCycleMutex = new AsyncMutex();
+  private readonly symbolTradeLock = new AsyncKeyedLock();
   private lastCycleDuration = 0;
   private lastHACPResult: { consensus: ConsensusResult; allThoughts: AgentThought[]; debateRounds: DebateRound[] } | null = null;
   /** v2.0.140: EXP action log from the last HACP cycle. */
@@ -6484,10 +6487,7 @@ ${recentExamples}
     try {
       const obj: Record<string, CooldownStreakState> = {};
       for (const [k, v] of this.cooldownTracker) obj[k] = v;
-      const tmp = 'data/evolution/reentry-cooldown.json.tmp';
-      const out = 'data/evolution/reentry-cooldown.json';
-      fs.writeFileSync(tmp, JSON.stringify(obj), 'utf-8');
-      fs.renameSync(tmp, out);
+      atomicWriteFileSafe('data/evolution/reentry-cooldown.json', JSON.stringify(obj));
     } catch { /* 非致命 */ }
   }
 
@@ -7589,6 +7589,19 @@ ${recentExamples}
   private async executeTrade(
     decision: TradingDecision,
     auditGates: Array<{ gate: string; passed: boolean; reason: string }>,
+    entryMarketFeatures?: Record<string, number>,
+    entryOlrPWin?: number,
+    entryShadowWinRate?: number,
+  ): Promise<{ success: boolean; error?: string; paperReports?: any[] }> {
+    const lockKey = normalizeSymbol(decision.symbol ?? '__global__');
+    return this.symbolTradeLock.run(lockKey, () =>
+      this.executeTradeUnlocked(decision, auditGates, entryMarketFeatures, entryOlrPWin, entryShadowWinRate),
+    );
+  }
+
+  private async executeTradeUnlocked(
+    decision: TradingDecision,
+    auditGates: Array<{ gate: string; passed: boolean; reason: string }>,
     /** v2.0.790: Entry-time market features to inject into the position object.
      *  These are the SAME features used by OLR query and shadow trade
      *  opening — they must be consistent so the learning pipeline works.
@@ -8222,6 +8235,11 @@ ${recentExamples}
    *  portfolio infers it from the exit price vs SL/TP levels.
    */
   private async closeTrade(symbol: string, exitThesis: string, closeReason?: TradeRecord['closeReason']): Promise<boolean> {
+    const sym = normalizeSymbol(symbol);
+    return this.symbolTradeLock.run(sym, () => this.closeTradeUnlocked(sym, exitThesis, closeReason));
+  }
+
+  private async closeTradeUnlocked(symbol: string, exitThesis: string, closeReason?: TradeRecord['closeReason']): Promise<boolean> {
     // v2.0.853-fix7: Use normalizeSymbol() for consistency with all downstream
     // methods (getPosition, setExitThesis, closePosition, closeExchangePosition).
     // The old `symbol.includes(':') ? symbol : symbol.toLowerCase()` did NOT
@@ -8604,9 +8622,7 @@ ${recentExamples}
     try {
       const dir = path.join(process.cwd(), 'data/evolution');
       const final = path.join(dir, 'olr-state.json');
-      const tmp = path.join(dir, 'olr-state.json.tmp');
-      fs.writeFileSync(tmp, this.olrEngine.save(), 'utf-8');
-      fs.renameSync(tmp, final);
+      atomicWriteFileSafe(final, this.olrEngine.save());
     } catch (err) {
       log.warn(`[backfill] Failed to persist warm OLR state: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -9073,10 +9089,8 @@ ${recentExamples}
         this.olrEngine.markBackfillDone();
         try {
           const olrDir = path.join(process.cwd(), 'data/evolution');
-          const olrTmp = path.join(olrDir, 'olr-state.json.tmp');
           const olrFinal = path.join(olrDir, 'olr-state.json');
-          fs.writeFileSync(olrTmp, this.olrEngine.save(), 'utf-8');
-          fs.renameSync(olrTmp, olrFinal);
+          atomicWriteFileSafe(olrFinal, this.olrEngine.save());
           log.info(`[exp-backfill] OLR backfill marked done (${olrFed} records) — persisted`);
         } catch (err) {
           log.warn(`[exp-backfill] OLR backfillDone persist failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -9093,10 +9107,8 @@ ${recentExamples}
         this.qrlTable.markBackfillDone();
         try {
           const qrlDir = path.join(process.cwd(), 'data/evolution');
-          const qrlTmp = path.join(qrlDir, 'q-rl-table.json.tmp');
           const qrlFinal = path.join(qrlDir, 'q-rl-table.json');
-          fs.writeFileSync(qrlTmp, JSON.stringify(this.qrlTable?.save() ?? {}), 'utf-8');
-          fs.renameSync(qrlTmp, qrlFinal);
+          atomicWriteFileSafe(qrlFinal, JSON.stringify(this.qrlTable?.save() ?? {}));
           log.info(`[exp-backfill] Q-RL backfill marked done (${qrlFed} records) — persisted`);
         } catch (err) {
           log.warn(`[exp-backfill] Q-RL backfillDone persist failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -9329,6 +9341,25 @@ ${recentExamples}
   }
 
   private async runDecisionCycle(): Promise<void> {
+    if (isShuttingDown()) return;
+    if (seRestartRequested && !this.decisionCycleMutex.isLocked()) {
+      log.info(`🔧 [system-engineer] Fix applied earlier — exiting at cycle boundary to load new code (exit 42)`);
+      process.exit(42);
+    }
+    const result = await this.decisionCycleMutex.tryRunExclusive(async () => {
+      this.cycleInProgress = true;
+      try {
+        await this.runDecisionCycleBody();
+      } finally {
+        this.cycleInProgress = false;
+      }
+    });
+    if (!result.acquired) {
+      log.warn('Previous decision cycle still running. Skipping this tick.');
+    }
+  }
+
+  private async runDecisionCycleBody(): Promise<void> {
     // v2.0.875-CYCLE-REVIEW-v7(2026-09-11 debug): 開頭都 call(雙保險——L13710 尾 call 若被 early return 跳過, 頭都寫)
     try {
       this.reviewMarketPairs();
@@ -9346,23 +9377,6 @@ ${recentExamples}
       log.info(`[CYCLE-REVIEW] runDecisionCycle 開頭 call reviewMarketPairs (edgeHints=${this.edgeHints.length})`);
     } catch { /* 雙保險失敗唔影響 */ }
     if (isShuttingDown()) return;
-    // v2.0.882-P9-se-async: SE async 完成後,restart 延至「cycle 之間」執行——避免 exit 42
-    // 斬半個進行中 trade cycle。呢個位 = 上 cycle 完 + 下 cycle 未開始,完美邊界。
-    if (seRestartRequested && !this.cycleInProgress) {
-      log.info(`🔧 [system-engineer] Fix applied earlier — exiting at cycle boundary to load new code (exit 42)`);
-      process.exit(42);
-    }
-    if (this.cycleInProgress) {
-      log.warn('Previous decision cycle still running. Skipping this tick.');
-      return;
-    }
-    // v2.0.110: Set cycleInProgress IMMEDIATELY — not 350 lines later.
-    // Previously this was set at line ~1604, after symbol selection + OLR
-    // training + pause check. If multiple runDecisionCycle() calls were
-    // triggered in quick succession (e.g. UI sending multiple POSTs), they
-    // ALL passed the guard because none had reached the `= true` line yet.
-    // This caused multiple HACP cycles to run simultaneously.
-    this.cycleInProgress = true;
     // v2.0.869(主神 市況判斷調查):LLM 波動率 threshold 定期判斷——
     // 對已選定 asset——threshold 過期(>1 小時)先重新判斷(唔每 cycle call——慳成本)
     // fire-and-forget(非阻塞——唔影響 cycle 流程)
@@ -9610,7 +9624,6 @@ ${recentExamples}
       const selectedSymbol = await this.marketAgent.autoSelectTopPair();
       if (!selectedSymbol || !this.marketAgent.hasValidSymbol()) {
         log.warn('No trading markets, no open positions, and auto-select failed. Skipping cycle.');
-        this.cycleInProgress = false;
         return;
       }
       activeSymbol = selectedSymbol;
@@ -9865,8 +9878,6 @@ ${recentExamples}
 
     if (marketPrice <= 0) {
       log.warn(`No market price for ${activeSymbolUpper} — HL API may be rate-limited. Will retry next cycle.`);
-      // v2.0.110: Reset cycleInProgress — we set it at the top of runDecisionCycle()
-      this.cycleInProgress = false;
       return;
     }
 
@@ -10350,7 +10361,6 @@ ${recentExamples}
     // ── PAUSE CHECK: If paused, skip agents/trading but keep OLR/shadow running ──
     if (this.paused) {
       log.info(`⏸️ System paused — OLR/shadow training complete, skipping HACP agents and trading (cycle #${this.totalCycles})`);
-      this.cycleInProgress = false;
       this.pushToAPI();
       return;
     }
@@ -10364,7 +10374,6 @@ ${recentExamples}
       const ruleCheck = this.checkRootCommandPromptRules(this.rootCommandPrompt);
       if (!ruleCheck.passed) {
         log.warn(`🚫 Terminal Agent: Cycle aborted — rule check failed: ${ruleCheck.reason}`);
-        this.cycleInProgress = false;
         this.pushToAPI();
         return;
       }
@@ -16340,7 +16349,6 @@ const adjustedThreshold = Number.isFinite(effectiveThreshold)
         error: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      this.cycleInProgress = false;
       this.cycleProgress = null;
       this.pushToAPI();
 
@@ -17738,27 +17746,17 @@ const adjustedThreshold = Number.isFinite(effectiveThreshold)
       const dir = path.join(process.cwd(), 'data/evolution');
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
       // Save OLR state
-      const olrTmp = path.join(dir, 'olr-state.json.tmp');
-      const olrFinal = path.join(dir, 'olr-state.json');
-      fs.writeFileSync(olrTmp, this.olrEngine.save(), 'utf-8');
-      fs.renameSync(olrTmp, olrFinal);
+      atomicWriteFileSafe(path.join(dir, 'olr-state.json'), this.olrEngine.save());
       // Save shadow trade state
       // audit C: per-symbol tail watchdog 持久化(重啟保持風險狀態)
       try {
-        const twPath = path.join(dir, 'tail-watchdog.json');
-        fs.writeFileSync(twPath + '.tmp', this.tailWatchdog.save(), 'utf-8');
-        fs.renameSync(twPath + '.tmp', twPath);
+        atomicWriteFileSafe(path.join(dir, 'tail-watchdog.json'), this.tailWatchdog.save());
       } catch (err) { log.warn(`[tail-watchdog-save] failed (non-critical): ${err instanceof Error ? err.message : String(err)}`); }
       // Upgrade A: calibration watchdog 持久化
       try {
-        const cwPath = path.join(dir, 'calibration-watchdog.json');
-        fs.writeFileSync(cwPath + '.tmp', this.calibrationWatchdog.save(), 'utf-8');
-        fs.renameSync(cwPath + '.tmp', cwPath);
+        atomicWriteFileSafe(path.join(dir, 'calibration-watchdog.json'), this.calibrationWatchdog.save());
       } catch (err) { log.warn(`[calibration-watchdog-save] failed (non-critical): ${err instanceof Error ? err.message : String(err)}`); }
-      const shadowTmp = path.join(dir, 'shadow-state.json.tmp');
-      const shadowFinal = path.join(dir, 'shadow-state.json');
-      fs.writeFileSync(shadowTmp, this.shadowEngine.save(), 'utf-8');
-      fs.renameSync(shadowTmp, shadowFinal);
+      atomicWriteFileSafe(path.join(dir, 'shadow-state.json'), this.shadowEngine.save());
       // P1(audit #2): shadow 研究事件長期歸檔(append-only jsonl, id 冪等)。
       // 只收白名單字段(防持久化污染);recentResults cap 200/4h 窗以外都留住。
       try {
@@ -17784,10 +17782,7 @@ const adjustedThreshold = Number.isFinite(effectiveThreshold)
       }
       // v2.0.219: Save advanced learning system states
       const saveAdv = (name: string, data: string) => {
-        const p = path.join(dir, name);
-        const t = p + '.tmp';
-        fs.writeFileSync(t, data, 'utf-8');
-        fs.renameSync(t, p);
+        atomicWriteFileSafe(path.join(dir, name), data);
       };
       saveAdv('replay-buffer.json', this.replayBuffer.save());
       saveAdv('exploration.json', this.activeExploration.save());

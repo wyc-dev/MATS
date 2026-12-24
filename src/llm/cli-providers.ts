@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
 import { config } from '../config/index.ts';
+import { AsyncSemaphore } from '../utils/concurrency.ts';
 import type {
   LLMMessage,
   LLMProvider,
@@ -30,6 +31,24 @@ export type CliExecRunner = (
 ) => Promise<CliExecResult>;
 
 const DEFAULT_MAX_BUFFER = 16 * 1024 * 1024;
+
+export function resolveCliMaxConcurrency(): number {
+  const raw = Number(process.env['MATS_CLI_MAX_CONCURRENCY']);
+  if (Number.isFinite(raw) && raw >= 1) {
+    return Math.min(8, Math.floor(raw));
+  }
+  return 3;
+}
+
+let cliSubprocessSemaphore = new AsyncSemaphore(resolveCliMaxConcurrency());
+
+export function getCliConcurrencyStats(): { maxConcurrency: number; active: number; queued: number } {
+  return cliSubprocessSemaphore.stats();
+}
+
+export function setCliMaxConcurrencyForTests(limit: number): void {
+  cliSubprocessSemaphore = new AsyncSemaphore(limit);
+}
 
 export const defaultCliExecRunner: CliExecRunner = (bin, args, options) =>
   new Promise<CliExecResult>((resolve, reject) => {
@@ -107,9 +126,11 @@ export class CodexCliProvider implements LLMProvider {
   readonly name = 'Codex CLI (ChatGPT/OpenAI)';
   readonly providerId: LLMProviderType = 'codex';
   private readonly runner: CliExecRunner;
+  private readonly semaphore?: AsyncSemaphore;
 
-  constructor(runner: CliExecRunner = defaultCliExecRunner) {
+  constructor(runner: CliExecRunner = defaultCliExecRunner, semaphore?: AsyncSemaphore) {
     this.runner = runner;
+    this.semaphore = semaphore;
   }
 
   getDefaultModel(): string {
@@ -166,23 +187,26 @@ export class CodexCliProvider implements LLMProvider {
     const prompt = formatMessagesForCli(request.messages, request.responseFormat ?? 'json');
 
     try {
-      const { stdout } = await this.runner(
-        'codex',
-        [
-          'exec',
-          '--ephemeral',
-          '--skip-git-repo-check',
-          '--sandbox',
-          'read-only',
-          '--color',
-          'never',
-          '-o',
-          outFile,
-          '-m',
-          model,
-          '-',
-        ],
-        { timeout: request.timeoutMs ?? 90_000, stdin: prompt },
+      const sem = this.semaphore ?? cliSubprocessSemaphore;
+      const { stdout } = await sem.run(() =>
+        this.runner(
+          'codex',
+          [
+            'exec',
+            '--ephemeral',
+            '--skip-git-repo-check',
+            '--sandbox',
+            'read-only',
+            '--color',
+            'never',
+            '-o',
+            outFile,
+            '-m',
+            model,
+            '-',
+          ],
+          { timeout: request.timeoutMs ?? 90_000, stdin: prompt },
+        ),
       );
 
       let content = '';
@@ -223,9 +247,11 @@ export class ClaudeCodeCliProvider implements LLMProvider {
   readonly name = 'Claude Code CLI';
   readonly providerId: LLMProviderType = 'claude-code';
   private readonly runner: CliExecRunner;
+  private readonly semaphore?: AsyncSemaphore;
 
-  constructor(runner: CliExecRunner = defaultCliExecRunner) {
+  constructor(runner: CliExecRunner = defaultCliExecRunner, semaphore?: AsyncSemaphore) {
     this.runner = runner;
+    this.semaphore = semaphore;
   }
 
   getDefaultModel(): string {
@@ -311,7 +337,10 @@ export class ClaudeCodeCliProvider implements LLMProvider {
     }
     args.push(userPrompt);
 
-    const { stdout } = await this.runner('claude', args, { timeout: request.timeoutMs ?? 90_000 });
+    const sem = this.semaphore ?? cliSubprocessSemaphore;
+    const { stdout } = await sem.run(() =>
+      this.runner('claude', args, { timeout: request.timeoutMs ?? 90_000 }),
+    );
     return {
       content: extractTextFromJsonEnvelope(stdout),
       model,
@@ -344,10 +373,12 @@ export class AntigravityCliProvider implements LLMProvider {
   readonly name = 'Antigravity CLI (Google)';
   readonly providerId: LLMProviderType = 'antigravity';
   private readonly runner: CliExecRunner;
+  private readonly semaphore?: AsyncSemaphore;
   private modelCache: { models: ProviderModelInfo[]; ts: number } | null = null;
 
-  constructor(runner: CliExecRunner = defaultCliExecRunner) {
+  constructor(runner: CliExecRunner = defaultCliExecRunner, semaphore?: AsyncSemaphore) {
     this.runner = runner;
+    this.semaphore = semaphore;
   }
 
   getDefaultModel(): string {
@@ -435,10 +466,13 @@ export class AntigravityCliProvider implements LLMProvider {
     const model = request.model?.trim() || this.getDefaultModel();
     const prompt = formatMessagesForCli(request.messages, request.responseFormat ?? 'json');
 
-    const { stdout } = await this.runner(
-      'agy',
-      ['-p', '--output-format', 'json', '--disable-slash-commands', '--model', model, prompt],
-      { timeout: request.timeoutMs ?? 90_000 },
+    const sem = this.semaphore ?? cliSubprocessSemaphore;
+    const { stdout } = await sem.run(() =>
+      this.runner(
+        'agy',
+        ['-p', '--output-format', 'json', '--disable-slash-commands', '--model', model, prompt],
+        { timeout: request.timeoutMs ?? 90_000 },
+      ),
     );
 
     return {
