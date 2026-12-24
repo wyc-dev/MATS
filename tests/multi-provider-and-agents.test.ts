@@ -264,6 +264,9 @@ describe('multi-provider AI auth, 9-agent matrix, and architecture API', () => {
     });
     expect(agyRes.content).toBe('{"agy":true}');
     expect(calls.some((c) => c.bin === 'agy' && c.args.includes('--disable-slash-commands'))).toBe(true);
+    const agyChat = calls.find((c) => c.bin === 'agy' && c.args.includes('-p'));
+    expect(agyChat).toBeDefined();
+    expect(agyChat!.args[agyChat!.args.length - 2]).toBe('-p');
   });
 
   it('routes 9 agents via inheritance and pinned overrides without persisting secrets', async () => {
