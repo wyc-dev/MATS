@@ -1559,12 +1559,23 @@ export class HyperliquidEngine implements RealTradingEngine {
     sz: string;
     oid: number;
     cloid?: string;
+    reduceOnly?: boolean;
   }>> {
-    const allOrders: Array<{ coin: string; side: string; orderType: string; triggerPx?: string; tpsl?: string; sz: string; oid: number; cloid?: string }> = [];
+    const allOrders: Array<{
+      coin: string;
+      side: string;
+      orderType: string;
+      triggerPx?: string;
+      tpsl?: string;
+      sz: string;
+      oid: number;
+      cloid?: string;
+      reduceOnly?: boolean;
+    }> = [];
 
     for (const dex of [undefined, 'xyz']) {
       try {
-        const body: Record<string, unknown> = { type: 'openOrders', user: this.walletAddress };
+        const body: Record<string, unknown> = { type: 'frontendOpenOrders', user: this.walletAddress };
         if (dex) body['dex'] = dex;
         const res = await hlRateLimitedFetch(HL_INFO_URL, {
           method: 'POST',
@@ -1577,26 +1588,33 @@ export class HyperliquidEngine implements RealTradingEngine {
           side: string;
           sz: string;
           oid: number;
-          cloid?: string;
           limitPx: string;
-          reduceOnly: boolean;
-          orderType?: { limit?: { tif: string }; trigger?: { isMarket: boolean; triggerPx: string; tpsl: string } };
+          cloid?: string | null;
+          reduceOnly?: boolean;
+          isTrigger?: boolean;
+          triggerPx?: string | null;
+          orderType?: string | { limit?: { tif: string }; trigger?: { isMarket: boolean; triggerPx: string; tpsl: string } };
         }>;
         for (const o of data) {
-          const trigger = o.orderType?.trigger;
-          // v2.0.32: HL openOrders response doesn't include orderType for trigger orders.
-          // Use limitPx as triggerPx for reduce-only orders (SL/TP are always reduce-only).
-          // tpsl can't be determined from the response, so we leave it undefined.
-          // syncSLTP() will use limitPx to check if an order already exists at that price.
+          const triggerObj = typeof o.orderType === 'object' ? o.orderType?.trigger : undefined;
+          const isTrig = Boolean(o.isTrigger) || Boolean(triggerObj);
+          const rawTrigPx =
+            triggerObj?.triggerPx ??
+            (isTrig && o.triggerPx && parseFloat(o.triggerPx) > 0 ? o.triggerPx : undefined);
+          const orderTypeStr = typeof o.orderType === 'string' ? o.orderType.toLowerCase() : '';
+          const tpsl =
+            triggerObj?.tpsl ??
+            (orderTypeStr.includes('stop') ? 'sl' : orderTypeStr.includes('take profit') ? 'tp' : undefined);
           allOrders.push({
             coin: o.coin,
             side: o.side,
-            orderType: trigger ? 'trigger' : (o.reduceOnly ? 'trigger' : 'limit'),
-            triggerPx: trigger?.triggerPx ?? (o.reduceOnly ? o.limitPx : undefined),
-            tpsl: trigger?.tpsl,
+            orderType: isTrig ? 'trigger' : (o.reduceOnly ? 'trigger' : 'limit'),
+            triggerPx: rawTrigPx ?? (o.reduceOnly ? o.limitPx : undefined),
+            tpsl,
             sz: o.sz,
             oid: o.oid,
-            cloid: o.cloid,
+            cloid: typeof o.cloid === 'string' && o.cloid.length > 0 ? o.cloid : undefined,
+            reduceOnly: Boolean(o.reduceOnly),
           });
         }
       } catch { /* non-critical */ }
