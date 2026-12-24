@@ -72,9 +72,24 @@ const envSchema = z.object({
   BINANCE_REST_URL: z.string().url().default('https://api.binance.com'),
   BINANCE_FUTURES_REST_URL: z.string().url().default('https://fapi.binance.com'),
 
-  // Ollama (Primary LLM provider)
+  // Ollama (Primary local/cloud LLM provider)
   OLLAMA_BASE_URL: z.string().url().default('http://localhost:11434'),
-  OLLAMA_MODEL_DEFAULT: z.string().default('deepseek-v4-flash:0731-cloud'),  // v2.0.850: All agents default to deepseek-v4-flash:0731-cloud
+  OLLAMA_MODEL_DEFAULT: z.string().default('deepseek-v4-flash:0731-cloud'),
+
+  // Multi-Provider AI configuration (all API keys optional; CLI OAuth uses official CLIs)
+  MATS_LLM_PROVIDER: z
+    .enum(['ollama', 'openai', 'codex', 'claude-code', 'anthropic', 'antigravity', 'gemini'])
+    .optional(),
+  OPENAI_API_KEY: z.string().optional().default(''),
+  OPENAI_BASE_URL: z.string().url().default('https://api.openai.com/v1'),
+  OPENAI_MODEL_DEFAULT: z.string().default('gpt-5.4-mini'),
+  ANTHROPIC_API_KEY: z.string().optional().default(''),
+  ANTHROPIC_MODEL_DEFAULT: z.string().default('claude-sonnet-4-6'),
+  GEMINI_API_KEY: z.string().optional().default(''),
+  GEMINI_MODEL_DEFAULT: z.string().default('gemini-2.5-flash'),
+  CODEX_MODEL_DEFAULT: z.string().default('gpt-5.4'),
+  CLAUDE_CODE_MODEL_DEFAULT: z.string().default('sonnet'),
+  ANTIGRAVITY_MODEL_DEFAULT: z.string().default('gemini-4-hydrogen-medium'),
 
   // Paper Trading
   PAPER_INITIAL_BALANCE: z.coerce.number().positive().default(1000),
@@ -213,6 +228,31 @@ export const config = {
   ollama: {
     baseUrl: raw.OLLAMA_BASE_URL,
     modelDefault: raw.OLLAMA_MODEL_DEFAULT,
+  },
+  providers: {
+    preferred: raw.MATS_LLM_PROVIDER,
+    openai: {
+      apiKey: raw.OPENAI_API_KEY,
+      baseUrl: raw.OPENAI_BASE_URL,
+      modelDefault: raw.OPENAI_MODEL_DEFAULT,
+    },
+    anthropic: {
+      apiKey: raw.ANTHROPIC_API_KEY,
+      modelDefault: raw.ANTHROPIC_MODEL_DEFAULT,
+    },
+    gemini: {
+      apiKey: raw.GEMINI_API_KEY,
+      modelDefault: raw.GEMINI_MODEL_DEFAULT,
+    },
+    codex: {
+      modelDefault: raw.CODEX_MODEL_DEFAULT,
+    },
+    claudeCode: {
+      modelDefault: raw.CLAUDE_CODE_MODEL_DEFAULT,
+    },
+    antigravity: {
+      modelDefault: raw.ANTIGRAVITY_MODEL_DEFAULT,
+    },
   },
   paper: {
     initialBalance: raw.PAPER_INITIAL_BALANCE,

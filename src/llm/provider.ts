@@ -1,5 +1,27 @@
 // ─── LLM Provider Interface ───
-// Abstract layer for all LLM providers: Ollama, OpenAI, Anthropic
+// Abstract layer for all LLM providers: Ollama, OpenAI, Codex CLI,
+// Claude Code CLI, Anthropic API, Antigravity CLI, and Gemini API.
+
+export type LLMProviderType =
+  | 'ollama'
+  | 'openai'
+  | 'codex'
+  | 'claude-code'
+  | 'anthropic'
+  | 'antigravity'
+  | 'gemini';
+
+export const ALL_PROVIDER_TYPES: readonly LLMProviderType[] = [
+  'ollama',
+  'openai',
+  'codex',
+  'claude-code',
+  'anthropic',
+  'antigravity',
+  'gemini',
+] as const;
+
+export type ProviderAuthKind = 'local' | 'api_key' | 'cli_oauth';
 
 export interface LLMMessage {
   role: 'system' | 'user' | 'assistant';
@@ -11,6 +33,10 @@ export interface LLMRequest {
   temperature: number;
   maxTokens?: number;
   model?: string;
+  /** Optional explicit provider override (takes highest precedence). */
+  provider?: LLMProviderType;
+  /** Optional agent role used by LLMRouter to resolve per-agent overrides and telemetry. */
+  agentRole?: string;
   stream?: boolean;
   /** Output format requested from provider: 'json' (default for structured agents) or 'text' (prose debate). */
   responseFormat?: 'json' | 'text';
@@ -22,6 +48,7 @@ export interface LLMRequest {
 export interface LLMResponse {
   content: string;
   model: string;
+  provider?: LLMProviderType;
   usage?: {
     promptTokens: number;
     completionTokens: number;
@@ -30,13 +57,44 @@ export interface LLMResponse {
   latencyMs: number;
 }
 
-export interface LLMProvider {
-  readonly name: string;
-  chat(request: LLMRequest): Promise<LLMResponse>;
-  isAvailable(): Promise<boolean>;
+export interface ProviderModelInfo {
+  id: string;
+  label: string;
+  provider: LLMProviderType;
+  category: 'fast' | 'default' | 'strong';
 }
 
-export type LLMProviderType = 'ollama';
+export interface ProviderStatus {
+  id: LLMProviderType;
+  label: string;
+  authKind: ProviderAuthKind;
+  connected: boolean;
+  configured: boolean;
+  defaultModel: string;
+  maskedHint: string | null;
+  accountLabel: string | null;
+  loginCommand: string | null;
+  baseUrl?: string;
+  detail: string;
+}
+
+export interface ProviderTelemetry {
+  calls: number;
+  errors: number;
+  totalLatencyMs: number;
+  avgLatencyMs: number;
+  lastUsedAt: number | null;
+  lastError: string | null;
+}
+
+export interface LLMProvider {
+  readonly name: string;
+  readonly providerId?: LLMProviderType;
+  chat(request: LLMRequest): Promise<LLMResponse>;
+  isAvailable(): Promise<boolean>;
+  getStatus?(): Promise<ProviderStatus>;
+  listModels?(): Promise<ProviderModelInfo[]>;
+}
 
 export function buildSystemPrompt(role: string, personality: string, temperature: number): string {
   return `You are ${role}, an agent in the Adaptive Multi-Agent Chaotic Regime Framework (AMACRF).

@@ -3,7 +3,26 @@
 
 import { config } from '../config/index.ts';
 import { rootLogger } from '../observability/logger.ts';
-import type { LLMProvider, LLMRequest, LLMResponse } from './provider.ts';
+import type {
+  LLMProvider,
+  LLMProviderType,
+  LLMRequest,
+  LLMResponse,
+  ProviderModelInfo,
+  ProviderStatus,
+} from './provider.ts';
+import { maskSecret } from './provider-store.ts';
+
+export const OLLAMA_CURATED_MODELS: readonly ProviderModelInfo[] = [
+  { id: 'deepseek-v4-flash:0731-cloud', label: 'DeepSeek V4 Flash (Cloud)', provider: 'ollama', category: 'fast' },
+  { id: 'deepseek-v4-pro:cloud', label: 'DeepSeek V4 Pro (Cloud)', provider: 'ollama', category: 'strong' },
+  { id: 'kimi-k2.6:cloud', label: 'Kimi K2.6 (Cloud)', provider: 'ollama', category: 'default' },
+  { id: 'kimi-k2.5:cloud', label: 'Kimi K2.5 (Cloud)', provider: 'ollama', category: 'default' },
+  { id: 'qwen3.5:397b-cloud', label: 'Qwen 3.5 397B (Cloud)', provider: 'ollama', category: 'strong' },
+  { id: 'qwen3-coder:30b', label: 'Qwen 3 Coder 30B', provider: 'ollama', category: 'fast' },
+  { id: 'gemma4:31b-cloud', label: 'Gemma 4 31B (Cloud)', provider: 'ollama', category: 'default' },
+  { id: 'glm-5.2:cloud', label: 'GLM-5.2 (Cloud)', provider: 'ollama', category: 'default' },
+];
 
 const log = rootLogger;
 
@@ -69,7 +88,8 @@ interface OllamaChatResponse {
 
 export class OllamaProvider implements LLMProvider {
   readonly name = 'Ollama';
-  private readonly baseUrl: string;
+  readonly providerId: LLMProviderType = 'ollama';
+  private baseUrl: string;
   private readonly defaultModel: string;
   private available = false;
   /** Track active connections to avoid ephemeral port exhaustion.
@@ -103,9 +123,79 @@ export class OllamaProvider implements LLMProvider {
    *  the agent to HOLD instead of piling up waiting requests. */
   private static readonly SLOT_ACQUIRE_TIMEOUT_MS = 8_000;
 
-  constructor() {
-    this.baseUrl = config.ollama.baseUrl;
+  constructor(options?: { baseUrl?: string }) {
+    this.baseUrl = (options?.baseUrl ?? config.ollama.baseUrl).trim().replace(/\/+$/, '');
     this.defaultModel = config.ollama.modelDefault;
+  }
+
+  getBaseUrl(): string {
+    return this.baseUrl;
+  }
+
+  setBaseUrl(url: string): void {
+    this.baseUrl = url.trim().replace(/\/+$/, '');
+  }
+
+  getDefaultModel(): string {
+    return (process.env['OLLAMA_MODEL_DEFAULT'] ?? this.defaultModel).trim() || 'deepseek-v4-flash:0731-cloud';
+  }
+
+  async getStatus(): Promise<ProviderStatus> {
+    const apiKey = (process.env['OLLAMA_API_KEY'] ?? '').trim();
+    const ok = await this.isAvailable();
+    let detail = ok ? 'Connected to Ollama' : `Unreachable at ${this.baseUrl}`;
+    let accountLabel: string | null = null;
+    if (ok) {
+      try {
+        const res = await fetch(`${this.baseUrl}/api/tags`, { signal: AbortSignal.timeout(3000) });
+        if (res.ok) {
+          const data = (await res.json()) as { models?: Array<{ name: string }> };
+          const count = data.models?.length ?? 0;
+          const hasCloud = data.models?.some((m) => m.name.includes(':cloud')) ?? false;
+          accountLabel = `${count} model(s)${hasCloud ? ' + cloud' : ''}`;
+          detail = `Running (${accountLabel})`;
+        }
+      } catch {
+        /* ignore tags metadata error */
+      }
+    }
+    return {
+      id: 'ollama',
+      label: this.name,
+      authKind: 'local',
+      connected: ok,
+      configured: true,
+      defaultModel: this.getDefaultModel(),
+      maskedHint: maskSecret(apiKey),
+      accountLabel,
+      loginCommand: null,
+      baseUrl: this.baseUrl,
+      detail,
+    };
+  }
+
+  async listModels(): Promise<ProviderModelInfo[]> {
+    const merged = new Map<string, ProviderModelInfo>();
+    for (const m of OLLAMA_CURATED_MODELS) merged.set(m.id, m);
+    try {
+      const res = await fetch(`${this.baseUrl}/api/tags`, { signal: AbortSignal.timeout(3000) });
+      if (res.ok) {
+        const data = (await res.json()) as { models?: Array<{ name: string }> };
+        for (const entry of data.models ?? []) {
+          const name = entry.name;
+          if (!name || merged.has(name)) continue;
+          merged.set(name, {
+            id: name,
+            label: name.replace(/:cloud$/, ' (Cloud)'),
+            provider: 'ollama',
+            category: 'default',
+          });
+        }
+      }
+    } catch {
+      // Keep curated fallback list
+    }
+    return Array.from(merged.values());
   }
 
   /** True when the circuit breaker is open (fail-fast mode). */
