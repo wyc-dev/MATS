@@ -37,18 +37,10 @@ READY_PROBE_URL="${ENGINEER_READY_PROBE_URL:-http://127.0.0.1:3456/api/status}"
 PROBE_TIMEOUT_S=2
 
 BACKEND_PID=""
-UI_PID=""
 
-# ── 清理: 保證 UI + backend 一齊收工(取代 concurrently -k)──
-#    npm run dev / npx tsx 都會 spawn child —— kill -TERM 後等佢哋自己執行李,
-#    超過寬限期先 -9(唔會殺錯 process,因為只針對 recorded pid)。
+# ── 清理: 保證 backend 正常收工 ──
 cleanup() {
-  echo "[engineer-loop] Shutting down (UI=${UI_PID:-none}, backend=${BACKEND_PID:-none})..."
-  if [ -n "$UI_PID" ] && kill -0 "$UI_PID" 2>/dev/null; then
-    kill "$UI_PID" 2>/dev/null || true
-    sleep 3
-    kill -9 "$UI_PID" 2>/dev/null || true
-  fi
+  echo "[engineer-loop] Shutting down (backend=${BACKEND_PID:-none})..."
   if [ -n "$BACKEND_PID" ] && kill -0 "$BACKEND_PID" 2>/dev/null; then
     kill "$BACKEND_PID" 2>/dev/null || true
     sleep 2
@@ -104,37 +96,21 @@ wait_for_backend() {
 }
 
 start_backend() {
-  # v2.0.877-P9-se-self-mod: SE 自改能力（主神 2026-09-13 指令）——engineer mode 預設開,
-  # 可環境變數回滾: SYSTEM_ENGINEER_SELF_MOD=false。Judge Layer 喺 se-bootstrap-guard.ts 守。
-  SYSTEM_ENGINEER_ENABLED=true SYSTEM_ENGINEER_SELF_MOD="${SYSTEM_ENGINEER_SELF_MOD:-true}" npx tsx src/index.ts &
+  # Opt-in safety defaults: self-mod stays OFF unless explicitly enabled.
+  SYSTEM_ENGINEER_ENABLED=true SYSTEM_ENGINEER_SELF_MOD="${SYSTEM_ENGINEER_SELF_MOD:-false}" npx tsx src/index.ts &
   BACKEND_PID=$!
   echo "[engineer-loop] Backend started (pid $BACKEND_PID)."
 }
 
-start_ui() {
-  (cd ui && npm run dev) &
-  UI_PID=$!
-  echo "[engineer-loop] UI started (pid $UI_PID) → http://localhost:5173"
-}
-
-# ── boot 序 ──
+# ── boot 序（headless API 模式，舊 ui/ 已移除）──
 update_check
-
-# fail-fast: UI build 唔過 → abort,唔 boot 一個交易 backend 陪一個爛 UI
-echo "[engineer-loop] Building UI first (fail-fast gate)..."
-if ! (cd ui && npm run build > /dev/null 2>&1); then
-  echo "[engineer-loop] ❌ UI build failed — aborting (backend not started)."
-  exit 1
-fi
-echo "[engineer-loop] UI build OK."
 
 start_backend
 if wait_for_backend; then
   echo "[engineer-loop] ✅ Backend ready ($READY_PROBE_URL)."
 else
-  echo "[engineer-loop] ⚠️ Backend NOT ready within ${READY_TIMEOUT_S}s — starting UI anyway (degraded: SSE backoff-retry v2.0.853-fix5 handles recovery)."
+  echo "[engineer-loop] ⚠️ Backend NOT ready within ${READY_TIMEOUT_S}s — continuing to monitor."
 fi
-start_ui
 echo "[engineer-loop] Press Ctrl+C to stop."
 
 # ── backend lifecycle: exit 42(SE 改 code)/0(正常)/signals/其他(crash)──
@@ -148,11 +124,10 @@ while true; do
     if wait_for_backend; then
       echo "[engineer-loop] ✅ Backend re-ready."
     else
-      echo "[engineer-loop] ⚠️ Backend not ready after SE restart — UI will retry via SSE backoff."
+      echo "[engineer-loop] ⚠️ Backend not ready after SE restart."
     fi
   elif [ "$EXIT_CODE" -eq 0 ]; then
-    echo "[engineer-loop] Backend exited normally — stopping UI and shutting down."
-    [ -n "$UI_PID" ] && kill "$UI_PID" 2>/dev/null || true
+    echo "[engineer-loop] Backend exited normally — shutting down."
     break
   elif [ "$EXIT_CODE" -eq 130 ] || [ "$EXIT_CODE" -eq 143 ]; then
     # SIGINT/SIGTERM — cleanup trap 已接手

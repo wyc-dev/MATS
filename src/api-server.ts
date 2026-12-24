@@ -380,12 +380,7 @@ export class APIServer {
     this.host = (host ?? process.env['API_HOST'] ?? '').trim() || '127.0.0.1';
     this.apiToken = (process.env['MATS_API_TOKEN'] ?? '').trim();
     this.allowedOrigins = buildAllowedOrigins(port);
-    const possiblePaths = [
-      path.resolve(import.meta.dirname ?? process.cwd(), '../ui/dist'),
-      path.resolve(process.cwd(), 'ui/dist'),
-      path.resolve(process.cwd(), '../ui/dist'),
-    ];
-    this.uiDir = possiblePaths.find(p => fs.existsSync(p)) ?? possiblePaths[0]!;
+    this.uiDir = (process.env['MATS_UI_DIR'] ?? '').trim();
   }
 
   private async readBodyText(req: http.IncomingMessage, maxBytes = MAX_REQUEST_BODY_BYTES): Promise<string> {
@@ -1912,9 +1907,8 @@ export class APIServer {
 
       // Private /PNL/ dashboard removed from public repository.
 
-      // ── Serve UI static files ──
-      // Try to serve the built React app
-      if (fs.existsSync(this.uiDir)) {
+      // ── Serve optional static UI directory (MATS_UI_DIR) ──
+      if (this.uiDir && fs.existsSync(this.uiDir)) {
         const resolvedStatic = resolveStaticFile(this.uiDir, pathname);
         if (resolvedStatic.status === 403) {
           res.writeHead(403, { 'Content-Type': 'application/json' });
@@ -1957,7 +1951,7 @@ export class APIServer {
             '/api/market': 'Current market state',
             '/api/events': 'SSE real-time event stream',
           },
-          ui: 'Build the UI with: cd ui && npm run build',
+          ui: 'Headless API mode (legacy ui/ removed; set MATS_UI_DIR to serve static assets)',
         }));
       }
     });
@@ -1969,7 +1963,7 @@ export class APIServer {
     this.server.listen(this.port, this.host, () => {
       log.info(`🌐 API Server running on http://${this.host}:${this.port}`);
       log.info(`   SSE: http://${this.host}:${this.port}/api/events`);
-      if (fs.existsSync(this.uiDir)) {
+      if (this.uiDir && fs.existsSync(this.uiDir)) {
         log.info(`   UI: http://${this.host}:${this.port}`);
       }
     });

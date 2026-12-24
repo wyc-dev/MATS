@@ -4,15 +4,10 @@ WORKDIR /app
 
 # Install dependencies
 COPY package*.json ./
-COPY ui/package*.json ./ui/
 RUN npm ci
-RUN cd ui && npm ci
 
 # Copy source
 COPY . .
-
-# Build UI
-RUN cd ui && npm run build
 
 # Verify typecheck passes
 RUN npx tsc --noEmit
@@ -30,7 +25,6 @@ COPY --from=builder /app/package*.json ./
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/src ./src
 COPY --from=builder /app/tsconfig.json ./
-COPY --from=builder /app/ui/dist ./ui/dist
 RUN mkdir -p /app/data
 COPY --from=builder /app/.env.example ./.env.example
 

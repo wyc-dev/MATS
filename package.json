@@ -5,10 +5,10 @@
   "main": "dist/index.js",
   "type": "module",
   "scripts": {
-    "dev": "concurrently -n api,ui -c blue,green \"tsx watch --ignore \\\"data/**\\\" src/index.ts\" \"cd ui && npm run dev\"",
-    "start": "cd ui && npm run build && cd .. && bash scripts/start-loop.sh",
+    "dev": "tsx watch --ignore \"data/**\" src/index.ts",
+    "start": "bash scripts/start-loop.sh",
     "engineer": "bash scripts/engineer-loop.sh",
-    "build": "npm run typecheck && cd ui && npm run build",
+    "build": "npm run typecheck",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
     "test": "vitest run --maxWorkers=1",
