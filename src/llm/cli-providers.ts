@@ -470,7 +470,7 @@ export class AntigravityCliProvider implements LLMProvider {
     const { stdout } = await sem.run(() =>
       this.runner(
         'agy',
-        ['-p', '--output-format', 'json', '--disable-slash-commands', '--model', model, prompt],
+        ['--output-format', 'json', '--disable-slash-commands', '--model', model, '-p', prompt],
         { timeout: request.timeoutMs ?? 90_000 },
       ),
     );
