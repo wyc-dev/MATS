@@ -99,7 +99,7 @@ function SigningIn({ id, login, onCancel }: { id: ProviderId; login: LoginState;
   );
 }
 
-function KeyForm({ provider, onSaved }: { provider: ProviderStatus; onSaved: () => void }) {
+function KeyForm({ provider, onSaved }: { provider: ProviderStatus; onSaved: (now: ProviderStatus, removed: boolean) => void }) {
   const { t, why } = useI18n();
   const [key, setKey] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -108,9 +108,9 @@ function KeyForm({ provider, onSaved }: { provider: ProviderStatus; onSaved: () 
     run(async () => {
       setError(null);
       try {
-        await api.configureProvider(provider.id, { apiKey });
+        const now = await api.configureProvider(provider.id, { apiKey });
         setKey('');
-        onSaved();
+        onSaved(now, apiKey === '');
       } catch (err) {
         setError(err instanceof ApiError && err.code === 'key_rejected' ? t('keyRejected') : why(err));
       }
@@ -220,6 +220,12 @@ function Provider({ provider }: { provider: ProviderStatus }) {
     if (!ai?.chosenByUser || !inUse || isLost(inUse)) await use();
   };
   const signIn = useLogin(id, () => void connected());
+  const keySaved = async (now: ProviderStatus, removed: boolean) => {
+    if (now.state === 'ready') return connected();
+    await refreshAi();
+    setKeyOpen(false);
+    notify(t(removed ? 'keyRemoved' : 'keyUnchecked', { name }), !removed);
+  };
 
   // What an earlier test said does not hold for a new model or a new state.
   useEffect(() => setResult(null), [provider.state, ai?.defaultModel]);
@@ -332,7 +338,7 @@ function Provider({ provider }: { provider: ProviderStatus }) {
       {!ready && signIn.cancelled && <p className="muted" role="status">{t('loginCancelled')}</p>}
 
       {used && (ready || provider.state === 'no_model') && <ModelChoice id={id} />}
-      {provider.authKind === 'api_key' && (keyOpen || provider.maskedHint) && <KeyForm provider={provider} onSaved={() => void connected()} />}
+      {provider.authKind === 'api_key' && (keyOpen || provider.maskedHint) && <KeyForm provider={provider} onSaved={(now, removed) => void keySaved(now, removed)} />}
 
       {testing !== null && (
         <p className="muted" aria-live="polite">

@@ -71,11 +71,23 @@ describe('the stop of a real trade', () => {
     expect(hl.targets('DOGE').map((o) => o.triggerPx)).toEqual(targets);
   });
 
-  it('refused by the exchange three times: the trade is closed again and not called a success', async () => {
+  it('refused by the exchange three times: the trade is closed again, and not opened anew for a day', async () => {
     hl.refuse = (a) => (a.type === 'order' && a.orders[0]!.t.trigger ? 'Invalid TP/SL price.' : null);
-    const { buy } = await desk();
-    expect((await buy('btc', 50_000)).success).toBe(false);
+    const { portfolio, buy } = await desk();
+    const refused = { success: false, error: expect.stringMatching(/^\[no-stop\]/) };
+    const orders = () => hl.sent.filter((a) => a.type === 'order' && !a.orders[0]!.t.trigger).length;
+    expect(await buy('btc', 50_000)).toMatchObject(refused);
     expect(hl.positions.size).toBe(0);
+    expect(portfolio.hasPosition('btc')).toBe(false);
+    expect(portfolio.getClosedRealTrades()).toHaveLength(1); // its fees were paid
+    expect(orders()).toBe(2);
+
+    hl.refuse = () => null;
+    vi.setSystemTime(Date.now() + 23 * 3_600_000);
+    expect(await buy('btc', 50_000)).toMatchObject(refused);
+    expect(orders()).toBe(2);
+    vi.setSystemTime(Date.now() + 2 * 3_600_000);
+    expect(await buy('btc', 50_000)).toMatchObject({ success: true });
   }, 20_000);
 
   it('is put back in a market whose price is below one dollar', async () => {
@@ -153,28 +165,65 @@ describe('the stop of a real trade', () => {
     expect((await buy('doge', 0.1)).success).toBe(true);
   });
 
-  it('is taken over from Hyperliquid for a trade the user opened there', async () => {
-    const { portfolio, round } = await desk();
-    hl.positions.set('BTC', { size: 0.01, entry: 50_000, leverage: 3 });
+  it('is the one the user has set on Hyperliquid instead', async () => {
+    const { portfolio, buy, round } = await desk();
+    await buy('btc', 50_000);
+    hl.orders = hl.orders.filter((o) => o.tpsl !== 'sl');
     const own = hl.ownOrder({ coin: 'BTC', side: 'A', sz: '0.0', triggerPx: '41000', tpsl: 'sl' });
     await round();
     expect(portfolio.getPosition('btc')!.stopLossPrice).toBe(41_000);
     expect(hl.stops('BTC').map((o) => o.oid)).toEqual([own]);
   });
 
-  it('counts every part of a closing: average price and the whole fee', async () => {
+  it('is booked as one trade when it was closed in several parts: average price and the whole fee', async () => {
+    const { manager, portfolio, buy, round } = await desk();
+    const result = (parts: Array<[size: number, price: number]>) =>
+      parts.reduce((sum, [size, price]) => sum + size * (price - 50_000 - (price + 50_000) * 0.00045), 0);
+    const last = () => portfolio.getClosedRealTrades().at(-1)!;
+
+    // Half of it closed by hand, the rest by the stop.
+    await buy('btc', 50_000);
+    const { size } = hl.positions.get('BTC')!;
+    vi.setSystemTime(Date.now() + 60_000);
+    hl.price('BTC', 50_400);
+    hl.byHand('BTC', false, 0.002);
+    await round();
+    expect(portfolio.getPosition('btc')!.quantity).toBeCloseTo(size - 0.002, 8);
+    expect(portfolio.getClosedRealTrades()).toHaveLength(0);
+    hl.trigger('BTC', 48_400);
+    await round();
+    expect(last().quantity).toBeCloseTo(size, 8);
+    expect(last().pnl).toBeCloseTo(result([[0.002, 50_400], [size - 0.002, 48_400]]), 6);
+    expect(last().closeReason).toBe('sl_tp');
+
+    // Half of the next one closed by hand, the rest by MATS.
+    hl.price('BTC', 50_000);
+    await buy('btc', 50_000);
+    const next = hl.positions.get('BTC')!.size;
+    vi.setSystemTime(Date.now() + 60_000);
+    hl.byHand('BTC', false, 0.001);
+    hl.price('BTC', 51_000);
+    await round();
+    expect(await manager.closePosition('btc')).toBe(true);
+    expect(portfolio.getClosedRealTrades()).toHaveLength(2);
+    expect(last().quantity).toBeCloseTo(next, 8);
+    expect(last().pnl).toBeCloseTo(result([[0.001, 50_000], [next - 0.001, 51_000]]), 6);
+  });
+
+  it('is booked with its own part when the user turned it around with one order', async () => {
     const { portfolio, buy, round } = await desk();
     await buy('btc', 50_000);
     const { size } = hl.positions.get('BTC')!;
     vi.setSystemTime(Date.now() + 60_000);
-    hl.positions.delete('BTC');
-    for (const [share, px] of [[0.25, 48_600], [0.75, 48_400]] as const) {
-      hl.fills.push({ coin: 'BTC', side: 'A', px: String(px), sz: String(size * share), time: Date.now(), fee: String(size * share * px * 0.00045), closedPnl: '0', dir: 'Close Long' });
-    }
+    hl.price('BTC', 49_000);
+    hl.byHand('BTC', false, size * 3);
+    hl.trigger('BTC', 48_000); // and closed the new one, before MATS looked again
     await round();
     const [trade] = portfolio.getClosedRealTrades();
-    expect(trade!.exitPrice).toBeCloseTo(48_450, 6);
-    expect(trade!.pnl).toBeCloseTo(size * (48_450 - 50_000 - (48_450 + 50_000) * 0.00045), 6);
+    expect(trade!.closeReason).toBe('exchange_closed');
+    expect(trade!.quantity).toBeCloseTo(size, 8);
+    expect(trade!.exitPrice).toBe(49_000);
+    expect(trade!.pnl).toBeCloseTo(size * (49_000 - 50_000 - 99_000 * 0.00045), 6);
   });
 
   it('covers what was really bought when only a part of the order was filled', async () => {
@@ -195,8 +244,23 @@ describe('the stop of a real trade', () => {
     hl.trigger('xyz:NVDA', 174.6);
     await round();
     expect(portfolio.hasPosition('xyz:NVDA')).toBe(false);
-    expect(portfolio.getClosedRealTrades()).toHaveLength(1);
+    expect(portfolio.getClosedRealTrades()).toMatchObject([{ closeReason: 'sl_tp' }]);
     expect(portfolio.hasPosition('btc')).toBe(true);
+    hl.trigger('BTC', 52_999, 'tp');
+    await round();
+    expect(portfolio.getClosedRealTrades().at(-1)).toMatchObject({ exitPrice: 52_999, closeReason: 'tp_hit' });
+  });
+
+  it('a trade that is gone without a word in the history ends after an hour', async () => {
+    const { portfolio, buy, round } = await desk();
+    await buy('btc', 50_000);
+    hl.positions.delete('BTC');
+    await round();
+    expect(portfolio.hasPosition('btc')).toBe(true);
+    vi.setSystemTime(Date.now() + 3_600_000);
+    await round();
+    expect(portfolio.hasPosition('btc')).toBe(false);
+    expect(portfolio.getClosedRealTrades()).toHaveLength(1);
   });
 
   it('no answer from the exchange does not mean the trades are gone', async () => {

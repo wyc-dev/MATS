@@ -232,6 +232,8 @@ export interface APIData {
   systemPaused?: boolean;
   /** Why nothing new may be opened now; in real mode also what the account won or lost. */
   lossLimit?: { stop: RealStop | null; dailyPct: number; fallPct: number } & Partial<RealMoneyView>;
+  /** Open trades on the account that the user opened: MATS leaves them alone. */
+  ownTrades?: ReadonlyArray<{ symbol: string; side: 'buy' | 'sell' }>;
   /** What the long-trend rule decided this week. */
   trend?: TrendMarket[];
   /** v2.0.128: Decision audit log — tracks every Meta-Agent BUY/SELL decision
@@ -281,15 +283,17 @@ export interface ActionResult {
 }
 
 export interface AccountView {
-  connected: boolean;
+  /**
+   * What Hyperliquid said about the saved key. `checking`: it has not been asked since MATS was started; `unreachable`:
+   * it has not answered since then; `refused`: the key ran out, or was removed there.
+   */
+  state: 'none' | 'checking' | 'ready' | 'refused' | 'unreachable';
   /** Public address of the Hyperliquid account. */
   address: string | null;
   /** False when the saved key is the key of the wallet itself. Null when not known. */
   isApiWallet: boolean | null;
   /** Account value in dollars, null when Hyperliquid did not answer. */
   equity: number | null;
-  /** Hyperliquid no longer accepts the saved key: it ran out, or was removed there. */
-  refused: boolean;
   /** Until when it is accepted. Null when it does not end or is not known. */
   validUntil: number | null;
 }
@@ -322,6 +326,11 @@ export function isLoopbackHost(host: string): boolean {
 export function isLocalHostHeader(header: string | undefined): boolean {
   if (!header) return true;
   return isLoopbackHost(header.replace(/:\d+$/, ''));
+}
+
+/** The page that this server itself hands out, whatever address it was opened with. */
+export function isOwnPage(origin: string, hostHeader: string | undefined): boolean {
+  return hostHeader !== undefined && origin.replace(/^https?:\/\//, '') === hostHeader;
 }
 
 export function verifyBearerToken(authHeader: string | undefined, expectedToken: string): boolean {
@@ -724,8 +733,8 @@ export class APIServer {
   }
 
   /** v2.0.198: Register a callback for closing all positions (mode switch safety) */
-  private onCloseAllPositions: (() => Promise<{ success: boolean; closed: number; errors: string[] }>) | null = null;
-  setCloseAllPositionsHandler(cb: () => Promise<{ success: boolean; closed: number; errors: string[] }>): void {
+  private onCloseAllPositions: (() => Promise<{ success: boolean; closed: number; code?: string; error?: string }>) | null = null;
+  setCloseAllPositionsHandler(cb: NonNullable<APIServer['onCloseAllPositions']>): void {
     this.onCloseAllPositions = cb;
   }
 
@@ -769,9 +778,15 @@ export class APIServer {
         return;
       }
 
-      // Strict CORS allowlist (never emit wildcard '*')
+      // No other page may show this one inside itself and lay something over its buttons.
+      res.setHeader('X-Frame-Options', 'DENY');
+      res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+
+      // Strict CORS allowlist (never emit wildcard '*'), and the page this server itself hands out:
+      // opened from another computer it has that address, and needs the token like everybody.
       const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
-      const originAllowed = !origin || this.allowedOrigins.has(origin);
+      const originAllowed = !origin || this.allowedOrigins.has(origin) || isOwnPage(origin, req.headers.host);
       if (origin && originAllowed) {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
@@ -1528,15 +1543,15 @@ export class APIServer {
         if (this.onCloseAllPositions) {
           try {
             const result = await this.onCloseAllPositions();
-            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.writeHead(result.success ? 200 : 500, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify(result));
           } catch (err) {
             res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ success: false, closed: 0, errors: [err instanceof Error ? err.message : String(err)] }));
+            res.end(JSON.stringify({ success: false, closed: 0, error: err instanceof Error ? err.message : String(err) }));
           }
         } else {
           res.writeHead(500, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: false, closed: 0, errors: ['Close-all handler not registered'] }));
+          res.end(JSON.stringify({ success: false, closed: 0, error: 'Close-all handler not registered' }));
         }
         return;
       }
@@ -2050,7 +2065,7 @@ export class APIServer {
           '.css': 'text/css',
           '.json': 'application/json',
           '.png': 'image/png',
-          '.jpg': 'image/jpg',
+          '.jpg': 'image/jpeg',
           '.svg': 'image/svg+xml',
           '.ico': 'image/x-icon',
           '.woff2': 'font/woff2',

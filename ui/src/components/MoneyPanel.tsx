@@ -23,7 +23,7 @@ export function MoneyPanel() {
       ? equity - began
       : 0;
 
-  const pick = (next: TradeMode) => (next === 'real' && !account?.connected ? open('account') : setSwitchTo(next));
+  const pick = (next: TradeMode) => (next === 'real' && account?.state !== 'ready' ? open('account') : setSwitchTo(next));
 
   return (
     <Panel

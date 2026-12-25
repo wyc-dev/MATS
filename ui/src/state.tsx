@@ -189,6 +189,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const loadAccount = useCallback(() => void api.account().then(setAccount, () => undefined), []);
   usePolling(loadAccount, 60_000, connected);
+  usePolling(loadAccount, 3_000, connected && (account?.state === 'checking' || account?.state === 'unreachable'));
 
   const reloadMarkets = useCallback(() => {
     api.markets().then(
@@ -226,7 +227,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const provider = ai?.providers.find((p) => p.id === ai.defaultProvider);
   const way = live?.marketAgent?.config?.way ?? 'ai';
   const mode = live?.marketAgent?.config?.tradeMode ?? 'paper';
-  const accountLost = mode === 'real' && Boolean(account?.refused);
+  const accountLost = mode === 'real' && account?.state === 'refused';
   const stage = stageOf(online, live, { way, provider, chosen, accountLost });
 
   // The server tells the new state within a second; until then the button shows that it was pressed.

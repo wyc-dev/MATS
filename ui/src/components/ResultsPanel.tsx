@@ -86,13 +86,13 @@ export function ResultsPanel() {
         <Stat label={t('avgWin')}>{averageWin === null ? '—' : <Change value={averageWin} />}</Stat>
         <Stat label={t('avgLoss')}>{averageLoss === null ? '—' : <Change value={averageLoss} />}</Stat>
       </dl>
-      {payoff !== null && <p className="muted">{t('payoffGood', { x: payoff.toFixed(1) })}</p>}
+      {payoff !== null && <p className="muted">{t('payoffGood', { x: payoff.toFixed(payoff < 0.1 ? 2 : 1) })}</p>}
       <h3>{t('whyLost')}</h3>
       {lost.length === 0 ? (
         <p className="muted">{t('noLoss')}</p>
       ) : (
         <div className="loss-groups">
-          <Losses title={t('byReason')} trades={lost} nameOf={(trade) => t(closeReason(trade.closeReason))} />
+          <Losses title={t('byReason')} trades={lost} nameOf={(trade) => t(closeReason(trade))} />
           <Losses title={t('byMarket')} trades={lost} nameOf={marketName} />
         </div>
       )}

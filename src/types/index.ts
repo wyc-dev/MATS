@@ -278,6 +278,8 @@ export interface Position {
   updatedAt: number;
   agentId: UUID;
   exchange?: string;
+  /** Trades on Hyperliquid: did an order of MATS open it? Undefined when the account's history does not tell. */
+  openedByMats?: boolean;
   /** v2.0.19: entry taker fee already paid (notional-based). Included in
    *  unrealizedPnl so the UI shows the real cost from the moment the
    *  position opens, not $0.00. */
@@ -488,16 +490,35 @@ export interface OrderAnswer {
   filled?: { size: number; price: number };
 }
 
+/** The end of a real trade, all its parts as one. */
+export interface ExchangeClosing {
+  price: number;
+  size: number;
+  /** In dollars. */
+  fee: number;
+  endedAt: number;
+  /** The order that closed the last part. */
+  order: number;
+}
+
 export interface RealTradingEngine {
   readonly name: string;
   /** Check if the exchange connection is active */
   isConnected(): Promise<boolean>;
-  /** Place a real order on the exchange */
-  placeOrder(order: Order): Promise<OrderAnswer>;
+  /** Place a real order on the exchange. `stillWanted` is asked at the last moment before it is sent. */
+  placeOrder(order: Order, stillWanted?: () => boolean): Promise<OrderAnswer>;
   /** Cancel an existing order */
   cancelOrder(orderId: string): Promise<boolean>;
   /** Get current positions from exchange */
   getPositions(): Promise<Position[]>;
+  /** What is open in one market, asked now. Throws when the exchange gives no answer. */
+  positionIn(symbol: string): Promise<Position | null>;
+  /** How a trade was closed since then, all parts as one. Undefined when nothing of it was sold. */
+  closingOf(trade: { symbol: string; side: string }, since: number): Promise<ExchangeClosing | undefined>;
+  /** What kind of order closed a trade that MATS did not close itself. Undefined when the exchange does not say. */
+  whyClosed(closing: ExchangeClosing): Promise<'sl_tp' | 'tp_hit' | 'exchange_closed' | undefined>;
+  /** The leverage an order there really gets. Null when the market is not known. */
+  leverageFor(symbol: string, requested: number, stopLossBps: number): Promise<number | null>;
   /** v2.0.873-P9-sltp-watch: Get open orders (incl. SL/TP trigger orders) —
    *   local watcher uses it to detect unprotected positions */
   getOpenOrders(): Promise<
@@ -510,8 +531,8 @@ export interface RealTradingEngine {
   getBalance(): Promise<ExchangeAccountInfo>;
   /** Adjust stop-loss/take-profit on an existing position */
   adjustPosition(positionId: string, sl?: number, tp?: number): Promise<boolean>;
-  /** Close all positions for a symbol */
-  closePosition(symbol: string): Promise<boolean>;
+  /** Close all positions for a symbol. `justOpened`: what the opening order said, in case the list of positions is late. */
+  closePosition(symbol: string, justOpened?: { quantity: number; side: 'buy' | 'sell'; averageEntryPrice: number }): Promise<boolean>;
 }
 
 export interface Portfolio {

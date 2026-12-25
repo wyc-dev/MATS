@@ -72,10 +72,10 @@ describe('week by week', () => {
       neverShort: async (s) => s === 'xyz:SP500',
       sideOf: (s) => held.get(s) ?? null,
       open: async (s, side, size, why) => {
-        if (refuse) return false;
+        if (refuse) return 'Insufficient margin';
         held.set(s, side);
         done.push(`open ${s} ${side} ${size.toFixed(2)} ${why}`);
-        return true;
+        return null;
       },
       close: async (s) => {
         held.delete(s);
@@ -117,10 +117,11 @@ describe('week by week', () => {
     t.prices.set('btc', path_(400, 0.001));
     t.refuse(true);
     await t.trend.round(['btc'], 1, NOW);
-    expect(t.trend.view(['btc'])).toEqual([]);
+    expect(t.trend.view(['btc'])).toMatchObject([{ side: 'buy', month: 1, refused: 'Insufficient margin' }]);
     t.refuse(false);
     await t.trend.round(['btc'], 1, NOW);
     expect(t.done).toHaveLength(1);
+    expect(t.trend.view(['btc'])[0]).not.toHaveProperty('refused');
   });
 
   it('stays out of a market that is too young', async () => {

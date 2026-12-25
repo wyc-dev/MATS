@@ -189,6 +189,10 @@ export class LLMRouter implements LLMProvider {
     if (provider === 'ollama') this.health.forget(provider);
   }
 
+  getProviderBaseUrl(provider: 'ollama' | 'openai'): string {
+    return (this.providers.get(provider) as OllamaProvider | OpenAIProvider).getBaseUrl();
+  }
+
   setProviderBaseUrl(provider: 'ollama' | 'openai', baseUrl: string): void {
     const cleaned = baseUrl.trim().replace(/\/+$/, '');
     this.store.setBaseUrl(provider, cleaned);
@@ -430,10 +434,10 @@ export class LLMRouter implements LLMProvider {
   }
 
   /** Is this key good? Nothing is saved here. */
-  async verifyKeyFor(id: LLMProviderType, key: string): Promise<{ state: ProviderStatus['state']; detail: string }> {
+  async verifyKeyFor(id: LLMProviderType, key: string, address?: string): Promise<{ state: ProviderStatus['state']; detail: string }> {
     const impl = this.providers.get(id);
     if (!impl?.verifyKey) return { state: 'unknown', detail: 'This provider has no key check' };
-    const { state, detail } = await impl.verifyKey(key);
+    const { state, detail } = await impl.verifyKey(key, address);
     return { state, detail };
   }
 

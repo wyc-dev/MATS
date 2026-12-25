@@ -61,8 +61,8 @@ export class SupabaseAnalysisWriter {
   private lastWriteCount = 0;
   /** P23-fix: 最後一次寫入錯誤(API expose——DB 0 呢啲沈默失敗要有聲) */
   private lastWriteError: string | null = null;
-  /** v2.0.857-fix2: last SUPABASE_URL we configured with (reconfigure no-op guard). */
-  private lastUrl = '';
+  /** What the client was made with (reconfigure no-op guard). */
+  private madeWith = '';
 
   /** Initialise from env. No-op (disabled) if the keys are absent — the
    *  system runs in local-only mode and just logs the analyses. */
@@ -92,11 +92,11 @@ export class SupabaseAnalysisWriter {
     const url = process.env['SUPABASE_URL'] ?? '';
     const key = process.env['SUPABASE_SERVICE_ROLE_KEY'] ?? '';
     // If already enabled with these exact values → no-op (avoid churn).
-    if (this.enabled && this.lastUrl === url) return;
+    if (this.enabled && this.madeWith === `${url}|${key}`) return;
+    this.madeWith = `${url}|${key}`;
     if (!url || !key) {
       this.client = null;
       this.enabled = false;
-      this.lastUrl = url;
       log.warn('[supabase-writer] reconfigure: keys absent — writer disabled (local-only)');
       return;
     }
@@ -105,12 +105,10 @@ export class SupabaseAnalysisWriter {
         auth: { persistSession: false, autoRefreshToken: false },
       });
       this.enabled = true;
-      this.lastUrl = url;
       log.info('[supabase-writer] reconfigured from env — writer enabled');
     } catch (err) {
       this.client = null;
       this.enabled = false;
-      this.lastUrl = url;
       log.error(`[supabase-writer] reconfigure failed: ${err instanceof Error ? err.message : String(err)} — writer disabled`);
     }
   }

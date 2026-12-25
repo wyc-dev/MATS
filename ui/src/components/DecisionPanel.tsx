@@ -22,6 +22,7 @@ function Verdict({ symbol }: { symbol: string }) {
   );
   const wanted = action === 'buy' || action === 'sell';
   const blocked = wanted && audit ? blockedBy(audit) : null;
+  const own = live?.ownTrades?.some((p) => sameMarket(p.symbol, symbol)) ?? false;
   return (
     <li className="verdict">
       <div className="verdict-head">
@@ -39,7 +40,7 @@ function Verdict({ symbol }: { symbol: string }) {
               <CircleCheck size={16} aria-hidden /> {t('traded')}
             </p>
           )}
-          {blocked && (
+          {blocked && !own && (
             <p className="outcome outcome-no">
               <CircleSlash size={16} aria-hidden /> {t('notTraded', { why: t(blocked.key) })}
             </p>
@@ -53,6 +54,7 @@ function Verdict({ symbol }: { symbol: string }) {
           )}
         </>
       )}
+      {own && <p className="muted">{t('ownHere')}</p>}
     </li>
   );
 }

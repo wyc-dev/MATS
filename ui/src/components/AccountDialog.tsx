@@ -42,23 +42,26 @@ function Connected({ account, onSwitch, onAgain }: { account: AccountView; onSwi
           <dd className="figure">{account.equity === null ? '—' : usd(account.equity)}</dd>
         </div>
       </dl>
-      {account.refused && <p className="note note-bad">{t('accountRefused')}</p>}
-      {!account.refused && account.validUntil !== null && <p className="muted">{t('accountUntil', { date: date.format(account.validUntil) })}</p>}
+      {account.state === 'refused' && <p className="note note-bad">{t('accountRefused')}</p>}
+      {account.state === 'checking' && <p className="muted">{t('accountChecking')}</p>}
+      {account.state === 'unreachable' && <p className="note note-warn">{t('accountSilent')}</p>}
+      {account.state === 'ready' && account.validUntil !== null && <p className="muted">{t('accountUntil', { date: date.format(account.validUntil) })}</p>}
       {account.isApiWallet === false && <p className="note note-warn">{t('realMainKey')}</p>}
       <div className="row row-end">
         {mode === 'real' ? (
-          !account.refused && <p className="muted">{t('removeFirst')}</p>
+          account.state !== 'refused' && <p className="muted">{t('removeFirst')}</p>
         ) : (
           <Button kind="quiet" busy={busy !== null} onClick={remove}>
             {t('realRemove')}
           </Button>
         )}
-        {account.refused ? (
+        {account.state === 'refused' ? (
           <Button kind="primary" onClick={onAgain}>
             {t('accountAgain')}
           </Button>
         ) : (
-          mode !== 'real' && (
+          mode !== 'real' &&
+          account.state === 'ready' && (
             <Button kind="primary" onClick={onSwitch}>
               {t('realConfirmDo')}
             </Button>
@@ -75,6 +78,7 @@ const WALLET_ERRORS: Record<string, TextKey> = {
   no_deposit: 'walletNoMoney',
   bad_value: 'walletOdd',
   expired: 'walletLate',
+  other_account: 'walletOther',
   refused: 'walletRefused',
   unreachable: 'realUnreachable',
 };
@@ -328,6 +332,7 @@ export function ModeDialog({ to, onClose }: { to: TradeMode; onClose: () => void
         {real ? (
           <>
             <li>{t('realConfirm1')}</li>
+            <li>{t('realConfirmOwn')}</li>
             {way === 'ai' && <li>{t('realConfirm2', { size: roundUsd(size), deposit: roundUsd(size / (config?.leverage ?? 1)) })}</li>}
             {equity > 0 && <li>{t('riskLoss', { money: roundUsd(equity * worstLoss(live, chosen.length)) })}</li>}
           </>

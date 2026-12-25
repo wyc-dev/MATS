@@ -24,6 +24,15 @@ export function envFilePath(): string {
   return process.env['MATS_ENV_FILE']?.trim() || join(process.cwd(), '.env');
 }
 
+/** A Supabase key opens one project. With another address the old key goes, and is never sent there. */
+export function withKeyOfItsAddress(values: Readonly<Record<string, string>>): Record<string, string> {
+  const next = { ...values };
+  const before = process.env['SUPABASE_URL'];
+  const host = (url: string) => (URL.canParse(url) ? new URL(url).host : '');
+  if (before && next['SUPABASE_URL'] !== undefined && host(next['SUPABASE_URL']) !== host(before)) next['SUPABASE_SERVICE_ROLE_KEY'] ??= '';
+  return next;
+}
+
 /** Write settings to `.env` in one step and use them at once. An empty value clears the setting. */
 export function saveEnvValues(
   values: Readonly<Record<string, string>>,

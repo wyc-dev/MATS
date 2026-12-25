@@ -69,7 +69,7 @@ function PastTrade({ trade, onDelete }: { trade: TradeRecord; onDelete: () => vo
             </div>
           </dl>
           <p>
-            <Badge>{t(closeReason(trade.closeReason))}</Badge>
+            <Badge>{t(closeReason(trade))}</Badge>
           </p>
           <Words title={t('whyOpened')} text={trade.entryThesis} />
           <Words title={t('whyClosed')} text={exitWords} />

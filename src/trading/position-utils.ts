@@ -6,6 +6,9 @@
 import type { Position } from '../types/index.ts';
 import { config } from '../config/index.ts';
 
+/** What an order says that the user no longer wanted when it was ready to be sent. */
+export const PAUSED_BEFORE_ORDER = 'Paused or changed by the user before the order was sent';
+
 /**
  * v2.0.854-ATTACK: Sanitize a leverage value before using it as a divisor.
  * `leverage = 0` or `NaN` would turn `notional / leverage` into `Infinity` /

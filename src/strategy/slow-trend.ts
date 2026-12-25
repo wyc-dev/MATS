@@ -35,6 +35,8 @@ export interface TrendMarket extends TrendView {
   symbol: string;
   /** The Monday (UTC) of the week in which this was decided. */
   week: number;
+  /** Why the trade could not be opened. It is tried again in the next round. */
+  refused?: string;
 }
 
 export const weekOf = (now: number): number => MONDAY + Math.floor((now - MONDAY) / WEEK_MS) * WEEK_MS;
@@ -77,12 +79,14 @@ export interface TrendDesk {
   closes(symbol: string): Promise<number[] | null>;
   neverShort(symbol: string): Promise<boolean>;
   sideOf(symbol: string): 'buy' | 'sell' | null;
-  open(symbol: string, side: 'buy' | 'sell', size: number, thesis: string): Promise<boolean>;
+  /** Null when it was opened, otherwise why not. */
+  open(symbol: string, side: 'buy' | 'sell', size: number, thesis: string): Promise<string | null>;
   close(symbol: string, thesis: string): Promise<boolean>;
 }
 
 export class SlowTrend {
   private readonly decided = new Map<string, TrendMarket>();
+  private readonly refused = new Map<string, TrendMarket>();
 
   constructor(
     private readonly desk: TrendDesk,
@@ -97,7 +101,7 @@ export class SlowTrend {
   }
 
   view(markets: readonly string[]): TrendMarket[] {
-    return markets.flatMap((symbol) => this.decided.get(symbol) ?? []);
+    return markets.flatMap((symbol) => this.refused.get(symbol) ?? this.decided.get(symbol) ?? []);
   }
 
   /**
@@ -118,9 +122,13 @@ export class SlowTrend {
         held = null;
       }
       if (view && side && !held && markets.includes(symbol)) {
-        const size = trendSize(view.swing, markets.length, boldness);
-        if (!(await this.desk.open(symbol, side, size, trendThesis(view)))) continue;
+        const refused = await this.desk.open(symbol, side, trendSize(view.swing, markets.length, boldness), trendThesis(view));
+        if (refused !== null) {
+          this.refused.set(symbol, { ...view, symbol, week, refused });
+          continue;
+        }
       }
+      this.refused.delete(symbol);
       const nothing: TrendView = { month: null, quarter: null, year: null, side: null, swing: 0 };
       this.decided.set(symbol, { ...(view ?? nothing), symbol, week });
       atomicWriteFileSafe(this.path, JSON.stringify([...this.decided.values()]));
@@ -130,6 +138,7 @@ export class SlowTrend {
   /** Look at everything again, as if it were a new week. */
   forget(): void {
     this.decided.clear();
+    this.refused.clear();
     atomicWriteFileSafe(this.path, '[]');
   }
 }

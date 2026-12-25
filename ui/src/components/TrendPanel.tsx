@@ -1,6 +1,7 @@
 import { ArrowDown, ArrowUp, Minus } from 'lucide-react';
 import { fullName, sameMarket, ticker } from '../format';
 import { useI18n } from '../i18n';
+import { orderRefused } from '../plain';
 import { useApp } from '../state';
 import type { Sign, TrendMarket } from '../types';
 import { SideBadge } from './OpenTrades';
@@ -23,13 +24,13 @@ function Answer({ span, sign }: { span: (typeof SPANS)[number]; sign: Sign }) {
   );
 }
 
-function Row({ symbol, view, holds }: { symbol: string; view: TrendMarket | undefined; holds: boolean }) {
+function Row({ symbol, view, holds, own }: { symbol: string; view: TrendMarket | undefined; holds: boolean; own: boolean }) {
   const { t, lang } = useI18n();
   return (
     <li className="verdict">
       <div className="verdict-head">
         <h3>{fullName(symbol, lang) ?? ticker(symbol)}</h3>
-        {!view ? (
+        {own ? null : !view ? (
           <span className="muted">{t('notLookedYet')}</span>
         ) : view.side ? (
           <Badge tone="accent">
@@ -46,7 +47,13 @@ function Row({ symbol, view, holds }: { symbol: string; view: TrendMarket | unde
           ))}
         </dl>
       )}
-      {view?.side && !holds && <p className="muted">{t('trendOver')}</p>}
+      {own ? (
+        <p className="muted">{t('ownHere')}</p>
+      ) : view?.refused ? (
+        <p className="note note-warn">{t('trendRefused', { why: t(orderRefused(view.refused)) })}</p>
+      ) : (
+        view?.side && !holds && <p className="muted">{t('trendOver')}</p>
+      )}
     </li>
   );
 }
@@ -68,6 +75,7 @@ export function TrendPanel() {
               symbol={symbol}
               view={live?.trend?.find((m) => sameMarket(m.symbol, symbol))}
               holds={positions.some((p) => sameMarket(p.symbol, symbol))}
+              own={live?.ownTrades?.some((p) => sameMarket(p.symbol, symbol)) ?? false}
             />
           ))}
         </ul>

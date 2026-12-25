@@ -139,7 +139,7 @@ export const api = {
   setLimit: (pct: number) => post('/market-agent/max-portion', { pct }),
 
   closeTrade: (symbol: string) => post('/positions/close', { symbol }),
-  closeAll: () => post<{ closed: number; errors?: string[] }>('/positions/close-all'),
+  closeAll: () => post('/positions/close-all'),
   deleteTrade: (tradeId: string) => post('/trades/delete', { tradeId }),
 
   tellAi: (input: string, currentPrompt: string) => post<{ prompt: string }>('/terminal-agent/input', { input, currentPrompt }),

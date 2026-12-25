@@ -9,21 +9,9 @@ import type { HyperliquidWebSocketManager } from '../data/hyperliquid-websocket.
 import { safeNum } from '../evolution/evolution-utils.ts';
 import type { ThesisExperience } from '../evolution/thesis-experience.ts';
 import type { PaperTradingEngine } from '../trading/paper-engine.ts';
-import type { PortfolioTracker } from '../trading/portfolio.ts';
-import { safeLeverage } from '../trading/position-utils.ts';
-import type { ExchangeAccountInfo, Portfolio } from '../types/index.ts';
+import { normalizeSymbol, type PortfolioTracker } from '../trading/portfolio.ts';
+import type { ExchangeAccountInfo, Portfolio, Position } from '../types/index.ts';
 import type { PnlSeries } from './config-helpers.ts';
-
-export interface CachedExchangePositionView {
-  symbol: string;
-  side: 'buy' | 'sell';
-  quantity: number;
-  averageEntryPrice: number;
-  currentPrice: number;
-  unrealizedPnl: number;
-  leverage: number;
-  openedAt: number;
-}
 
 export interface DailyPnlBucket {
   date: string;
@@ -47,155 +35,39 @@ export interface SerializePortfolioContext {
   portfolioTracker: PortfolioTracker;
   paperEngine: PaperTradingEngine;
   isRealMode: boolean;
-  cachedExchangePositions: readonly CachedExchangePositionView[] | null;
   cachedExchangeBalance: ExchangeAccountInfo | null;
-  cachedPriceMap: ReadonlyMap<string, number>;
-  legacyPositionModes: ReadonlyMap<string, 'paper' | 'real'>;
   expMemory: ThesisExperience | undefined;
 }
 
+/** What the page shows of an open trade. A stop that is not known stays empty: a made-up one would look like a safety net. */
+const openTrade = (pos: Position) => ({
+  id: pos.id,
+  symbol: pos.symbol,
+  side: pos.side,
+  quantity: pos.quantity,
+  averageEntryPrice: pos.averageEntryPrice,
+  currentPrice: pos.currentPrice,
+  unrealizedPnl: pos.unrealizedPnl,
+  unrealizedPnlPct: pos.unrealizedPnlPct,
+  stopLossPrice: pos.stopLossPrice,
+  takeProfitPrice: pos.takeProfitPrice,
+  leverage: pos.leverage,
+  openedAt: pos.openedAt,
+  updatedAt: pos.updatedAt,
+  agentId: pos.agentId,
+  exchange: pos.exchange ?? 'hyperliquid',
+  entryThesis: pos.entryThesis,
+  holdReason: pos.holdReason,
+  minValueReached: pos.minValueReached,
+  maxValueReached: pos.maxValueReached,
+});
+
 export function serializePortfolioView(ctx: SerializePortfolioContext): Record<string, unknown> {
-  const { portfolio: p, isRealMode, cachedExchangePositions } = ctx;
+  const { portfolio: p, isRealMode } = ctx;
   const positions: Record<string, unknown> = {};
-
-  const hlSymbols = new Set<string>();
-  if (isRealMode && cachedExchangePositions) {
-    for (const ep of cachedExchangePositions) {
-      hlSymbols.add(ep.symbol.includes(':') ? ep.symbol : ep.symbol.toLowerCase());
-    }
-  }
-
-  for (const [key, pos] of p.positions) {
-    if (isRealMode && cachedExchangePositions) {
-      const isLegacyPaper = ctx.legacyPositionModes.get(key) === 'paper';
-      if (!hlSymbols.has(key) && !isLegacyPaper) continue;
-    }
-
-    const exPos = isRealMode && cachedExchangePositions
-      ? cachedExchangePositions.find((ep) => ep.symbol.toLowerCase() === key.toLowerCase())
-      : undefined;
-    const livePrice = pos.currentPrice;
-    if (exPos) {
-      const margin = exPos.averageEntryPrice > 0
-        ? (exPos.quantity * exPos.averageEntryPrice) / safeLeverage(exPos.leverage)
-        : 0;
-      positions[key] = {
-        id: pos.id,
-        symbol: pos.symbol,
-        side: pos.side,
-        quantity: exPos.quantity,
-        averageEntryPrice: exPos.averageEntryPrice,
-        currentPrice: livePrice,
-        unrealizedPnl: exPos.unrealizedPnl,
-        unrealizedPnlPct: margin > 0 ? exPos.unrealizedPnl / margin : 0,
-        stopLossPrice: pos.stopLossPrice,
-        takeProfitPrice: pos.takeProfitPrice,
-        leverage: exPos.leverage,
-        openedAt: pos.openedAt,
-        updatedAt: Date.now(),
-        agentId: pos.agentId,
-        exchange: pos.exchange ?? 'hyperliquid',
-        entryThesis: pos.entryThesis,
-        holdReason: pos.holdReason,
-        minValueReached: pos.minValueReached,
-        maxValueReached: pos.maxValueReached,
-      };
-    } else {
-      positions[key] = {
-        id: pos.id,
-        symbol: pos.symbol,
-        side: pos.side,
-        quantity: pos.quantity,
-        averageEntryPrice: pos.averageEntryPrice,
-        currentPrice: pos.currentPrice,
-        unrealizedPnl: pos.unrealizedPnl,
-        unrealizedPnlPct: pos.unrealizedPnlPct,
-        stopLossPrice: pos.stopLossPrice,
-        takeProfitPrice: pos.takeProfitPrice,
-        leverage: pos.leverage,
-        openedAt: pos.openedAt,
-        updatedAt: pos.updatedAt,
-        agentId: pos.agentId,
-        exchange: pos.exchange ?? 'hyperliquid',
-        entryThesis: pos.entryThesis,
-        holdReason: pos.holdReason,
-        minValueReached: pos.minValueReached,
-        maxValueReached: pos.maxValueReached,
-      };
-    }
-  }
-
-  if (isRealMode) {
-    for (const pos of ctx.portfolioTracker.getRealPositions()) {
-      const key = pos.symbol.includes(':') ? pos.symbol : pos.symbol.toLowerCase();
-      if (positions[key]) continue;
-      positions[key] = {
-        id: pos.id,
-        symbol: pos.symbol,
-        side: pos.side,
-        quantity: pos.quantity,
-        averageEntryPrice: pos.averageEntryPrice,
-        currentPrice: pos.currentPrice,
-        unrealizedPnl: pos.unrealizedPnl,
-        unrealizedPnlPct: pos.unrealizedPnlPct,
-        stopLossPrice: pos.stopLossPrice,
-        takeProfitPrice: pos.takeProfitPrice,
-        leverage: pos.leverage,
-        openedAt: pos.openedAt,
-        updatedAt: pos.updatedAt ?? Date.now(),
-        agentId: pos.agentId ?? 'hyperliquid-real',
-        exchange: pos.exchange ?? 'hyperliquid',
-        entryThesis: pos.entryThesis,
-        holdReason: pos.holdReason,
-        minValueReached: pos.minValueReached,
-        maxValueReached: pos.maxValueReached,
-      };
-    }
-  }
-
-  if (isRealMode && cachedExchangePositions) {
-    const realPositions = ctx.portfolioTracker.getRealPositions();
-    for (const exPos of cachedExchangePositions) {
-      const key = exPos.symbol.includes(':') ? exPos.symbol : exPos.symbol.toLowerCase();
-      if (positions[key]) continue;
-      const localPos = p.positions.get(key);
-      const baseSym = exPos.symbol.includes(':')
-        ? (exPos.symbol.split(':').slice(-1)[0] ?? exPos.symbol)
-        : exPos.symbol;
-      const cachedLive = ctx.cachedPriceMap.get(exPos.symbol.toLowerCase())
-        ?? ctx.cachedPriceMap.get(baseSym.toLowerCase())
-        ?? 0;
-      const livePrice = localPos?.currentPrice || cachedLive || exPos.currentPrice;
-      const margin = exPos.averageEntryPrice > 0
-        ? (exPos.quantity * exPos.averageEntryPrice) / safeLeverage(exPos.leverage)
-        : 0;
-      const safeOpenedAt = exPos.openedAt > 0
-        ? exPos.openedAt
-        : (localPos?.openedAt ?? Date.now());
-      const realPos = realPositions.find((rp) => rp.symbol.toLowerCase() === key.toLowerCase());
-      positions[key] = {
-        id: `hl-${exPos.symbol}-${safeOpenedAt}`,
-        symbol: exPos.symbol,
-        side: exPos.side,
-        quantity: exPos.quantity,
-        averageEntryPrice: exPos.averageEntryPrice,
-        currentPrice: livePrice,
-        unrealizedPnl: exPos.unrealizedPnl,
-        unrealizedPnlPct: margin > 0 ? exPos.unrealizedPnl / margin : 0,
-        // Left empty when not known: a made-up stop would look like a safety net.
-        stopLossPrice: realPos?.stopLossPrice,
-        takeProfitPrice: realPos?.takeProfitPrice,
-        leverage: exPos.leverage,
-        openedAt: safeOpenedAt,
-        updatedAt: Date.now(),
-        agentId: 'hyperliquid-real',
-        exchange: 'hyperliquid',
-        entryThesis: realPos?.entryThesis,
-        holdReason: realPos?.holdReason,
-        minValueReached: realPos?.minValueReached,
-        maxValueReached: realPos?.maxValueReached,
-      };
-    }
+  // Real money and practice money are never shown together.
+  for (const pos of isRealMode ? ctx.portfolioTracker.getRealPositions() : p.positions.values()) {
+    positions[normalizeSymbol(pos.symbol)] = openTrade(pos);
   }
 
   const recent20 = ctx.paperEngine.getRecentWinLoss(20);

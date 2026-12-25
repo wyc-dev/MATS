@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   APIServer,
   isLoopbackHost,
+  isOwnPage,
   verifyBearerToken,
   resolveStaticFile,
 } from '../src/api-server.ts';
@@ -68,6 +69,15 @@ describe('API security hardening', () => {
     expect(verifyBearerToken('Bearer secret-123', '')).toBe(false);
   });
 
+  it('takes orders from the page it handed out itself, also when that was opened from another computer', () => {
+    expect(isOwnPage('http://192.168.1.5:3456', '192.168.1.5:3456')).toBe(true);
+    expect(isOwnPage('https://mats.example', 'mats.example')).toBe(true);
+    for (const origin of ['http://192.168.1.5:5173', 'http://evil.example', 'http://192.168.1.5:3456.evil.example', 'null', '']) {
+      expect(isOwnPage(origin, '192.168.1.5:3456')).toBe(false);
+    }
+    expect(isOwnPage('http://192.168.1.5:3456', undefined)).toBe(false);
+  });
+
   it('blocks path traversal in resolveStaticFile', () => {
     const root = path.resolve('/tmp/mats-static-test-root');
     const indexRes = resolveStaticFile(root, '/');
@@ -111,6 +121,10 @@ describe('API security hardening', () => {
     });
     expect(authGet.status).toBe(200);
     expect(authGet.headers.get('access-control-allow-origin')).toBeNull();
+
+    // No other page can show this one inside itself
+    expect(authGet.headers.get('x-frame-options')).toBe('DENY');
+    expect(authGet.headers.get('content-security-policy')).toBe("frame-ancestors 'none'");
 
     // Mutating POST without token -> 401
     const unauthPost = await fetch(`${base}/api/pause`, { method: 'POST' });

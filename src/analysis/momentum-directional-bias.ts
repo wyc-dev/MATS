@@ -46,35 +46,19 @@ export function momentumDirectionalBias(
   return 0.85;
 }
 
-/** G3 (v2.0.870-momentum-direction-attack): ROBUST 動量計算——median per-candle
- *  return × 窗口數（%）。單支 outlier spike（+15% 誤報/數據噪音）唔可以扭爆方向
- *  判決（raw 單點 ratio last/ref 會被一支 spike 由 -5% 扭成 +10%——誤判順勢）。
- *  median 對 outlier 免疫——同系統其餘 median 慣例一致。
- *  輸入: closes 升序閉市價陣列（支持 {c} 或 number）。不足 2 支 → null。
- *  ATTACK-HARDENING: null/NaN/非正元素 skip;結果 clamp [-100, 100]。 */
-export function robustMomentumPct(closes: Array<{ c: number } | null | undefined> | number[] | null): number | null {
-  if (!closes || closes.length < 2) return null;
-  const rets: number[] = [];
-  const n = closes.length;
-  for (let i = 1; i < n; i++) {
-    const prev = closes[i - 1];
-    const cur = closes[i];
-    const p0 = typeof prev === 'number' ? prev : (prev?.c ?? NaN);
-    const p1 = typeof cur === 'number' ? cur : (cur?.c ?? NaN);
-    if (!(typeof p0 === 'number' && typeof p1 === 'number' && Number.isFinite(p0) && Number.isFinite(p1) && p0 > 0 && p1 > 0)) continue;
-    rets.push(p1 / p0 - 1);
-  }
-  if (rets.length === 0) return null;
-  // v2.0.873-P9-attack: input 已 finite 但防禦性再掃（唔可以吐 NaN——`2e308` literal 已係 Infinity）
-  const clean = rets.filter((r) => Number.isFinite(r));
-  if (clean.length === 0) return null;
-  clean.sort((a, b) => a - b);
-  const mid = clean.length >> 1;
-  const lo = clean[mid - 1]!;
-  const hi = clean[mid]!;
-  const med = clean.length % 2 === 0 ? (lo + hi) / 2 : hi;
-  const pct = med * n * 100;
-  return Math.max(-100, Math.min(100, pct));
+/**
+ * What the price did over these candles: the last close against the first, in percent.
+ *
+ * Until v2.1.0 this was the median change per candle times the number of candles. Over 200 days of nine markets
+ * (42,984 hours) that pointed the other way than the price itself in 27 % of the hours: a few strong hours up and
+ * many weak ones down looked like a fall. With two candles it told twice the real change.
+ */
+export function priceChangePct(closes: ReadonlyArray<{ c: number } | number | null | undefined> | null): number | null {
+  const prices = (closes ?? [])
+    .map((close) => (typeof close === 'number' ? close : (close?.c ?? NaN)))
+    .filter((price) => Number.isFinite(price) && price > 0);
+  if (prices.length < 2) return null;
+  return Math.max(-100, Math.min(100, (prices[prices.length - 1]! / prices[0]! - 1) * 100));
 }
 
 /** v2.0.870-sell-seed-accel-attack A1: shadow-boost size sanitize。

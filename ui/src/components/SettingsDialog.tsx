@@ -162,9 +162,17 @@ function StartOver() {
   );
 }
 
+const ACCOUNT_TEXT = {
+  none: 'setAccountNone',
+  checking: 'state_checking',
+  unreachable: 'setAccountSilent',
+  refused: 'setAccountRefused',
+} as const;
+
 export function SettingsDialog() {
   const { t, lang, setLang } = useI18n();
   const { ai, provider, account, open, stage } = useApp();
+  const accountState = account?.state ?? 'checking';
   const [theme, setTheme] = useTheme();
   const [settings, setSettings] = useState<Record<string, string> | null>(null);
   const [token, setToken] = useState(readToken);
@@ -205,9 +213,12 @@ export function SettingsDialog() {
             {t('manage')}
           </Button>
         </Row>
-        <Row title={t('setAccount')} text={account?.connected ? account.address?.replace(/^(.{6}).*(.{4})$/, '$1…$2') : t('setAccountNone')}>
+        <Row
+          title={t('setAccount')}
+          text={accountState === 'ready' ? account?.address?.replace(/^(.{6}).*(.{4})$/, '$1…$2') : t(ACCOUNT_TEXT[accountState])}
+        >
           <Button small onClick={() => open('account')}>
-            {t(account?.connected ? 'manage' : 'setConnect')}
+            {t(account?.address ? 'manage' : 'setConnect')}
           </Button>
         </Row>
         {settings && (

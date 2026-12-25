@@ -116,7 +116,7 @@ export interface LLMProvider {
   getStatus?(model?: string): Promise<ProviderStatus>;
   listModels?(): Promise<ProviderModelInfo[]>;
   /** Check a key before it is saved. */
-  verifyKey?(key: string): Promise<{ state: ProviderConnectionState; detail: string }>;
+  verifyKey?(key: string, address?: string): Promise<{ state: ProviderConnectionState; detail: string }>;
 }
 
 export function buildSystemPrompt(role: string, personality: string, temperature: number): string {

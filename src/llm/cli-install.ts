@@ -4,6 +4,7 @@
 // after the user pressed the button for it.
 
 import { spawn, type ChildProcess } from 'node:child_process';
+import { envForOthers, folderForOthers } from '../config/child-env.ts';
 import type { LLMProviderType } from './provider.ts';
 
 /** From https://antigravity.google/docs/cli/install, https://developers.openai.com/codex/cli and https://code.claude.com/docs/en/setup */
@@ -25,7 +26,8 @@ export const runInstaller: Installer = (id) => {
   const command = `script="$(curl -fsSL --proto '=https' ${installer.url})" && printf '%s\\n' "$script" | ${installer.shell}`;
   return spawn('/bin/bash', ['-c', command], {
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, CODEX_NON_INTERACTIVE: '1' },
+    env: { ...envForOthers(), CODEX_NON_INTERACTIVE: '1' },
+    cwd: folderForOthers(),
     detached: true,
   });
 };

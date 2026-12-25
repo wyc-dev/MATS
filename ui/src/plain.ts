@@ -49,8 +49,10 @@ const CLOSE_REASONS: Array<[RegExp, TextKey]> = [
   [/lock/, 'cr_lock'],
 ];
 
-export function closeReason(reason: string | null | undefined): TextKey {
-  return CLOSE_REASONS.find(([pattern]) => reason && pattern.test(reason))?.[1] ?? 'cr_unknown';
+export function closeReason({ closeReason: reason, pnl }: Pick<TradeRecord, 'closeReason' | 'pnl'>): TextKey {
+  const key = CLOSE_REASONS.find(([pattern]) => reason && pattern.test(reason))?.[1] ?? 'cr_unknown';
+  // Older records have one word for the stop and the target. With a loss it can only be the stop.
+  return key === 'cr_stop' && pnl > 0 ? 'cr_stop_or_target' : key;
 }
 
 /**
@@ -92,13 +94,30 @@ const BLOCKED_BY: Array<[RegExp, TextKey]> = [
   [/entry-gate|conviction|trust|consensus|pwin/, 'gate_unsure'],
 ];
 
+const ORDER_REFUSED: Array<[RegExp, TextKey]> = [
+  [/paused/i, 'gate_paused'],
+  [/^\[own-trade\]/, 'gate_own'],
+  [/^\[no-stop\]/, 'gate_nostop'],
+  [/^\[loss-limit\]|daily loss limit|trading halted/i, 'gate_limit'],
+  [/^tail-watchdog/, 'gate_losses'],
+  [/^\[reentry-cooldown\]/, 'gate_toosoon'],
+  [/^SL too tight/, 'gate_stop'],
+  [/cumulative margin|^correlation-budget|^atomic-reserve/i, 'gate_most'],
+  [/insufficient|minimum value/i, 'gate_money'],
+  [/does not exist/i, 'gate_key'],
+];
+
+/** Why Hyperliquid, or MATS itself, did not take an order. */
+export const orderRefused = (reason: string): TextKey => ORDER_REFUSED.find(([pattern]) => pattern.test(reason))?.[1] ?? 'gate_order';
+
 /** Why the AI's wish to trade was not carried out, and the server's own words for it. */
 export function blockedBy(entry: AuditEntry): { key: TextKey; detail: string } | null {
   if (entry.executed) return null;
   const gate = entry.gates.find((g) => !g.passed);
   if (!gate) return { key: 'gate_other', detail: '' };
   const detail = `${gate.gate}: ${gate.reason}`;
-  if (gate.gate === 'execution') return { key: /paused/i.test(gate.reason) ? 'gate_paused' : 'gate_order', detail };
+  if (gate.gate === 'execution') return { key: orderRefused(gate.reason), detail };
+  if (/^(mom24-guard|chase-tail):/.test(gate.reason)) return { key: 'gate_norise', detail };
   return { key: BLOCKED_BY.find(([pattern]) => pattern.test(gate.gate))?.[1] ?? 'gate_other', detail };
 }
 

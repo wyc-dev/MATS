@@ -80,9 +80,9 @@ export class OpenAIProvider implements LLMProvider {
     return (await this.getStatus()).connected;
   }
 
-  async verifyKey(key: string): Promise<KeyCheckResult> {
+  async verifyKey(key: string, address?: string): Promise<KeyCheckResult> {
     const trimmed = key.trim();
-    const baseUrl = this.getBaseUrl();
+    const baseUrl = address ?? this.getBaseUrl();
     const official = /(?:^|\.)openai\.com$/i.test(new URL(baseUrl).hostname);
     const result = await checkKeyByListingModels(
       `${baseUrl}/models`,

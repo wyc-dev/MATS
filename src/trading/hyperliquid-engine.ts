@@ -30,10 +30,11 @@ import type {
   Position,
   RealTradingEngine,
   ExchangeAccountInfo,
+  ExchangeClosing,
 } from '../types/index.ts';
 // v2.0.42: Import normalizeSymbol for consistent symbol casing.
 import { normalizeSymbol } from './portfolio.ts';
-import { safeLeverage } from './position-utils.ts';
+import { PAUSED_BEFORE_ORDER, safeLeverage } from './position-utils.ts';
 
 const log = createLogger({ phase: 'hyperliquid-real' });
 
@@ -104,6 +105,60 @@ function makeMatsCloid(): string {
 function isMatsCloid(cloid?: string): boolean {
   return typeof cloid === 'string' && cloid.toLowerCase().startsWith(MATS_CLOID_PREFIX);
 }
+
+/** One purchase or sale in the account's history. */
+interface AccountFill {
+  coin: string;
+  side: 'A' | 'B';
+  px: string;
+  sz: string;
+  /** The position before it, negative when short. */
+  startPosition: string;
+  /** In dollars. */
+  fee: string;
+  time: number;
+  oid: number;
+  cloid?: string;
+}
+
+/**
+ * The purchase or sale with which an open position began: before it there was none, or one in the other direction.
+ * Undefined when the history (`fills`, newest first) does not go back that far, or does not yet end at the present size.
+ */
+function beginningOf(fills: readonly AccountFill[], position: { symbol: string; side: string; quantity: number }): AccountFill | undefined {
+  const sign = position.side === 'buy' ? 1 : -1;
+  const here = fills.filter((f) => f.coin === position.symbol);
+  const endsNow = (f: AccountFill) => {
+    const after = Number(f.startPosition) + (f.side === 'B' ? 1 : -1) * Number(f.sz);
+    return Math.abs(after - sign * position.quantity) <= position.quantity * 1e-6;
+  };
+  if (!here.some((f) => f.time === here[0]!.time && endsNow(f))) return undefined;
+  return here.find((f) => Math.sign(Number(f.startPosition)) !== sign);
+}
+
+/** What the answer to the opening order said. The list of open positions can be some seconds behind it. */
+export interface JustOpened {
+  quantity: number;
+  side: 'buy' | 'sell';
+  averageEntryPrice: number;
+  currentPrice?: number;
+}
+
+const asPosition = (symbol: string, opened: JustOpened): Position => ({
+  id: symbol,
+  symbol: symbol.includes(':') ? symbol : symbol.toUpperCase(),
+  side: opened.side,
+  quantity: opened.quantity,
+  averageEntryPrice: opened.averageEntryPrice,
+  currentPrice: opened.currentPrice ?? opened.averageEntryPrice,
+  unrealizedPnl: 0,
+  unrealizedPnlPct: 0,
+  realizedPnl: 0,
+  leverage: 1,
+  openedAt: Date.now(),
+  updatedAt: Date.now(),
+  agentId: 'hyperliquid-real',
+});
 
 /** The size of a stop that was set on Hyperliquid's own page for the position as a whole. */
 const WHOLE_POSITION = 0;
@@ -526,7 +581,10 @@ export class HyperliquidEngine implements RealTradingEngine {
     if (this.positionsInflight) {
       return this.positionsInflight;
     }
-    this.positionsInflight = this._fetchPositions();
+    this.positionsInflight = this.readPositions(HyperliquidEngine.PERP_DEX_NAMES).then((value) => {
+      this.positionsCache = { value, ts: Date.now() };
+      return value;
+    });
     try {
       return await this.positionsInflight;
     } finally {
@@ -534,37 +592,73 @@ export class HyperliquidEngine implements RealTradingEngine {
     }
   }
 
-  /** Every open position. Throws when a part of the exchange does not answer: half a list looks like closed trades. */
-  private async _fetchPositions(): Promise<Position[]> {
+  /** What is open in this one market, asked now. Only the part of the exchange that lists it has to answer. */
+  async positionIn(symbol: string): Promise<Position | null> {
+    const dex = symbol.includes(':') ? symbol.split(':')[0]!.toLowerCase() : '';
+    const open = await this.readPositions([dex]);
+    return open.find((p) => normalizeSymbol(p.symbol) === normalizeSymbol(symbol)) ?? null;
+  }
+
+  /** The account's last 2,000 purchases and sales, newest first. Empty when Hyperliquid does not answer. */
+  private async lastFills(): Promise<AccountFill[]> {
+    try {
+      const res = await hlRateLimitedFetch(HL_INFO_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'userFills', user: this.walletAddress }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const fills = (await res.json()) as AccountFill[];
+      return fills.sort((a, b) => b.time - a.time);
+    } catch (err) {
+      log.warn(`[getPositions] no history of the account: ${err instanceof Error ? err.message : String(err)}`);
+      return [];
+    }
+  }
+
+  /**
+   * How a trade was closed, all parts as one: size, average price and whole fee. An order that closed it and opened
+   * one in the other direction counts with the part that closed. Undefined when nothing of it was sold since then.
+   */
+  async closingOf(trade: { symbol: string; side: string }, since: number): Promise<ExchangeClosing | undefined> {
+    const sign = trade.side === 'buy' ? 1 : -1;
+    const closing: ExchangeClosing = { price: 0, size: 0, fee: 0, endedAt: 0, order: 0 };
+    for (const f of await this.lastFills()) {
+      const before = Number(f.startPosition);
+      const closes = f.side === (sign > 0 ? 'A' : 'B') && Math.sign(before) === sign ? Math.min(Number(f.sz), Math.abs(before)) : 0;
+      if (closes <= 0 || f.time < since || normalizeSymbol(f.coin) !== normalizeSymbol(trade.symbol)) continue;
+      closing.price = (closing.price * closing.size + Number(f.px) * closes) / (closing.size + closes);
+      closing.size += closes;
+      closing.fee += (Number(f.fee) * closes) / Number(f.sz);
+      if (f.time > closing.endedAt) Object.assign(closing, { endedAt: f.time, order: f.oid });
+    }
+    return closing.size > 0 ? closing : undefined;
+  }
+
+  /** What kind of order closed a trade that MATS did not close itself. Undefined when Hyperliquid does not say. */
+  async whyClosed(closing: ExchangeClosing): Promise<'sl_tp' | 'tp_hit' | 'exchange_closed' | undefined> {
+    try {
+      const res = await hlRateLimitedFetch(HL_INFO_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'orderStatus', user: this.walletAddress, oid: closing.order }),
+      });
+      const { order } = (await res.json()) as { order?: { order?: { orderType?: string } } };
+      const kind = order?.order?.orderType;
+      if (!kind) return undefined;
+      return kind.startsWith('Stop') ? 'sl_tp' : kind.startsWith('Take Profit') ? 'tp_hit' : 'exchange_closed';
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The open positions. Throws when a part of the exchange does not answer: half a list looks like closed trades. */
+  private async readPositions(dexes: readonly string[]): Promise<Position[]> {
       const allPositions: Position[] = [];
       const silent: string[] = [];
 
-      // v2.0.33: Fetch recent fills to get actual open timestamps.
-      // HL clearinghouseState doesn't include position open time, so we
-      // match by coin + side + approximate entry price to find the real
-      // open timestamp.
-      // v2.0.33 FIX: Previous code matched by coin only and took the first
-      // "Open" fill — wrong if there were multiple open/close cycles.
-      // Also, fallback was Date.now() which overwrote the real open time
-      // every cycle when no fill was found. Now we match by coin + side +
-      // entry price (within tolerance), and if no match is found we return
-      // openedAt=0 (caller preserves existing openedAt).
-      // v2.0.33 FIX 2: Increased fill limit from 50 to 200 to ensure we
-      // capture the open fill even after many subsequent trades. Also
-      // match by side (Open Short vs Open Long) to distinguish long/short
-      // positions on the same coin.
-      let openFills: Array<{ symbol: string; side: string; price: number; timestamp: number }> = [];
-      try {
-        const fills = await this.getRecentFills(200);
-        for (const f of fills) {
-          if (f.dir.toLowerCase().startsWith('open')) {
-            openFills.push({ symbol: f.symbol, side: f.dir, price: f.price, timestamp: f.timestamp });
-          }
-        }
-      } catch { /* non-critical */ }
-
       // Query each perp DEX clearinghouse
-      for (const dex of HyperliquidEngine.PERP_DEX_NAMES) {
+      for (const dex of dexes) {
         try {
           // v2.0.32: Omit dex field for default DEX ('') — HL API rejects dex: 0 or dex: ''
           const body: Record<string, unknown> = { type: 'clearinghouseState', user: this.walletAddress };
@@ -599,50 +693,6 @@ export class HyperliquidEngine implements RealTradingEngine {
             const unrealizedPnl = parseFloat(p.unrealizedPnl ?? '0');
             const leverage = safeLeverage(p.leverage?.value ?? 1);
 
-            // v2.0.33: Match open fill by coin + side + approximate entry price.
-            // The fill price might not exactly match the position entry price
-            // (weighted average for partial fills, or different decimal precision).
-            // Use a tolerance of 0.5% to match approximately.
-            // Also match by side: "Open Short" for sell, "Open Long" for buy.
-            const posSide = size > 0 ? 'long' : 'short';
-            let matchingFill = openFills.find(f => {
-              if (f.symbol.toLowerCase() !== p.coin.toLowerCase()) return false;
-              if (!f.side.toLowerCase().includes(posSide)) return false;
-              const priceDiff = Math.abs(f.price - entryPx) / entryPx;
-              return priceDiff < 0.005; // 0.5% tolerance
-            });
-
-            // v2.0.50: If no matching fill found, retry instantly with a
-            // wider time window (30 days instead of 7). HL's userFillsByTime
-            // API sometimes misses fills that are older than 7 days, especially
-            // for positions opened weeks ago. Without this retry, openedAt=0
-            // (Unix epoch Jan 1 1970) shows in the UI — confusing and wrong.
-            // If the retry also fails, fall back to Date.now() so the UI shows
-            // a reasonable timestamp instead of 1970.
-            if (!matchingFill) {
-              try {
-                const widerFills = await this.getRecentFillsByTime(30 * 24 * 60 * 60 * 1000, 500);
-                const widerOpenFills = widerFills
-                  .filter(f => f.dir.toLowerCase().startsWith('open'))
-                  .map(f => ({ symbol: f.symbol, side: f.dir, price: f.price, timestamp: f.timestamp }));
-                matchingFill = widerOpenFills.find(f => {
-                  if (f.symbol.toLowerCase() !== p.coin.toLowerCase()) return false;
-                  if (!f.side.toLowerCase().includes(posSide)) return false;
-                  const priceDiff = Math.abs(f.price - entryPx) / entryPx;
-                  return priceDiff < 0.005;
-                });
-                if (matchingFill) {
-                  log.info(`[getPositions] Found open fill for ${p.coin} via wider 30-day search: ${new Date(matchingFill.timestamp).toISOString()}`); // 🕐 UTC ISO
-                }
-              } catch { /* non-critical — fall through to fallback */ }
-            }
-
-            // v2.0.50: If still no matching fill, use Date.now() as fallback.
-            // Showing Jan 1 1970 is worse than showing "now" — at least "now"
-            // is a plausible open time. The local mirror may have the real
-            // openedAt from the original trade execution.
-            const openTime = matchingFill?.timestamp ?? Date.now();
-
             allPositions.push({
               id: `${p.coin}-${this.walletAddress}`,
               symbol: p.coin,
@@ -654,7 +704,7 @@ export class HyperliquidEngine implements RealTradingEngine {
               unrealizedPnlPct: entryPx > 0 ? unrealizedPnl / (Math.abs(size) * entryPx / leverage) : 0,
               realizedPnl: 0,
               leverage,
-              openedAt: openTime, // 0 = unknown, caller should preserve existing
+              openedAt: Date.now(), // until the account's history tells
               updatedAt: Date.now(),
               agentId: 'hyperliquid-real',
             } as Position);
@@ -667,6 +717,14 @@ export class HyperliquidEngine implements RealTradingEngine {
 
       if (silent.length > 0) throw new Error(`Hyperliquid did not give the open positions (${silent.join(', ')})`);
 
+      const fills = allPositions.length > 0 ? await this.lastFills() : [];
+      for (const pos of allPositions) {
+        const first = beginningOf(fills, pos);
+        if (!first) continue;
+        pos.openedAt = first.time;
+        pos.openedByMats = this.isMatsOrder(first);
+      }
+
       // v2.0.869-P2(主神 TG entry=cur 調查):用 allMids 批量更新 currentPrice——
       // 舊邏輯 currentPrice = entryPx(冇更新)——TG 顯示 entry=cur 但 PnL≠0(矛盾)
       // 更深層:SL/TP check 用 entryPx——SL/TP 永遠唔觸發——蝕死!
@@ -676,7 +734,7 @@ export class HyperliquidEngine implements RealTradingEngine {
       // (主 dex 冇 dex 欄,xyz 傳 dex='xyz')合併,xyz 資產先有真 mid。
       try {
         const mergedMids: Record<string, string> = {};
-        for (const dex of HyperliquidEngine.PERP_DEX_NAMES) {
+        for (const dex of allPositions.length > 0 ? dexes : []) {
           const body: Record<string, unknown> = { type: 'allMids' };
           if (dex) body['dex'] = dex;
           const midsRes = await hlRateLimitedFetch(HL_INFO_URL, {
@@ -696,7 +754,6 @@ export class HyperliquidEngine implements RealTradingEngine {
         }
       } catch { /* 非致命——用 entryPx fallback */ }
 
-      this.positionsCache = { value: allPositions, ts: Date.now() };
       return allPositions;
   }
 
@@ -793,63 +850,6 @@ export class HyperliquidEngine implements RealTradingEngine {
   }
 
   /**
-   * v2.0.50: Fetch recent fills with a custom time window and larger limit.
-   * Used by getPositions() when the default 7-day / 200-fill search misses
-   * the open fill (e.g. position opened weeks ago). The wider window catches
-   * fills that the default search misses, so the UI shows the real open time
-   * instead of Jan 1 1970 (Unix epoch 0).
-   *
-   * @param timeWindowMs  How far back to search (default 30 days)
-   * @param limit         Max fills to return (default 500)
-   */
-  async getRecentFillsByTime(timeWindowMs = 30 * 24 * 60 * 60 * 1000, limit = 500): Promise<Array<{
-    symbol: string;
-    side: 'buy' | 'sell';
-    price: number;
-    size: number;
-    timestamp: number;
-    closedPnl: number;
-    fee: number;
-    dir: string;
-  }>> {
-    try {
-      const startTime = Date.now() - timeWindowMs;
-      const res = await hlRateLimitedFetch(HL_INFO_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ type: 'userFillsByTime', user: this.walletAddress, startTime }),
-      });
-      if (!res.ok) return [];
-      // v2.0.78 FIX: Same as getRecentFills — HL returns a bare array.
-      const raw = await res.json();
-      const fills = (Array.isArray(raw) ? raw : (raw as { fills?: Array<{
-        coin: string;
-        side: string;
-        px: string;
-        sz: string;
-        time: number;
-        closedPnl: string;
-        fee: string;
-        dir: string;
-      }> }).fills) ?? [];
-      const sorted = fills.sort((a, b) => b.time - a.time).slice(0, limit);
-      return sorted.map(f => ({
-        symbol: f.coin,
-        side: f.side === 'B' ? 'buy' : 'sell',
-        price: parseFloat(f.px ?? '0'),
-        size: parseFloat(f.sz ?? '0'),
-        timestamp: f.time,
-        closedPnl: parseFloat(f.closedPnl ?? '0'),
-        fee: parseFloat(f.fee ?? '0'),
-        dir: f.dir,
-      }));
-    } catch (err) {
-      log.error(`getRecentFillsByTime failed: ${err instanceof Error ? err.message : String(err)}`);
-      return [];
-    }
-  }
-
-  /**
    * v2.0.32: Update leverage for an asset on HL before placing an order.
    * HL uses per-asset leverage settings — the order itself doesn't specify leverage.
    * If we don't call this, HL uses the account's default (which may be 40x).
@@ -895,11 +895,46 @@ export class HyperliquidEngine implements RealTradingEngine {
     }
   }
 
-  async placeOrder(order: Order): Promise<OrderAnswer> {
-    return this.symbolLock.run(normalizeSymbol(order.symbol), () => this.placeOrderUnlocked(order));
+  /** The leverage an order really gets: no more than the market allows, and so that the stop comes before a forced closing. */
+  async leverageFor(symbol: string, requested: number, stopLossBps: number): Promise<number | null> {
+    const asset = await getAssetIndex(symbol);
+    return asset ? (this.safeLeverageIn(asset, symbol, requested, stopLossBps)?.leverage ?? null) : null;
   }
 
-  private async placeOrderUnlocked(order: Order): Promise<OrderAnswer> {
+  private safeLeverageIn(asset: AssetMeta, symbol: string, requested: number, stopLossBps: number): ReturnType<typeof safePerpLeverage> {
+    return safePerpLeverage({
+      requested,
+      maxLeverage: asset.maxLeverage,
+      maintenanceMarginBps: halfInitialMarginBps(asset.maxLeverage),
+      takerFeeBps: Math.ceil(takerFeeRate(symbol) * 10_000),
+      stopLossBps,
+    });
+  }
+
+  /**
+   * The answer to an order was lost, which does not mean that nothing was traded. An order at the market's price is
+   * filled at once or never, so the account's history tells. Null when nothing was filled, or when it gives no answer.
+   */
+  private async whatBecameOf(cloid: string): Promise<OrderAnswer | null> {
+    for (const wait of [500, 1_500, 3_000]) {
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      const parts = (await this.lastFills()).filter((f) => f.cloid === cloid);
+      const size = parts.reduce((sum, f) => sum + Number(f.sz), 0);
+      if (!(size > 0)) continue;
+      this.ownedOrderIds.add(parts[0]!.oid);
+      const price = parts.reduce((sum, f) => sum + Number(f.sz) * Number(f.px), 0) / size;
+      return { success: true, orderId: String(parts[0]!.oid), filled: { size, price } };
+    }
+    return null;
+  }
+
+  async placeOrder(order: Order, stillWanted?: () => boolean): Promise<OrderAnswer> {
+    return this.symbolLock.run(normalizeSymbol(order.symbol), () => this.placeOrderUnlocked(order, stillWanted));
+  }
+
+  private async placeOrderUnlocked(order: Order, stillWanted: () => boolean = () => true): Promise<OrderAnswer> {
+    const cloid = makeMatsCloid();
+    let sent = false;
     try {
       const asset = await getAssetIndex(order.symbol);
       if (!asset) {
@@ -921,13 +956,7 @@ export class HyperliquidEngine implements RealTradingEngine {
         const stopLossBps = Number.isInteger(rawStopBps) && rawStopBps > 0 && rawStopBps < 10_000
           ? rawStopBps
           : HL_STOP_LOSS_BPS;
-        const safe = safePerpLeverage({
-          requested: requestedLeverage,
-          maxLeverage: asset.maxLeverage,
-          maintenanceMarginBps: halfInitialMarginBps(asset.maxLeverage),
-          takerFeeBps: Math.ceil(takerFeeRate(order.symbol) * 10_000),
-          stopLossBps,
-        });
+        const safe = this.safeLeverageIn(asset, order.symbol, requestedLeverage, stopLossBps);
         if (!safe) {
           return {
             success: false,
@@ -954,7 +983,7 @@ export class HyperliquidEngine implements RealTradingEngine {
         s: roundSize(numberToPlainDecimal(order.quantity), szDecimals),
         r: order.metadata?.['reduceOnly'] === true,
         t: { limit: { tif: 'Ioc' } }, // IOC for market-like execution
-        c: makeMatsCloid(),
+        c: cloid,
       };
 
       // Handle SL/TP orders
@@ -1029,6 +1058,8 @@ export class HyperliquidEngine implements RealTradingEngine {
         }
       }
 
+      if (!stillWanted()) return { success: false, error: PAUSED_BEFORE_ORDER };
+
       // Build signed action
       const action = {
         type: 'order',
@@ -1045,6 +1076,7 @@ export class HyperliquidEngine implements RealTradingEngine {
         signature,
       };
 
+      sent = true;
       const res = await hlExchangeFetch(HL_EXCHANGE_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1076,7 +1108,6 @@ export class HyperliquidEngine implements RealTradingEngine {
       // phantom paper mirrors to be created without real exchange positions.
       if (status?.filled?.oid) {
         this.ownedOrderIds.add(status.filled.oid);
-        this.positionsCache = null;
         log.info(`Order filled: ${order.side} ${order.quantity} ${order.symbol} oid=${status.filled.oid} avgPx=${status.filled.avgPx}`);
         return {
           success: true,
@@ -1096,7 +1127,13 @@ export class HyperliquidEngine implements RealTradingEngine {
       const msg = err instanceof Error ? err.message : String(err);
       const stack = err instanceof Error ? err.stack?.split('\n').slice(0, 5).join('\n') : '';
       log.error(`placeOrder failed: ${msg}\n  symbol=${order.symbol} price=${order.price} qty=${order.quantity} side=${order.side}\n  ${stack}`);
-      return { success: false, error: msg };
+      const found = sent ? await this.whatBecameOf(cloid) : null;
+      if (found) log.warn(`The answer was lost, but the order was carried out: ${order.side} ${found.filled!.size} ${order.symbol} @ ${found.filled!.price}`);
+      return found ?? { success: false, error: msg };
+    } finally {
+      // Whatever came of it: what was remembered about this market no longer counts.
+      this.positionsCache = null;
+      this.pendingOrders.delete(order.symbol.toLowerCase());
     }
   }
 
@@ -1234,7 +1271,7 @@ export class HyperliquidEngine implements RealTradingEngine {
     positionId: string,
     sl?: number,
     tp?: number,
-    knownPosition?: { quantity: number; side: 'buy' | 'sell'; averageEntryPrice: number; currentPrice?: number },
+    knownPosition?: JustOpened,
   ): Promise<boolean> {
     // Only acquire symbolLock when positionId looks like a symbol (non-UUID) or normalize safely;
     // UUIDs won't match symbol keys, so serialize under normalized key consistently.
@@ -1246,11 +1283,7 @@ export class HyperliquidEngine implements RealTradingEngine {
     positionId: string,
     sl?: number,
     tp?: number,
-    /** v2.0.139: Fallback position data (qty/side/entry) from the caller when HL
-     *  REST getPositions() lags behind a fresh fill (WS confirms within ~50ms,
-     *  REST can lag 2-5s). Lets SL/TP be placed on the OPEN cycle without waiting
-     *  for REST indexing — prevents the race that left positions unprotected. */
-    knownPosition?: { quantity: number; side: 'buy' | 'sell'; averageEntryPrice: number; currentPrice?: number },
+    knownPosition?: JustOpened,
   ): Promise<boolean> {
     if (!sl && !tp) {
       // Remove monitoring
@@ -1279,19 +1312,8 @@ export class HyperliquidEngine implements RealTradingEngine {
         // relied on REST). Fall back to the caller-provided knownPosition to place
         // SL/TP on the OPEN cycle without waiting for REST.
         if (knownPosition) {
-          const sym = positionId.includes(':') ? positionId : positionId.toUpperCase();
-          pos = {
-            id: positionId as any,
-            symbol: sym,
-            side: knownPosition.side,
-            quantity: knownPosition.quantity,
-            averageEntryPrice: knownPosition.averageEntryPrice,
-            currentPrice: knownPosition.currentPrice ?? knownPosition.averageEntryPrice,
-            unrealizedPnl: 0, unrealizedPnlPct: 0, realizedPnl: 0,
-            leverage: 1, openedAt: Date.now(), updatedAt: Date.now(),
-            agentId: '' as any,
-          };
-          log.info(`[adjustPosition] ${sym}: REST lag — using caller-provided knownPosition (qty=${knownPosition.quantity}, side=${knownPosition.side}, entry=${knownPosition.averageEntryPrice}) to place SL/TP without waiting for REST indexing`);
+          pos = asPosition(positionId, knownPosition);
+          log.info(`[adjustPosition] ${pos.symbol}: REST lag — using caller-provided knownPosition (qty=${knownPosition.quantity}, side=${knownPosition.side}, entry=${knownPosition.averageEntryPrice}) to place SL/TP without waiting for REST indexing`);
         } else {
           log.warn(`Position ${positionId.slice(0, 20)} not found on exchange for SL/TP placement`);
           return false; // v2.0.33: return false so caller can retry or safety-close
@@ -1428,14 +1450,13 @@ export class HyperliquidEngine implements RealTradingEngine {
     return false;
   }
 
-  async closePosition(symbol: string): Promise<boolean> {
-    return this.symbolLock.run(normalizeSymbol(symbol), () => this.closePositionUnlocked(symbol));
+  async closePosition(symbol: string, justOpened?: JustOpened): Promise<boolean> {
+    return this.symbolLock.run(normalizeSymbol(symbol), () => this.closePositionUnlocked(symbol, justOpened));
   }
 
-  private async closePositionUnlocked(symbol: string): Promise<boolean> {
+  private async closePositionUnlocked(symbol: string, justOpened?: JustOpened): Promise<boolean> {
     try {
-      const same = (coin: string) => normalizeSymbol(coin) === normalizeSymbol(symbol);
-      let left = (await this.getPositions()).find((p) => same(p.symbol));
+      let left = (await this.positionIn(symbol)) ?? (justOpened ? asPosition(symbol, justOpened) : null);
       // A thin market may take the order in parts.
       for (let attempt = 0; left && attempt < 3; attempt++) {
         const result = await this.placeOrderUnlocked({
@@ -1454,10 +1475,9 @@ export class HyperliquidEngine implements RealTradingEngine {
           metadata: { reduceOnly: true },
         });
         if (!result.success) return false; // the stop is still there
-        this.positionsCache = null;
         const open = left.quantity - (result.filled?.size ?? left.quantity);
         if (open < left.quantity * 1e-6) break;
-        left = (await this.getPositions()).find((p) => same(p.symbol));
+        left = await this.positionIn(symbol);
         if (left && attempt === 2) return false;
       }
       // The position is gone: its own stop and target have nothing left to do.

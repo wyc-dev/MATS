@@ -11,6 +11,7 @@ import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
+import { envForOthers, folderForOthers } from '../config/child-env.ts';
 import { config } from '../config/index.ts';
 import { AsyncSemaphore } from '../utils/concurrency.ts';
 import { resolveCliBinary } from './cli-path.ts';
@@ -62,6 +63,8 @@ export const defaultCliExecRunner: CliExecRunner = (bin, args, options) =>
         timeout: options.timeout,
         maxBuffer: DEFAULT_MAX_BUFFER,
         encoding: 'utf-8',
+        env: envForOthers(),
+        cwd: folderForOthers(),
       },
       (err, stdout, stderr) => {
         if (err) {
@@ -373,6 +376,11 @@ export class CodexCliProvider implements LLMProvider {
               'never',
               '-c',
               `model_reasoning_effort="${codexEffort()}"`,
+              // MATS asks for an opinion on what it wrote down. Looking through the user's files is no part of that.
+              '-c',
+              'features.shell_tool=false',
+              '-c',
+              'web_search="disabled"',
               '-o',
               outFile,
               '-m',
@@ -487,6 +495,7 @@ export class ClaudeCodeCliProvider implements LLMProvider {
       '--no-session-persistence',
       '--tools',
       '',
+      '--strict-mcp-config',
       '--model',
       model,
     ];

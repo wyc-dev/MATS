@@ -105,12 +105,13 @@ function Trade({ position, onClose }: { position: Position; onClose: () => void 
 }
 
 export function OpenTrades() {
-  const { t, lang } = useI18n();
-  const { positions, notify } = useApp();
+  const { t, lang, list } = useI18n();
+  const { live, positions, notify } = useApp();
   const [closing, setClosing] = useState<string | 'all' | null>(null);
   const total = positions.reduce((sum, p) => sum + p.unrealizedPnl, 0);
   const one = positions.find((p) => p.symbol === closing);
   const name = one ? (fullName(one.symbol, lang) ?? ticker(one.symbol)) : '';
+  const own = live?.ownTrades?.map((p) => fullName(p.symbol, lang) ?? ticker(p.symbol)) ?? [];
 
   return (
     <Panel
@@ -134,6 +135,7 @@ export function OpenTrades() {
           ))}
         </ul>
       )}
+      {own.length > 0 && <p className="muted">{t('ownTrades', { list: list(own) })}</p>}
       {closing === 'all' && (
         <Confirm
           title={t('closeAllTitle', { n: positions.length })}

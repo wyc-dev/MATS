@@ -8,6 +8,7 @@
 // provider's program is not on this computer yet, it is installed first.
 
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { envForOthers, folderForOthers } from '../config/child-env.ts';
 import { canInstall, runInstaller, stopInstaller, type Installer } from './cli-install.ts';
 import { findCliBinary, resolveCliBinary } from './cli-path.ts';
 import type { LLMProviderType, ProviderStatus } from './provider.ts';
@@ -51,7 +52,7 @@ const MAX_OUTPUT_CHARS = 20_000;
 export type LoginSpawner = (bin: string, args: readonly string[]) => ChildProcessWithoutNullStreams;
 
 const defaultSpawner: LoginSpawner = (bin, args) =>
-  spawn(resolveCliBinary(bin), [...args], { shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
+  spawn(resolveCliBinary(bin), [...args], { shell: false, stdio: ['pipe', 'pipe', 'pipe'], env: envForOthers(), cwd: folderForOthers() });
 
 /** First link in the output that belongs to the provider. */
 export function findLoginUrl(output: string, hosts: readonly string[]): string | null {

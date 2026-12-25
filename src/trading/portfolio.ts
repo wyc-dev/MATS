@@ -349,18 +349,6 @@ export class PortfolioTracker {
   /** v2.0.71: Extended to 5min — syncExchangePositions re-imports positions
    *  within the same cycle after closeExchangePosition deletes them. */
   private readonly CLOSE_DEDUP_TTL_MS = 300_000;
-  /**
-   * v2.0.868: Reconciliation confirmation counter — 防幻影 close。
-   * Root cause:「TG 顯示 GOLD 賺、UI 顯示蝕」——reconcilePositions 用單次
-   * externalOpenSymbols 快照判斷「消失」——若該快照唔完整(HL API partial/
-   * 延遲/DEX 查法錯)→ position 被誤判消失 → 幻影 close → 觸發 TG 訊號(假平倉)
-   * → 之後 sync 又 re-import → 循環。HL position 實際一直 open。
-   * 修復:position 要「連續 RECONCILIATION_CONFIRM_COUNT 次」都唔喺 external
-   * 先真正 close——單次查錯唔再造成幻影。喺 external → reset 計數。
-   */
-  private readonly reconciliationMissingCounts: Map<string, number> = new Map();
-  private static readonly RECONCILIATION_CONFIRM_COUNT = 2;
-
   /** v2.0.72: COMPLETELY SEPARATE store for real (exchange) positions.
    *  Paper and real positions no longer share the same Map. This eliminates:
    *    - recalculateEquity needing to skip real positions (fragile)
@@ -1541,129 +1529,6 @@ export class PortfolioTracker {
   }
 
   /**
-   * Reconcile the local portfolio against externally-known open positions.
-   *
-   * Detects positions that exist in the local tracker but have been manually
-   * closed (paper-trade) or are no longer on the exchange (real-trade).
-   * Uses the exchange/manager's getOpenPositionSymbols() to know what SHOULD be open.
-   *
-   * For each phantom position detected: closes it at the current mark price
-   * to preserve system P&L integrity, then logs the reconciliation.
-   *
-   * @param getExternalOpenSymbols A callback that returns symbols open on-exchange
-   * @returns Array of symbols that were reconciled (closed locally)
-   */
-  /**
-   * v2.0.868-fix:reconcilePositions 加 confirmClosed callback——系統自己驗證。
-   * 主神指正:「系統應該完成檢查,唔係叫用戶核實」——之前 reconciliation close
-   * 冇 fill 驗證——幻影 close 後發 TG 警告「可能仍持有,請核實」——荒謬。
-   * 而家:close 前 caller(index.ts)提供 fill 驗證 callback——
-   *   有 closing fill(HL 實際成交)→ confirmClosed=true → 真 close
-   *   冇 closing fill(唔確定)→ skip(系統自己 hold——唔製造幻影 trade)
-   */
-  /**
-   * v2.0.876-FIX-RC（2026-09-13, 主神「reconciliation close 錯價」）:
-   *   原 confirmClosed 只回 boolean——close 用 pos.currentPrice（本地估價）,
-   *   唔用 HL 實際成交價 → 「一度 +6.5% 被 reconciliation close 成 −16.9%」
-   *   （24 筆 giveback Σ194pp 實錘）。擴展: callback 可回 fill 實價,
-   *   close 用 fill 價 → 同交易所真數據一致。
-   */
-  reconcilePositions(externalOpenSymbols: string[], resolveFill?: (symbol: string) => { confirmed: boolean; fill?: ExchangeFill } | boolean): string[] {
-    const reconciled: string[] = [];
-    // v2.0.868-attack:比較用「全小寫」——normalizeSymbol 只 lower prefix
-    // (asset name 保留原樣)——HL 用 'xyz:GOLD'(大寫 asset)vs local
-    // 'xyz:gold'(小寫)→ 永遠唔 match → 幻影 close(每次 reconciliation
-    // 誤判消失 → 假平倉訊號 → re-import 循環)——GOLD 幻影真正 root cause
-    const externalSet = new Set(externalOpenSymbols.map(s => normalizeSymbol(String(s ?? '')).toLowerCase()));
-
-    // v2.0.33: API-failure guard — if externalOpenSymbols is empty but we have
-    // real (exchange-imported) positions locally, do NOT reconcile. An empty
-    // external list likely means getPositions() failed (429, timeout, etc.),
-    // not that all positions were closed. Reconciling would create phantom
-    // close records for positions that are still open on HL.
-    // v2.0.72: real positions now live in realPositions
-    const hasRealPositions = this.realPositions.size > 0;
-    if (externalSet.size === 0 && hasRealPositions) {
-      log.warn(`⚠️ reconcilePositions: externalOpenSymbols is empty but real positions exist locally — likely API failure, skipping reconciliation to prevent phantom closes`);
-      return [];
-    }
-
-    // v2.0.72: reconcile both real and paper positions
-    const allSymbols = Array.from(new Set([
-      ...this.realPositions.keys(),
-      ...this.portfolio.positions.keys(),
-    ]));
-    for (const localSymbol of allSymbols) {
-      if (!localSymbol) continue;
-      if (!externalSet.has(normalizeSymbol(localSymbol).toLowerCase())) {
-        // This position exists locally but NOT externally → possibly manually closed
-        const pos = this.realPositions.get(localSymbol) ?? this.portfolio.positions.get(localSymbol);
-        if (!pos) continue;
-        // v2.0.868: 連續 N 次確認(防幻影——單次 external 快照唔完整會誤判消失)
-        const prevMissing = this.reconciliationMissingCounts.get(localSymbol) ?? 0;
-        const missingCount = prevMissing + 1;
-        this.reconciliationMissingCounts.set(localSymbol, missingCount);
-        if (missingCount < PortfolioTracker.RECONCILIATION_CONFIRM_COUNT) {
-          log.warn(`🔍 Reconciliation: ${localSymbol} not found externally (attempt ${missingCount}/${PortfolioTracker.RECONCILIATION_CONFIRM_COUNT}) — NOT closing yet (single snapshot may be incomplete; position may still be open on HL)`);
-          continue;
-        }
-        // v2.0.868-fix:系統自己驗證——confirmClosed callback(fill 驗證)。
-        // 冇 closing fill(唔確定 HL 真係 close 咗)→ 唔 close——系統 hold——
-        // 唔製造幻影 trade、唔叫用戶核實。
-        // v2.0.868-attack7 (O2):callback 可能 throw(caller bug/垃圾 fills)→
-        // 包 try/catch——throw = 唔確定 → 唔 close(保守——唔崩潰拖垮 reconciliation)
-        let confirmed = true;
-        let fill: ExchangeFill | undefined;
-        if (resolveFill) {
-          try {
-            const res = resolveFill(localSymbol);
-            if (typeof res === 'boolean') {
-              confirmed = res;
-            } else if (res && typeof res === 'object') {
-              confirmed = res.confirmed !== false;
-              fill = res.fill;
-            } else {
-              confirmed = false;
-            }
-          } catch {
-            log.warn(`🔍 Reconciliation: ${localSymbol} resolveFill callback threw — treating as NOT confirmed (system holds)`);
-            confirmed = false;
-          }
-        }
-        if (!confirmed) {
-          log.warn(`🔍 Reconciliation: ${localSymbol} missing ${missingCount} syncs but NO closing fill found on HL — NOT closing (system holds — verify failure means position likely still open)`);
-          continue;
-        }
-        // v2.0.876-FIX-RC: close 用 HL 實際成交價（如有）——唔可以用本地估價
-        // close 成錯嘅 pnl。冇 fill 實價 → fallback 本地 currentPrice（保守）。
-        const closePrice = fill && Number.isFinite(fill.price) && fill.price > 0 ? fill.price : safeNum(pos.currentPrice, 0);
-        log.warn(`🔍 Reconciliation: ${localSymbol} missing ${missingCount} consecutive syncs — closing local mirror @ $${closePrice.toFixed(2)}${fill ? ' (price of the fill at Hyperliquid)' : ''}`);
-        // v2.0.32: Use closeExchangePosition() for exchange-imported positions
-        // (doesn't add margin back to balance — importExchangePosition didn't deduct it).
-        // Use closePosition() for paper positions (margin was deducted at open).
-        // v2.0.868-fix(主神 SP500 調查):reason 競態——PAEL(exit-price-lock)已經寫咗
-        // EXIT-PRICE LOCK thesis(準備鎖利)——reconciliation 搶先 close——
-        // reason 應該反映「系統意圖」(PAEL 決定先)→ 用 exit_price_lock——
-        // 唔好顯示「reconciliation」(誤導主神以為係幻影/操作 close)
-        const paelPending = typeof pos.exitThesis === 'string' && pos.exitThesis.includes('EXIT-PRICE LOCK');
-        const closeReason = paelPending ? 'exit_price_lock' : 'reconciliation';
-        const trade = pos.agentId === 'hyperliquid-real'
-          ? this.closeExchangePosition(localSymbol, closePrice, fill, closeReason)
-          : this.closePosition(localSymbol, closePrice, closeReason);
-        if (trade) {
-          reconciled.push(localSymbol);
-          this.reconciliationMissingCounts.delete(localSymbol);
-          log.info(`  → Reconciled ${localSymbol}: PnL $${trade.pnl.toFixed(2)}`);
-        }
-      } else {
-        // v2.0.868: position confirmed on external exchange → reset counter
-        this.reconciliationMissingCounts.delete(localSymbol);
-      }
-    }
-    return reconciled;
-  }
-
-  /**
    * v2.0.30: Close a PAPER position and produce a trade record.
    * Deducted margin is returned to balance; entry/exit fees are netted.
    *
@@ -1961,6 +1826,9 @@ export class PortfolioTracker {
         this.recentlyClosedSyms.delete(k);
       }
     }
+
+    // Parts that were closed earlier, by the user for example, belong to the same trade.
+    if (fill?.size && fill.size > pos.quantity) pos.quantity = fill.size;
 
     const lev = safeLeverage(pos.leverage);
     // v2.0.854: Use NOTIONAL / LEVERAGE for margin, matching closePosition()

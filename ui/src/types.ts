@@ -181,11 +181,15 @@ export interface TrendMarket {
   side: Side | null;
   swing: number;
   week: number;
+  /** Why the trade could not be opened. MATS tries again by itself. */
+  refused?: string;
 }
 
 export interface LiveData {
   /** Why nothing new is opened now, and at which losses that happens. */
   lossLimit?: { stop: 'daily_loss' | 'fall' | 'unknown' | null; dailyPct: number; fallPct: number };
+  /** Trades the user opened on Hyperliquid. MATS leaves them alone and stays out of those markets. */
+  ownTrades?: Array<{ symbol: string; side: 'buy' | 'sell' }>;
   trend?: TrendMarket[];
   systemPaused?: boolean;
   everStarted?: boolean;
@@ -246,12 +250,11 @@ export interface LiveData {
 }
 
 export interface AccountView {
-  connected: boolean;
+  /** What Hyperliquid said about the saved key; `refused` when it no longer takes it. */
+  state: 'none' | 'checking' | 'ready' | 'refused' | 'unreachable';
   address: string | null;
   isApiWallet: boolean | null;
   equity: number | null;
-  /** A key is saved, but Hyperliquid no longer takes it. */
-  refused: boolean;
   /** When the permission given with the wallet ends. */
   validUntil: number | null;
 }

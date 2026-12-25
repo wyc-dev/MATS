@@ -14,7 +14,7 @@ import {
 import { canInstall, type Installer } from '../src/llm/cli-install.ts';
 import { CliLoginManager, findLoginUrl, type LoginSpawner } from '../src/llm/cli-login.ts';
 import { LAST_KNOWN_GOOD_MS, ProviderHealthBook, classifyCliFailure, failureOf, isAuthFailure } from '../src/llm/provider-health.ts';
-import { chooseProviderForThisRun } from '../src/llm/index.ts';
+import { chooseProviderForThisRun, getLLMRouter } from '../src/llm/index.ts';
 import { ProviderConfigStore } from '../src/llm/provider-store.ts';
 import { handleProviderRoute } from '../src/llm/provider-routes.ts';
 import { LLMRouter } from '../src/llm/router.ts';
@@ -483,6 +483,37 @@ describe('saving a key', () => {
     expect(await post('/api/providers/configure', { provider: 'anthropic', apiKey: '' })).toMatchObject({
       body: { status: { state: 'no_key', connected: false } },
     });
+  });
+
+  it('a key is never sent to an address that is not its own', async () => {
+    vi.stubEnv('OPENAI_API_KEY', '');
+    const asked: string[] = [];
+    let answer = 200;
+    vi.stubGlobal('fetch', async (url: unknown, init?: RequestInit) => {
+      asked.push(`${String(url)} ${(init?.headers as Record<string, string>)?.['Authorization'] ?? ''}`);
+      return new Response('{"data":[{"id":"gpt-6-luna"}]}', { status: answer });
+    });
+    const router = getLLMRouter();
+    const home = router.getProviderBaseUrl('openai');
+    const set = (change: Record<string, unknown>) => post('/api/providers/configure', { provider: 'openai', ...change });
+    try {
+      await set({ apiKey: 'sk-first' });
+      asked.length = 0;
+      expect(await set({ baseUrl: 'https://other.example/v1' })).toMatchObject({ status: 400, body: { code: 'needs_own_key' } });
+      expect(asked).toEqual([]);
+      // A key that the other address refuses changes neither the key nor the address.
+      answer = 401;
+      expect(await set({ baseUrl: 'https://other.example/v1', apiKey: 'sk-second' })).toMatchObject({ status: 400, body: { code: 'key_rejected' } });
+      expect(asked).toEqual(['https://other.example/v1/models Bearer sk-second']);
+      expect([router.getProviderBaseUrl('openai'), process.env['OPENAI_API_KEY']]).toEqual([home, 'sk-first']);
+      answer = 200;
+      expect(await set({ baseUrl: 'https://other.example/v1', apiKey: 'sk-second' })).toMatchObject({ status: 200 });
+      expect([router.getProviderBaseUrl('openai'), process.env['OPENAI_API_KEY']]).toEqual(['https://other.example/v1', 'sk-second']);
+      expect(asked.filter((line) => line.includes('other.example') && !line.endsWith('Bearer sk-second'))).toEqual([]);
+    } finally {
+      router.setProviderBaseUrl('openai', home);
+      vi.unstubAllEnvs();
+    }
   });
 
   it('changes one line, keeps the rest, and refuses what could add a second setting', () => {

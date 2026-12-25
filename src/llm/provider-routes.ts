@@ -138,22 +138,24 @@ async function configure(id: LLMProviderType, body: Record<string, unknown>): Pr
     try {
       const url = new URL(baseUrl ?? '');
       if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('protocol');
-      address = url.toString();
+      address = url.toString().replace(/\/+$/, '');
     } catch {
       return refuse(400, 'bad_url', 'The address must start with http:// or https://');
     }
-  }
-
-  if (address !== undefined && (id === 'ollama' || id === 'openai')) router.setProviderBaseUrl(id, address);
-
-  if (apiKey !== undefined && apiKey !== null && keyName) {
-    // Ask the provider first: a key that it refuses is never saved.
-    if (apiKey !== '' && id !== 'ollama') {
-      const verdict = await router.verifyKeyFor(id, apiKey);
-      if (verdict.state === 'key_rejected') return refuse(400, 'key_rejected', verdict.detail);
+    // A key belongs to one address. No other one gets to see it.
+    const elsewhere = new URL(address).host !== new URL(router.getProviderBaseUrl(id)).host;
+    if (elsewhere && id === 'openai' && apiKey === undefined && process.env['OPENAI_API_KEY']) {
+      return refuse(400, 'needs_own_key', 'The saved key belongs to another address. Send the key for this address with it.');
     }
-    saveProviderApiKey(keyName, apiKey, true);
   }
+
+  // Ask the provider first: a key that it refuses is never saved, and nothing else is changed.
+  if (apiKey && id !== 'ollama') {
+    const verdict = await router.verifyKeyFor(id, apiKey, address);
+    if (verdict.state === 'key_rejected') return refuse(400, 'key_rejected', verdict.detail);
+  }
+  if (typeof apiKey === 'string' && keyName) saveProviderApiKey(keyName, apiKey, true);
+  if (address !== undefined && (id === 'ollama' || id === 'openai')) router.setProviderBaseUrl(id, address);
   if (model !== undefined) router.setProviderDefaultModel(id, model);
 
   router.forgetProvider(id);

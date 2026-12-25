@@ -15,15 +15,16 @@ const SIGNATURE = `0x${'11'.repeat(32)}${'22'.repeat(32)}1b`;
 function hyperliquid(accounts: string[]) {
   const agents = new Map<string, { account: string; validUntil: number }>();
   const sent: Array<Record<string, any>> = [];
-  let down = false;
+  let down: (body: Record<string, any>) => boolean = () => false;
+  let signer = ACCOUNT;
   const fetchImpl = (async (url: unknown, init?: RequestInit) => {
-    if (down) throw new Error('no answer');
     const body = JSON.parse(String(init?.body)) as Record<string, any>;
+    if (down(body)) throw new Error('no answer');
     sent.push(body);
     const answer = (value: unknown) => new Response(JSON.stringify(value));
     if (String(url).endsWith('/exchange')) {
       const end = Number(/valid_until (\d+)$/.exec(body.action.agentName)?.[1]);
-      agents.set(body.action.agentAddress, { account: ACCOUNT, validUntil: end });
+      agents.set(body.action.agentAddress, { account: signer, validUntil: end });
       return answer({ status: 'ok', response: { type: 'default' } });
     }
     if (body.type === 'userRole') {
@@ -33,22 +34,30 @@ function hyperliquid(accounts: string[]) {
     if (body.type === 'extraAgents') return answer([...agents].filter(([, a]) => a.account === body.user).map(([address, a]) => ({ name: 'MATS', address, validUntil: a.validUntil })));
     return answer({});
   }) as typeof fetch;
-  return { agents, sent, fetchImpl, setDown: (value: boolean) => (down = value) };
+  return {
+    agents,
+    sent,
+    fetchImpl,
+    setDown: (value: boolean | typeof down) => (down = typeof value === 'function' ? value : () => value),
+    /** The account with which the wallet really signs. */
+    signWith: (account: string) => (signer = account),
+  };
 }
 
-function desk(accounts = [ACCOUNT]) {
+function desk(accounts = [ACCOUNT], account = { walletAddress: '', privateKey: '' }) {
   const exchange = hyperliquid(accounts);
   const saved: Record<string, string> = {};
-  let account = { walletAddress: '', privateKey: '' };
   let mode: 'paper' | 'real' = 'paper';
+  let trades = false;
   const manager = {
     getHyperliquidAccount: () => account,
     setHyperliquidAccount: (walletAddress: string, privateKey: string) => (account = { walletAddress, privateKey }),
     getTradeMode: () => mode,
+    hasRealTrades: () => trades,
     getEngineForExchange: () => ({ getBalance: async () => ({ total: 123 }) }),
   };
-  const view = new AccountDesk(manager as never, () => null, exchange.fetchImpl, (values) => Object.assign(saved, values));
-  return { ...exchange, desk: view, saved, setMode: (m: 'paper' | 'real') => (mode = m) };
+  const view = new AccountDesk(manager as never, () => null, exchange.fetchImpl, (values) => Object.assign(saved, values), async () => undefined);
+  return { ...exchange, desk: view, saved, setMode: (m: 'paper' | 'real') => (mode = m), setTrades: (open: boolean) => (trades = open) };
 }
 
 describe('connecting Hyperliquid with one signature', () => {
@@ -60,7 +69,7 @@ describe('connecting Hyperliquid with one signature', () => {
     expect(offer.typedData.message.agentName).toMatch(/^MATS valid_until \d{13}$/);
     expect(t.saved).toEqual({});
     const done = await t.desk.finishWallet(SIGNATURE);
-    expect(done).toMatchObject({ success: true, account: { connected: true, address: ACCOUNT, isApiWallet: true, equity: 123, refused: false } });
+    expect(done).toMatchObject({ success: true, account: { state: 'ready', address: ACCOUNT, isApiWallet: true, equity: 123 } });
     if (!done.success) throw new Error('not connected');
     expect(done.account.validUntil! - Date.now()).toBeGreaterThan(178 * 86_400_000);
     expect(t.saved.HYPERLIQUID_WALLET_ADDRESS).toBe(ACCOUNT);
@@ -87,11 +96,53 @@ describe('connecting Hyperliquid with one signature', () => {
     await t.desk.finishWallet(SIGNATURE);
     t.setDown(true);
     await t.desk.ask();
-    expect(t.desk.get()).toMatchObject({ connected: true, refused: false }); // no answer is not a refusal
+    expect(t.desk.get()).toMatchObject({ state: 'ready' }); // no answer is not a refusal
     t.setDown(false);
+    const [mine] = t.agents.values();
+    mine!.validUntil = Date.now() - 1;
+    await t.desk.ask();
+    expect(t.desk.get()).toMatchObject({ state: 'refused' }); // it has run out
+    mine!.validUntil = Date.now() + 86_400_000;
+    await t.desk.ask();
+    expect(t.desk.get()).toMatchObject({ state: 'ready' });
     t.agents.clear();
     await t.desk.ask();
-    expect(t.desk.get()).toMatchObject({ connected: false, refused: true, address: ACCOUNT });
+    expect(t.desk.get()).toMatchObject({ state: 'refused', address: ACCOUNT });
+  });
+
+  it('a saved key is not called connected before Hyperliquid has said so', async () => {
+    const owner = addressOfPrivateKey(KEY);
+    const t = desk([owner], { walletAddress: owner, privateKey: KEY });
+    t.setDown(true);
+    expect(t.desk.get()).toMatchObject({ state: 'checking' });
+    await t.desk.ask();
+    expect(t.desk.get()).toMatchObject({ state: 'unreachable' });
+    t.setDown(false);
+    await t.desk.ask();
+    expect(t.desk.get()).toMatchObject({ state: 'ready', isApiWallet: false });
+
+    const broken = desk([owner], { walletAddress: owner, privateKey: '0x12' });
+    await broken.desk.ask();
+    expect(broken.desk.get()).toMatchObject({ state: 'refused' });
+    const foreign = desk([owner], { walletAddress: OTHER, privateKey: KEY });
+    await foreign.desk.ask();
+    expect(foreign.desk.get()).toMatchObject({ state: 'refused' });
+  });
+
+  it('a key that trades for another account, or that nobody confirms, replaces nothing', async () => {
+    const t = desk([ACCOUNT, OTHER]);
+    await t.desk.beginWallet(ACCOUNT, '0x1');
+    await t.desk.finishWallet(SIGNATURE);
+    const before = { ...t.saved };
+    t.signWith(OTHER); // the wallet showed one account and signed with another
+    await t.desk.beginWallet(ACCOUNT, '0x1');
+    expect(await t.desk.finishWallet(SIGNATURE)).toMatchObject({ success: false, code: 'other_account' });
+    t.signWith(ACCOUNT);
+    await t.desk.beginWallet(ACCOUNT, '0x1');
+    t.setDown((body) => body.type === 'userRole');
+    expect(await t.desk.finishWallet(SIGNATURE)).toMatchObject({ success: false, code: 'unreachable' });
+    expect(t.saved).toEqual(before);
+    expect(t.desk.get()).toMatchObject({ state: 'ready', address: ACCOUNT });
   });
 
   it('while real money is on, the key can be renewed for the same account only', async () => {
@@ -106,9 +157,21 @@ describe('connecting Hyperliquid with one signature', () => {
     expect(await t.desk.finishWallet(SIGNATURE)).toMatchObject({ success: true });
     expect(t.saved.HYPERLIQUID_PRIVATE_KEY).not.toBe(before);
     t.setMode('paper');
+    // A real trade that is still open would lose the one who looks after it.
+    t.setTrades(true);
+    expect(await t.desk.remove()).toMatchObject({ success: false, code: 'open_trades' });
+    expect(await t.desk.beginWallet(OTHER, '0x1')).toMatchObject({ code: 'open_trades' });
+    t.setTrades(false);
     expect(await t.desk.remove()).toEqual({ success: true });
     expect(t.saved).toEqual({ HYPERLIQUID_WALLET_ADDRESS: '', HYPERLIQUID_PRIVATE_KEY: '' });
-    expect(t.desk.get()).toMatchObject({ connected: false, address: null, equity: null });
+    expect(t.desk.get()).toMatchObject({ state: 'none', address: null, equity: null });
+  });
+
+  it('a lost key can be connected again while its trades are open', async () => {
+    const t = desk();
+    t.setTrades(true);
+    expect(await t.desk.beginWallet(ACCOUNT, '0x1')).toMatchObject({ success: true });
+    expect(await t.desk.finishWallet(SIGNATURE)).toMatchObject({ success: true });
   });
 
   it('takes a pasted key as well', async () => {
