@@ -8,7 +8,7 @@ All notable changes to MATS are documented in this. See [ARCHITECTURE.md](ARCHIT
 - One command, `npm start`, or a double click on `start.command` or `start.bat`: it installs, builds, opens the dashboard and starts MATS again after a crash. If the port is taken, MATS says so and stops.
 - No settings file is needed. The dashboard connects everything and `.env.example` lists the rest.
 - Ctrl+C, closing the window and the power button save first and let a running order finish. Nothing called this before.
-- 98 MB to install instead of 370 MB.
+- About 200 MB to install instead of 460 MB.
 
 **Dashboard**
 - Rebuilt after the earlier version and in the style of mats.trading: practice money first, plain words, English and Traditional Chinese, light and dark, phone and desktop.
