@@ -158,9 +158,6 @@ import { classifySuccessPattern } from './analysis/success-pattern.ts';
 import { SuccessPatternTracker } from './evolution/success-pattern-tracker.ts';
 import { computeMaeMfeSLTP } from './analysis/mae-mfe-sltp.ts';
 import { computePrematureClosePenalty } from './evolution/premature-close-guard.ts';
-import { BStocksWallet, PAYMENT_TOKEN_ADDRESSES, checkBStockSwapPreconditions, findBStockTokens, sanitizeBStockTrades } from './services/bstocks-wallet.ts';
-import { BStockData } from './services/bstock-data.ts';
-import { cmcCall, agentStudioAnalyze, agentStudioPoll } from './services/x402-calls.ts';
 import { regimeSLWidth } from './analysis/regime-sl-width.ts';
 import { shouldExitOnReversal, isOpposedDirection, normalizePositionSide } from './analysis/consensus-reversal-exit.ts';
 import { evaluateDataQuality } from './analysis/data-quality.ts';
@@ -300,212 +297,6 @@ class MATSSystem {
   private edgeReportCount = 0;
   /** P43: 共識反轉止蝕——每 symbol 連續反轉 cycle 計數(過濾噪音 flip) */
   private reversalOpposedCycles = new Map<string, number>();
-  /** v2.0.870-P51: Binance Agentic Wallet(bStocks)接入 */
-  private bStocksWallet = new BStocksWallet();
-  /** v2.0.870-P54: bStock 數據源(Binance spot) */
-  private bStockData = new BStockData();
-  /** v2.0.870-P56: bStocks 平行交易記錄(symbol → 買入/賣出價) */
-  /** v2.0.870-P75: bStock 平行交易記錄(symbol → 買入/賣出價)——持久化版
-   *  之前係 runtime Map,restart 會清;而家持久化到 data/evolution/bstocks-trades.json,
-   *  restart 後讀返——Trade Incident 顯示 bStock 資料唔會因為 restart 而丟失。 */
-  private bStockTrades = new Map<string, { bStockSymbol: string; buyPrice: number | null; sellPrice: number | null }>();
-  private readonly BSTOCK_TRADES_PATH = 'data/evolution/bstocks-trades.json';
-
-  /** v2.0.870-P53: bStocks switch ON 時自動 swap(同 Hyperliquid 交易並行)。
-   *  BUY → swap USDT→bStock;SELL → swap bStock→USDT。
-   *  fire-and-forget(唔 block 主交易);env BSTOCKS_ENABLED=true 先啟用。 */
-  /** v2.0.870-P65-attack: bStock swap 併發 guard——同一 symbol 唔可以同時兩個 swap(重複下注) */
-  private bStockSwapInFlight = new Set<string>();
-
-  private async maybeSwapBStock(symbol: string, side: 'buy' | 'sell'): Promise<void> {
-    try {
-      if (process.env['BSTOCKS_ENABLED'] !== 'true') return;
-      const normSym = normalizeSymbol(symbol);
-      // v2.0.870-P65-attack: 併發 guard——同一 symbol 已有 swap 進行中 → skip(避免重複下注)
-      if (this.bStockSwapInFlight.has(normSym)) {
-        log.warn(`[bstocks] swap in-flight for ${symbol}, skip duplicate`);
-        return;
-      }
-      this.bStockSwapInFlight.add(normSym);
-      try {
-        // 動態 map(xyz: symbol → bStock)——唔再 hardcode,新 symbol 自動 map
-        const bStock = await this.bStockData.getBStockForXyzSymbol(symbol);
-        if (!bStock) return;
-        const bStockAddr = bStock.contractAddress;
-        const bStockSymbol = bStock.symbol;
-        // API 4: 企業行動風險檢查(paused/limited 就 skip swap)
-        const status = await this.bStockData.isTradable(bStockAddr);
-        if (!status.tradable) {
-          log.warn(`🛑 [bstocks] ${symbol} not tradable (reason=${status.reasonCode}${status.reasonMsg ? ' ' + status.reasonMsg : ''}) — skip swap`);
-          return;
-        }
-        const usdtAddr = PAYMENT_TOKEN_ADDRESSES['USDT'] ?? '';
-        if (!usdtAddr) return;
-        // 下注 = Wallet TVL × Position Size(10%);Leverage 唔理(bStocks 1:1)
-        const bal = this.bStocksWallet.getBalance();
-        // v2.0.870-P65-attack: 前置檢查(純函數)——BNB gas fail-closed(null/NaN/負數都 skip)
-        // + USDT 餘額檢查。修復 A1(getBalance 失敗 null bypass)/ A2(BNB NaN)/ A3(USDT 垃圾)。
-        const pre = checkBStockSwapPreconditions(bal, side);
-        if (!pre.ok) {
-          log.warn(`⛽ [bstocks] ${pre.reason}, skip swap ${symbol}`);
-          return;
-        }
-        const tvl = bal.success && bal.tvl != null ? bal.tvl : 0;
-        const sizePct = this.marketAgent.getConfig().positionSizePct ?? 0.10;
-        const amount = (tvl * sizePct).toFixed(2);
-        if (tvl <= 0 || parseFloat(amount) <= 0) {
-          log.warn(`[bstocks] TVL=0, skip swap ${symbol}`);
-          return;
-        }
-        // v2.0.870-P65-attack(E2 盈利提升):最低下注 $5——gas + 手續費侵蝕細額交易,贏粒糖輸間廠
-        const MIN_SWAP_USD = 5;
-        if (parseFloat(amount) < MIN_SWAP_USD) {
-          log.warn(`[bstocks] 下注 $${amount} < $${MIN_SWAP_USD} 最低下注,skip swap ${symbol} — gas/手續費會侵蝕盈利`);
-          return;
-        }
-        if (side === 'buy') {
-          const r = this.bStocksWallet.swap(usdtAddr, bStockAddr, amount);
-          log.info(`🟢 [bstocks] BUY ${symbol} → swap ${amount} USDT → bStock (TVL=${tvl.toFixed(2)} × ${(sizePct * 100).toFixed(0)}%): ${r.success ? 'OK' : (r.error ?? 'failed')}`);
-          // 記錄買入價(swap 後攞 bStock 價)
-          if (r.success && bStockSymbol) {
-            const price = await this.bStockData.fetchPrice(`${bStockSymbol}USDT`);
-            const rec = this.bStockTrades.get(normSym) ?? { bStockSymbol, buyPrice: null, sellPrice: null };
-            rec.buyPrice = price;
-            this.bStockTrades.set(normSym, rec);
-            this.saveBStockTrades();
-          }
-        } else {
-          const r = this.bStocksWallet.swap(bStockAddr, usdtAddr, amount);
-          log.info(`🔴 [bstocks] SELL ${symbol} → swap bStock → USDT (${amount}): ${r.success ? 'OK' : (r.error ?? 'failed')}`);
-          // 記錄賣出價
-          if (r.success && bStockSymbol) {
-            const price = await this.bStockData.fetchPrice(`${bStockSymbol}USDT`);
-            const rec = this.bStockTrades.get(normSym) ?? { bStockSymbol, buyPrice: null, sellPrice: null };
-            rec.sellPrice = price;
-            this.bStockTrades.set(normSym, rec);
-            this.saveBStockTrades();
-          }
-        }
-      } finally {
-        this.bStockSwapInFlight.delete(normSym);
-      }
-    } catch (err) {
-      log.warn(`[bstocks] swap failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
-  /**
-   * v2.0.870-P75: bStock 平行交易記錄——持久化 + 啟動時恢復。
-   * 主神指令:Trade Incident 入面要顯示 bStock 資料(symbol 同 entry price 旁邊),
-   * 即使系統 restart 都要保留。
-   */
-  private saveBStockTrades(): void {
-    try {
-      const obj = Object.fromEntries(this.bStockTrades);
-      fs.writeFileSync(this.BSTOCK_TRADES_PATH, JSON.stringify(obj), 'utf-8');
-    } catch (err) {
-      log.warn(`[bstocks] saveBStockTrades failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
-  /** v2.0.870-P75: 啟動時恢復 bStockTrades(持久化) */
-  private loadBStockTrades(): void {
-    try {
-      if (!fs.existsSync(this.BSTOCK_TRADES_PATH)) return;
-      const raw = fs.readFileSync(this.BSTOCK_TRADES_PATH, 'utf-8');
-      const obj = JSON.parse(raw) as unknown;
-      // v2.0.870-P76: sanitize 防污染(buyPrice 垃圾值/__proto__ 注入)
-      const sanitized = sanitizeBStockTrades(obj);
-      // v2.0.870-P77: normalize key——手動寫入可能係全細階('xyz:skhx'),
-      // 但 normalizeSymbol 保留資產名大寫('xyz:SKHX')。重新 normalize 對齊,
-      // 否則 bStockTrades.get(normalizeSymbol(t.symbol)) 搵唔到。
-      this.bStockTrades = new Map();
-      for (const [k, v] of sanitized) {
-        this.bStockTrades.set(normalizeSymbol(k), v);
-      }
-      if (this.bStockTrades.size > 0) log.info(`[bstocks] loaded ${this.bStockTrades.size} bStock trade records`);
-    } catch (err) {
-      log.warn(`[bstocks] loadBStockTrades failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
-  /** v2.0.870-P75: 手動記錄(用於 sync 或者手動 swap 後補記) */
-  private recordBStockTrade(symbol: string, side: 'buy' | 'sell', price: number | null): void {
-    const normSym = normalizeSymbol(symbol);
-    const bStockSymbol = this.bStockTrades.get(normSym)?.bStockSymbol;
-    if (!bStockSymbol) return;
-    const rec = this.bStockTrades.get(normSym) ?? { bStockSymbol, buyPrice: null, sellPrice: null };
-    if (side === 'buy') rec.buyPrice = price; else rec.sellPrice = price;
-    this.bStockTrades.set(normSym, rec);
-    this.saveBStockTrades();
-  }
-
-  /** v2.0.870-P73: bStocks 倉位同步——每 cycle 核對 HL 倉位同 bStocks 倉位對齊。
-   * 主神指令:「HL 平倉的話相應嘅 bStocks 都要 swap back to USDT」。
-   * 邏輯:
-   *   - HL 冇倉位 + bStock 有 → swap bStock → USDT(對齊平倉)
-   *   - HL 有倉位 → 唔郁(executeTrade 已經 swap 咗)
-   *   - bStock 冇 → 唔郁
-   *   - 垃圾數據(NaN/零餘額)→ skip
-   */
-  private async syncBStockPositions(): Promise<void> {
-    try {
-      if (process.env['BSTOCKS_ENABLED'] !== 'true') return;
-      const bal = this.bStocksWallet.getBalance();
-      if (!bal.success || bal.tokens.length === 0) return;
-      const bStocks = findBStockTokens(bal.tokens);
-      if (bStocks.length === 0) return;
-      const usdtAddr = PAYMENT_TOKEN_ADDRESSES['USDT'] ?? '';
-      if (!usdtAddr) return;
-      const hlSymbols = new Set((this.cachedExchangePositions ?? []).map((p) => normalizeSymbol(p.symbol)));
-      // 搵出「HL 冇倉位但 bStock 有」嘅——要 swap back
-      for (const b of bStocks) {
-        const qty = parseFloat(b.balance);
-        if (!Number.isFinite(qty) || qty <= 0 || !b.address) continue;
-        const hlSym = this.bStockData.getHLForBStockSymbolSync(b.symbol);
-        if (!hlSym) continue;
-        if (hlSymbols.has(normalizeSymbol(hlSym))) continue; // HL 有倉位 → 唔郁
-        // v2.0.870-P76(W4): 併發 guard——同 maybeSwapBStock 共用,避免重複 swap
-        const normHl = normalizeSymbol(hlSym);
-        if (this.bStockSwapInFlight.has(normHl)) continue;
-        this.bStockSwapInFlight.add(normHl);
-        try {
-          // HL 冇倉位 + bStock 有 → swap back to USDT(對齊平倉)
-          const r = this.bStocksWallet.swap(b.address, usdtAddr, b.balance);
-          log.info(`🔄 [bstocks-sync] ${b.symbol} → USDT (${qty}): ${r.success ? 'OK' : (r.error ?? 'failed')} — HL 已平,對齊 swap back`);
-        } finally {
-          this.bStockSwapInFlight.delete(normHl);
-        }
-      }
-    } catch (err) {
-      log.warn(`[bstocks-sync] failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
-  /** v2.0.870-P60: 每 cycle 1 次 CMC + Agent Studio x402 呼叫(3 次後永久停)。
-   *  計數持久化喺 data/bstocks-x402-count.json;fire-and-forget 唔 block cycle。 */
-  private async maybeRunX402Calls(): Promise<void> {
-    try {
-      const countPath = path.join(process.cwd(), 'data', 'bstocks-x402-count.json');
-      let count = 0;
-      if (fs.existsSync(countPath)) {
-        try { count = Number(JSON.parse(fs.readFileSync(countPath, 'utf-8')).count ?? 0); } catch { count = 0; }
-      }
-      if (!Number.isFinite(count) || count >= 3) return; // 已用 3 次,永久停
-      // CMC Market Data Call(4 個 designated tools 之一)
-      const cmcResult = await cmcCall('get_global_metrics_latest', {});
-      log.info(`📊 [x402] CMC call ${count + 1}/3: ${cmcResult.success ? 'OK' : (cmcResult.error ?? 'failed')}`);
-      // BNB Chain Stock Analyst Call(用 trading markets 嘅 xyz: symbol)
-      const symbols = this.tradingMarkets.filter(s => s.includes('xyz:')).map(s => s.split(':')[1] ?? '').filter(Boolean).slice(0, 2);
-      const asResult = await agentStudioAnalyze(symbols.length > 0 ? symbols : ['AAPL', 'NVDA']);
-      log.info(`📊 [x402] Agent Studio call ${count + 1}/3: ${asResult.success ? 'OK' : (asResult.error ?? 'failed')}`);
-      // 遞增 + 持久化
-      count++;
-      fs.writeFileSync(countPath, JSON.stringify({ count }));
-    } catch (err) {
-      log.warn(`[x402] call failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
   // v2.0.835: Q-RL Alpha Discovery
   private qrlTable!: QRLTable;
   /** v2.0.862: PAEL — per-asset exit-price learner (MFE/MAE profiles). */
@@ -1665,8 +1456,6 @@ class MATSSystem {
 
       // v2.0.143: Load persisted Root Command Prompt so it survives backend restarts.
       this.loadRootCommandPrompt();
-      // v2.0.870-P75: Load bStock trade records(持久化,restart 後顯示 bStock 資料)
-      this.loadBStockTrades();
 
       // 3.10b: Cold-start OLR backfill helper — defined here, invoked lazily
       // on the first decision cycle with non-empty trading markets (markets
@@ -2783,26 +2572,6 @@ ${currentPrompt || '(empty — this is the first input)'}`;
         setTimeout(() => void this.runDecisionCycle(), 500);
       });
 
-      // v2.0.870-P51: bStocks Agentic Wallet handlers
-      this.apiServer.setBStocksHandlers({
-        connect: () => this.bStocksWallet.signIn(),
-        verify: (qrCodeId: string) => this.bStocksWallet.verify(qrCodeId),
-        status: () => {
-          const st = this.bStocksWallet.getStatus();
-          // v2.0.870-P53: 連接後自動存 BINANCE_AW_ADDRESS 到 .env
-          if (st.connected && st.address) this.bStocksWallet.saveAddress(st.address);
-          return st;
-        },
-        balance: () => this.bStocksWallet.getBalance(),
-        swap: (fromToken: string, toToken: string, qty: string) => this.bStocksWallet.swap(fromToken, toToken, qty),
-        // v2.0.870-P66: 全部平倉 bStocks(live → pause 前強制平倉)
-        closeAll: () => this.bStocksWallet.closeAll(),
-        prices: () => this.bStockData.fetchAllPrices(),
-        cmcCall: (tool: string, args: Record<string, unknown>) => cmcCall(tool, args),
-        agentStudioAnalyze: (symbols: string[]) => agentStudioAnalyze(symbols),
-        agentStudioPoll: (jobId: string, jobToken: string) => agentStudioPoll(jobId, jobToken),
-      });
-
       // v2.0.116: Settings modal — get/update env vars
       this.apiServer.setGetEnvSettingsHandler(() => {
         const settings: Record<string, string> = {};
@@ -2831,7 +2600,6 @@ ${currentPrompt || '(empty — this is the first input)'}`;
           const ALLOWED_ENV_KEYS = new Set([
             'OLLAMA_PLAN',
             'TELEGRAM_CHAT_ID',
-            'BSTOCKS_ENABLED',
           ]);
           const envPath = path.join(process.cwd(), '.env');
           let envContent = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf-8') : '';
@@ -3126,27 +2894,6 @@ ${currentPrompt || '(empty — this is the first input)'}`;
             low: parseFloat(k.l),
             close: parseFloat(k.c),
           }));
-          // v2.0.870-P65: HL 冇呢個 coin 嘅 candle(例如 xyz:SPCX 唔喺 HL meta,返回 0 支)
-          // → fallback 去 Binance spot(bStock list 嘅 cs 交易對,例如 SPCXBUSDT)
-          // v2.0.870-P65-attack(A7): HL 返回太少支(<10)都 fallback——部分數據圖表冇用
-          if (candles.length < 10 && symbol.includes(':')) {
-            const bStock = await this.bStockData.getBStockForXyzSymbol(symbol);
-            if (bStock?.cs) {
-              const res2 = await fetch(`https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(bStock.cs)}&interval=${interval}&limit=${limit}`);
-              if (res2.ok) {
-                const data2 = await res2.json() as unknown[][];
-                const candles2 = data2.map(k => ({
-                  time: Math.floor(Number(k[0]) / 1000),
-                  open: parseFloat(k[1] as string),
-                  high: parseFloat(k[2] as string),
-                  low: parseFloat(k[3] as string),
-                  close: parseFloat(k[4] as string),
-                }));
-                candleApiCache.set(cacheKey, { data: candles2, ts: Date.now() });
-                return candles2;
-              }
-            }
-          }
           candleApiCache.set(cacheKey, { data: candles, ts: Date.now() });
           return candles;
         })().finally(() => {
@@ -16046,10 +15793,6 @@ const adjustedThreshold = Number.isFinite(effectiveThreshold)
           free: this.cachedExchangeBalance.free.toFixed(2),
           marginUsed: this.cachedExchangeBalance.marginUsed.toFixed(2),
           positions: this.cachedExchangePositions?.length ?? 0,
-          // v2.0.870-P62: bStocks Wallet 連接咗就 show Wallet 餘額
-          // v2.0.870-bstocks-fix: bStocks 已暫停（BSTOCKS_ENABLED != true）→ 唔 check walletTvl
-          // （P80-bstocks-hide 遺漏——交易 call site 已移除但顯示仲 call getBalance）
-          ...(process.env['BSTOCKS_ENABLED'] === 'true' && process.env['BINANCE_AW_ADDRESS'] ? { walletTvl: this.bStocksWallet.getBalance().tvl?.toFixed(2) ?? '--' } : {}),
         });
       } else if (this.tradingManager.getTradeMode() === 'real') {
         log.info(`\n📊 ⏳ Real mode: exchange balance not yet fetched`);
@@ -16270,12 +16013,6 @@ const adjustedThreshold = Number.isFinite(effectiveThreshold)
       let portfolioLine: string;
       if (isReal && this.cachedExchangeBalance) {
         portfolioLine = `💰 Balance: $${this.cachedExchangeBalance.total.toFixed(2)} | Free: $${this.cachedExchangeBalance.free.toFixed(2)} | Margin: $${this.cachedExchangeBalance.marginUsed.toFixed(2)}`;
-        // v2.0.870-P62: bStocks Wallet 連接咗就 show Wallet 餘額
-        // v2.0.870-bstocks-fix: bStocks 已暫停（BSTOCKS_ENABLED != true）→ 唔 check walletTvl
-        if (process.env['BSTOCKS_ENABLED'] === 'true' && process.env['BINANCE_AW_ADDRESS']) {
-          const wb = this.bStocksWallet.getBalance();
-          if (wb.success && wb.tvl != null) portfolioLine += ` | Wallet: $${wb.tvl.toFixed(2)}`;
-        }
       } else if (isReal) {
         portfolioLine = `💰 Balance: fetching...`;
       } else {
@@ -17788,10 +17525,6 @@ const adjustedThreshold = Number.isFinite(effectiveThreshold)
             // v2.0.905-fix: closeReason 漏咗 serialize → UI「WHY LOSING by close reason」永遠 unknown
             //（Master Lord: 一堆重複數字 + unknown = 冇用）——補上, 損失歸因先有真數據
             closeReason: t.closeReason ?? null,
-            ...(() => {
-              const bt = this.bStockTrades.get(normalizeSymbol(t.symbol));
-              return bt ? { bStockSymbol: bt.bStockSymbol, bStockBuyPrice: bt.buyPrice, bStockSellPrice: bt.sellPrice } : {};
-            })(),
           })),
           // Real open positions
           ...this.portfolio.getRealPositions().map(p => ({

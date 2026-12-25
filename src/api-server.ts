@@ -362,17 +362,6 @@ export class APIServer {
   private onMarketAgentSelectSymbol: ((symbol: string) => void) | null = null;
   /** v2.0.79: Set trading markets list from UI pills. */
   private onSetTradingMarkets: ((markets: string[]) => void) | null = null;
-  /** v2.0.870-P51: bStocks Agentic Wallet sign-in / verify / status. */
-  private onBStocksConnect: (() => import('./services/bstocks-wallet.ts').BStocksSignInResult) | null = null;
-  private onBStocksVerify: ((qrCodeId: string) => import('./services/bstocks-wallet.ts').BStocksVerifyResult) | null = null;
-  private onBStocksStatus: (() => import('./services/bstocks-wallet.ts').BStocksStatusResult) | null = null;
-  private onBStocksBalance: (() => import('./services/bstocks-wallet.ts').BStocksBalanceResult) | null = null;
-  private onBStocksSwap: ((fromToken: string, toToken: string, qty: string) => import('./services/bstocks-wallet.ts').BStocksSwapResult) | null = null;
-  private onBStocksCloseAll: (() => import('./services/bstocks-wallet.ts').BStocksCloseAllResult) | null = null;
-  private onBStocksPrices: (() => Promise<import('./services/bstock-data.ts').BStockPrice[]>) | null = null;
-  private onCmcCall: ((tool: string, args: Record<string, unknown>) => Promise<import('./services/x402-calls.ts').X402CallResult>) | null = null;
-  private onAgentStudioAnalyze: ((symbols: string[]) => Promise<import('./services/x402-calls.ts').X402CallResult>) | null = null;
-  private onAgentStudioPoll: ((jobId: string, jobToken: string) => Promise<import('./services/x402-calls.ts').X402CallResult>) | null = null;
   /** v2.0.122: Set per-symbol direction restrictions from UI. */
   private onSetDirectionRestrictions: ((restrictions: Record<string, 'buy' | 'sell'>) => void) | null = null;
   /** v2.0.45: Clear drawdown data to relaunch trading after circuit breaker. */
@@ -600,31 +589,6 @@ export class APIServer {
     this.onGetEnvSettings = cb;
   }
 
-  /** v2.0.870-P51: Register bStocks Agentic Wallet handlers. */
-  setBStocksHandlers(handlers: {
-    connect: () => import('./services/bstocks-wallet.ts').BStocksSignInResult;
-    verify: (qrCodeId: string) => import('./services/bstocks-wallet.ts').BStocksVerifyResult;
-    status: () => import('./services/bstocks-wallet.ts').BStocksStatusResult;
-    balance: () => import('./services/bstocks-wallet.ts').BStocksBalanceResult;
-    swap: (fromToken: string, toToken: string, qty: string) => import('./services/bstocks-wallet.ts').BStocksSwapResult;
-    closeAll: () => import('./services/bstocks-wallet.ts').BStocksCloseAllResult;
-    prices: () => Promise<import('./services/bstock-data.ts').BStockPrice[]>;
-    cmcCall: (tool: string, args: Record<string, unknown>) => Promise<import('./services/x402-calls.ts').X402CallResult>;
-    agentStudioAnalyze: (symbols: string[]) => Promise<import('./services/x402-calls.ts').X402CallResult>;
-    agentStudioPoll: (jobId: string, jobToken: string) => Promise<import('./services/x402-calls.ts').X402CallResult>;
-  }): void {
-    this.onBStocksConnect = handlers.connect;
-    this.onBStocksVerify = handlers.verify;
-    this.onBStocksStatus = handlers.status;
-    this.onBStocksBalance = handlers.balance;
-    this.onBStocksSwap = handlers.swap;
-    this.onBStocksCloseAll = handlers.closeAll;
-    this.onBStocksPrices = handlers.prices;
-    this.onCmcCall = handlers.cmcCall;
-    this.onAgentStudioAnalyze = handlers.agentStudioAnalyze;
-    this.onAgentStudioPoll = handlers.agentStudioPoll;
-  }
-
   /** v2.0.116: Register callback for updating env settings */
   setUpdateEnvSettingsHandler(cb: (settings: Record<string, string>) => Promise<{ success: boolean; error?: string }>): void {
     this.onUpdateEnvSettings = cb;
@@ -755,9 +719,7 @@ export class APIServer {
         pathname === '/api/tg-signal' ||
         pathname === '/api/trades' ||
         pathname === '/api/portfolio' ||
-        pathname === '/api/pnl' ||
-        pathname === '/api/bstocks/balance' ||
-        pathname === '/api/bstocks/status';
+        pathname === '/api/pnl';
       if ((isMutating || isSensitiveGet) && !this.isAuthorized(req, res)) {
         return;
       }
@@ -1870,148 +1832,6 @@ export class APIServer {
       }
 
       // v2.0.116: GET — get current env settings (masked)
-      // v2.0.870-P51: bStocks Agentic Wallet sign-in / verify / status
-      if (pathname === '/api/bstocks/connect' && req.method === 'POST') {
-        if (this.onBStocksConnect) {
-          const result = this.onBStocksConnect();
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: true, ...result }));
-        } else {
-          res.writeHead(500, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: false, message: 'bStocks connect handler not registered.' }));
-        }
-        return;
-      }
-      if (pathname === '/api/bstocks/verify' && req.method === 'POST') {
-        if (this.onBStocksVerify) {
-          const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
-          if (parsedBody === null) return;
-          let qrCodeId = '';
-          try { qrCodeId = (parsedBody as { qrCodeId?: string }).qrCodeId ?? ''; } catch { /* keep '' */ }
-          const result = this.onBStocksVerify(qrCodeId);
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify(result));
-        } else {
-          res.writeHead(500, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: false, message: 'bStocks verify handler not registered.' }));
-        }
-        return;
-      }
-      if (pathname === '/api/bstocks/status' && req.method === 'GET') {
-        if (this.onBStocksStatus) {
-          const result = this.onBStocksStatus();
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify(result));
-        } else {
-          res.writeHead(500, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: false, message: 'bStocks status handler not registered.' }));
-        }
-        return;
-      }
-      if (pathname === '/api/bstocks/balance' && req.method === 'GET') {
-        if (this.onBStocksBalance) {
-          const result = this.onBStocksBalance();
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify(result));
-        } else {
-          res.writeHead(500, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: false, message: 'bStocks balance handler not registered.' }));
-        }
-        return;
-      }
-      if (pathname === '/api/bstocks/cmc-call' && req.method === 'POST') {
-        if (this.onCmcCall) {
-          const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
-          if (parsedBody === null) return;
-          let tool = ''; let args: Record<string, unknown> = {};
-          try { const j = parsedBody as { tool?: string; args?: Record<string, unknown> }; tool = j.tool ?? ''; args = j.args ?? {}; } catch { /* keep '' */ }
-          const result = await this.onCmcCall(tool, args);
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify(result));
-        } else {
-          res.writeHead(500, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: false, message: 'CMC call handler not registered.' }));
-        }
-        return;
-      }
-      if (pathname === '/api/bstocks/agent-studio' && req.method === 'POST') {
-        if (this.onAgentStudioAnalyze) {
-          const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
-          if (parsedBody === null) return;
-          let symbols: string[] = [];
-          try { const j = parsedBody as { symbols?: string[] }; symbols = Array.isArray(j.symbols) ? j.symbols : []; } catch { /* keep [] */ }
-          const result = await this.onAgentStudioAnalyze(symbols);
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify(result));
-        } else {
-          res.writeHead(500, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: false, message: 'Agent Studio handler not registered.' }));
-        }
-        return;
-      }
-      if (pathname === '/api/bstocks/agent-studio/poll' && req.method === 'POST') {
-        if (this.onAgentStudioPoll) {
-          const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
-          if (parsedBody === null) return;
-          let jobId = ''; let jobToken = '';
-          try { const j = parsedBody as { jobId?: string; jobToken?: string }; jobId = j.jobId ?? ''; jobToken = j.jobToken ?? ''; } catch { /* keep '' */ }
-          const result = await this.onAgentStudioPoll(jobId, jobToken);
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify(result));
-        } else {
-          res.writeHead(500, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: false, message: 'Agent Studio poll handler not registered.' }));
-        }
-        return;
-      }
-      if (pathname === '/api/bstocks/prices' && req.method === 'GET') {
-        if (this.onBStocksPrices) {
-          try {
-            const result = await this.onBStocksPrices();
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ success: true, prices: result }));
-          } catch (err) {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ success: false, message: err instanceof Error ? err.message : String(err) }));
-          }
-        } else {
-          res.writeHead(500, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: false, message: 'bStocks prices handler not registered.' }));
-        }
-        return;
-      }
-      if (pathname === '/api/bstocks/swap' && req.method === 'POST') {
-        if (this.onBStocksSwap) {
-          const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
-          if (parsedBody === null) return;
-          let fromToken = ''; let toToken = ''; let qty = '';
-          try {
-            const j = parsedBody as { fromToken?: string; toToken?: string; qty?: string };
-            fromToken = j.fromToken ?? ''; toToken = j.toToken ?? ''; qty = j.qty ?? '';
-          } catch { /* keep '' */ }
-          const result = this.onBStocksSwap(fromToken, toToken, qty);
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify(result));
-        } else {
-          res.writeHead(500, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: false, message: 'bStocks swap handler not registered.' }));
-        }
-        return;
-      }
-
-      // v2.0.870-P66: 全部平倉 bStocks(live → pause 前強制平倉)——賣晒所有 bStock → USDT
-      if (pathname === '/api/bstocks/close-all' && req.method === 'POST') {
-        if (this.onBStocksCloseAll) {
-          const result = this.onBStocksCloseAll();
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify(result));
-        } else {
-          res.writeHead(500, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: false, message: 'bStocks close-all handler not registered.' }));
-        }
-        return;
-      }
-
       if (pathname === '/api/settings/env' && req.method === 'GET') {
         if (this.onGetEnvSettings) {
           const settings = this.onGetEnvSettings();

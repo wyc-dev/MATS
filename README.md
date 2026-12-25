@@ -28,13 +28,9 @@ The **industry-first self-evolving trading brain** — where an LLM **reads the 
 
 ---
 
-## 📸 See It In Action
+## 📸 Dashboard
 
-<a href="https://github.com/wyc-dev/MATS/blob/main/docs/dashboard.mp4" target="_blank" title="Click to play the full 16s demo">
-  <img src="docs/dashboard.gif" alt=" MATS Dashboard demo — 9 AI agents debate every trade in real time" width="100%">
-</a>
-
-*8-second loop. [Click for the full 16s demo video](https://github.com/wyc-dev/MATS/blob/main/docs/dashboard.mp4) — real-time HACP debate, Skeptics validation, weighted consensus, live TP/SL on TradingView, self-evolution metrics.*
+Run `npm start` to launch the local API server and automatically open the MATS v2 dashboard (`http://127.0.0.1:3456`) with live multi-provider AI routing, 9-agent debate briefings, isolated-margin safety gates, and evolution governance.
 
 ---
 
