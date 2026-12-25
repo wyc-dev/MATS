@@ -1,15 +1,14 @@
-// ─── Hyperliquid Mainnet Real-Data Prompt Lab ───
+// ─── Hyperliquid Mainnet Real-Data Prompt Lab (12-Coin / 48-Episode + Open-Position Suite) ───
 // Uses ONLY Hyperliquid Mainnet PUBLIC read-only /info API (zero testnet, zero keys,
 // zero real orders) and MATS's REAL agent system prompts via official `agy` CLI
 // pinned to `gemini-helium-medium` (MATS_CLI_MAX_CONCURRENCY=2 max on this Mac).
 //
 // Modes:
-//   --fetch-only              Fetch & cache real HL Mainnet 1h + 15m candles & funding
-//   --round <label>           Run Train (BTC,SOL,HYPE,DOGE) + OOS Hold-Out (ETH,SUI,AVAX,ARB)
+//   --fetch-only              Fetch & cache 12-coin real HL Mainnet 1h/15m candles & funding
+//   --round <label>           Run Train (24 eps: BTC,SOL,HYPE,DOGE,LINK,XRP) + OOS (24 eps: ETH,SUI,AVAX,ARB,AAVE,ADA)
 //   --round <label> --split train|oos
+//   --manage-bench --round <label>   Evaluate open-position HOLD vs CLOSE (12 scenarios)
 //   --live-paper              Run 1 live paper cycle against current HL Mainnet quotes
-//
-// Cache path (gitignored): data/sim-cache/hl-mainnet-snapshot.json
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,13 +21,17 @@ import {
 } from '../src/agents/agents.ts';
 import { MetaAgent } from '../src/agents/meta-agent.ts';
 import {
+  evaluateOpenPositionAction,
   sampleMultiRegimeEpisodes,
+  sampleOpenPositionScenarios,
   simpleMomentumBaseline,
+  simulateEpisodeNoTrail,
   simulateEpisodeTrade,
   summarizeSimResults,
   type AgentSimDecision,
   type HLCandleBar,
   type HLFundingBar,
+  type OpenPositionScenario,
   type SimEpisode,
   type SimulatedTradeResult,
   type SimulationSummary,
@@ -38,10 +41,10 @@ import { AntigravityCliProvider } from '../src/llm/cli-providers.ts';
 import { AsyncSemaphore, atomicWriteFileSafe } from '../src/utils/concurrency.ts';
 
 const HL_INFO_URL = 'https://api.hyperliquid.xyz/info';
-const TRAIN_SYMBOLS = ['BTC', 'SOL', 'HYPE', 'DOGE'] as const;
-const OOS_SYMBOLS = ['ETH', 'SUI', 'AVAX', 'ARB'] as const;
+const TRAIN_SYMBOLS = ['BTC', 'SOL', 'HYPE', 'DOGE', 'LINK', 'XRP'] as const;
+const OOS_SYMBOLS = ['ETH', 'SUI', 'AVAX', 'ARB', 'AAVE', 'ADA'] as const;
 const CACHE_DIR = path.resolve(process.cwd(), 'data/sim-cache');
-const SNAPSHOT_PATH = path.join(CACHE_DIR, 'hl-mainnet-snapshot.json');
+const SNAPSHOT_PATH = path.join(CACHE_DIR, 'hl-mainnet-snapshot-v2.json');
 const RESULTS_DIR = path.join(CACHE_DIR, 'runs');
 
 const MODEL_ID = readArg('--model') ?? 'gemini-helium-medium';
@@ -57,7 +60,7 @@ function hasFlag(flag: string): boolean {
   return process.argv.includes(flag);
 }
 
-async function hlInfoPost<T>(body: Record<string, unknown>, retries = 3): Promise<T> {
+async function hlInfoPost<T>(body: Record<string, unknown>, retries = 5): Promise<T> {
   let lastErr: unknown;
   for (let attempt = 0; attempt < retries; attempt += 1) {
     try {
@@ -67,14 +70,15 @@ async function hlInfoPost<T>(body: Record<string, unknown>, retries = 3): Promis
         body: JSON.stringify(body),
       });
       if (res.status === 429 || res.status >= 500) {
-        await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
+        lastErr = new Error(`HL /info HTTP ${res.status}`);
+        await new Promise((r) => setTimeout(r, 2500 * (attempt + 1)));
         continue;
       }
       if (!res.ok) throw new Error(`HL /info HTTP ${res.status}: ${await res.text()}`);
       return (await res.json()) as T;
     } catch (err) {
       lastErr = err;
-      await new Promise((r) => setTimeout(r, 900 * (attempt + 1)));
+      await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
@@ -95,7 +99,7 @@ function parseBars(raw: Array<{ t: number; T: number; o: string; h: string; l: s
     .sort((a, b) => a.t - b.t);
 }
 
-async function fetchSymbolDataset(symbol: string, days = 42): Promise<{
+async function fetchSymbolDataset(symbol: string, days = 50): Promise<{
   symbol: string;
   candles1h: HLCandleBar[];
   candles15m: HLCandleBar[];
@@ -109,12 +113,12 @@ async function fetchSymbolDataset(symbol: string, days = 42): Promise<{
     type: 'candleSnapshot',
     req: { coin: symbol, interval: '1h', startTime, endTime },
   });
-  await new Promise((r) => setTimeout(r, 350));
+  await new Promise((r) => setTimeout(r, 800));
 
   console.log(`Fetching HL Mainnet ${symbol}: 15m candles (chunked)...`);
   const raw15All: Array<{ t: number; T: number; o: string; h: string; l: string; c: string; v: string }> = [];
   let cursor = startTime;
-  const chunkMs = 20 * 86_400_000; // <= ~1920 bars per call (well under HL 5000 bar limit)
+  const chunkMs = 20 * 86_400_000;
   while (cursor < endTime) {
     const chunkEnd = Math.min(endTime, cursor + chunkMs);
     const chunk = await hlInfoPost<Array<{ t: number; T: number; o: string; h: string; l: string; c: string; v: string }>>({
@@ -123,7 +127,7 @@ async function fetchSymbolDataset(symbol: string, days = 42): Promise<{
     });
     raw15All.push(...chunk);
     cursor = chunkEnd + 1;
-    await new Promise((r) => setTimeout(r, 350));
+    await new Promise((r) => setTimeout(r, 800));
   }
 
   console.log(`Fetching HL Mainnet ${symbol}: hourly fundingHistory...`);
@@ -146,10 +150,9 @@ async function fetchSymbolDataset(symbol: string, days = 42): Promise<{
     const lastTs = batch[batch.length - 1]!.time;
     if (lastTs <= fCursor || batch.length < 400) break;
     fCursor = lastTs + 1;
-    await new Promise((r) => setTimeout(r, 350));
+    await new Promise((r) => setTimeout(r, 800));
   }
 
-  // Deduplicate 15m bars by open timestamp
   const byT15 = new Map<number, HLCandleBar>();
   for (const bar of parseBars(raw15All)) byT15.set(bar.t, bar);
   const candles15m = [...byT15.values()].sort((a, b) => a.t - b.t);
@@ -164,9 +167,10 @@ async function fetchSymbolDataset(symbol: string, days = 42): Promise<{
 
 interface SnapshotFile {
   fetchedAt: string;
-  source: 'hyperliquid-mainnet';
+  source: 'hyperliquid-mainnet-v2';
   trainEpisodes: SimEpisode[];
   oosEpisodes: SimEpisode[];
+  manageScenarios: OpenPositionScenario[];
 }
 
 async function fetchOrLoadSnapshot(forceFetch = false): Promise<SnapshotFile> {
@@ -174,61 +178,72 @@ async function fetchOrLoadSnapshot(forceFetch = false): Promise<SnapshotFile> {
     return JSON.parse(fs.readFileSync(SNAPSHOT_PATH, 'utf-8')) as SnapshotFile;
   }
 
+  const now = Date.now();
+  const trainStartMs = now - 47 * 86_400_000;
+  const trainEndMs = now - 25 * 86_400_000;
+  const oosStartMs = now - 23 * 86_400_000;
+  const oosEndMs = now - 2 * 86_400_000;
+
+  // Fetch BTC first so every altcoin gets strictly zero-lookahead BTC macro leader context
+  const btcData = await fetchSymbolDataset('BTC', 50);
   const trainEpisodes: SimEpisode[] = [];
   const oosEpisodes: SimEpisode[] = [];
-  const now = Date.now();
-  // Strict temporal + cross-coin separation:
-  //   - Train: BTC, SOL, HYPE, DOGE from older window [now - 46d, now - 24d] (48h gap before OOS!)
-  //   - OOS:   ETH, SUI, AVAX, ARB from newer unseen window [now - 22d, now - 2d]
-  const trainStartMs = now - 46 * 86_400_000;
-  const trainEndMs = now - 24 * 86_400_000;
-  const oosStartMs = now - 22 * 86_400_000;
-  const oosEndMs = now - 2 * 86_400_000;
+  const manageScenarios: OpenPositionScenario[] = [];
   const usedTrainTs: number[] = [];
   const usedOosTs: number[] = [];
 
   for (const sym of TRAIN_SYMBOLS) {
-    const ds = await fetchSymbolDataset(sym, 48);
+    const ds = sym === 'BTC' ? btcData : await fetchSymbolDataset(sym, 50);
     const eps = sampleMultiRegimeEpisodes({
       split: 'train',
       symbol: sym,
       ...ds,
+      btcCandles1h: btcData.candles1h,
       maxPerRegime: 1,
       windowStartMs: trainStartMs,
       windowEndMs: trainEndMs,
       avoidTimestampsMs: usedTrainTs,
-      crossSymbolMinSepHours: 18,
+      crossSymbolMinSepHours: 14,
     });
     for (const ep of eps) usedTrainTs.push(ep.decisionTimeMs);
     console.log(`  TRAIN ${sym}: 1h=${ds.candles1h.length}, 15m=${ds.candles15m.length}, fund=${ds.funding.length}, episodes=${eps.length}`);
     trainEpisodes.push(...eps);
+    if (sym === 'BTC' || sym === 'SOL') {
+      manageScenarios.push(...sampleOpenPositionScenarios({ split: 'train', symbol: sym, ...ds, btcCandles1h: btcData.candles1h, windowStartMs: trainStartMs, windowEndMs: trainEndMs }));
+    }
   }
+
   for (const sym of OOS_SYMBOLS) {
-    const ds = await fetchSymbolDataset(sym, 48);
+    const ds = await fetchSymbolDataset(sym, 50);
     const eps = sampleMultiRegimeEpisodes({
       split: 'oos',
       symbol: sym,
       ...ds,
+      btcCandles1h: btcData.candles1h,
       maxPerRegime: 1,
       windowStartMs: oosStartMs,
       windowEndMs: oosEndMs,
       avoidTimestampsMs: usedOosTs,
-      crossSymbolMinSepHours: 18,
+      crossSymbolMinSepHours: 14,
     });
     for (const ep of eps) usedOosTs.push(ep.decisionTimeMs);
     console.log(`  OOS   ${sym}: 1h=${ds.candles1h.length}, 15m=${ds.candles15m.length}, fund=${ds.funding.length}, episodes=${eps.length}`);
     oosEpisodes.push(...eps);
+    if (sym === 'ETH' || sym === 'SUI') {
+      manageScenarios.push(...sampleOpenPositionScenarios({ split: 'oos', symbol: sym, ...ds, btcCandles1h: btcData.candles1h, windowStartMs: oosStartMs, windowEndMs: oosEndMs }));
+    }
   }
 
   const snapshot: SnapshotFile = {
     fetchedAt: new Date().toISOString(),
-    source: 'hyperliquid-mainnet',
+    source: 'hyperliquid-mainnet-v2',
     trainEpisodes,
     oosEpisodes,
+    manageScenarios,
   };
   fs.mkdirSync(CACHE_DIR, { recursive: true });
   atomicWriteFileSafe(SNAPSHOT_PATH, JSON.stringify(snapshot));
-  console.log(`Saved immutable HL Mainnet snapshot: ${SNAPSHOT_PATH} (train=${trainEpisodes.length}, oos=${oosEpisodes.length})`);
+  console.log(`Saved immutable v2 HL Mainnet snapshot: ${SNAPSHOT_PATH} (train=${trainEpisodes.length}, oos=${oosEpisodes.length}, manage=${manageScenarios.length})`);
   return snapshot;
 }
 
@@ -253,7 +268,9 @@ function buildEpisodeContext(ep: SimEpisode): string {
     `1h ATR: ${(ep.atr1hPct * 100).toFixed(2)}% | Shock Ratio (recent 1h range / baseline ATR): ${ep.shockRatio.toFixed(2)}x`,
     `Momentum: 15m=${(ep.mom15mPct * 100).toFixed(2)}% | 1h=${(ep.mom1hPct * 100).toFixed(2)}% | 4h=${(ep.mom4hPct * 100).toFixed(2)}% | 24h=${(ep.mom24hPct * 100).toFixed(2)}%`,
     `24h Range: Support=$${ep.supportLevel.toFixed(4)} | Resistance=$${ep.resistanceLevel.toFixed(4)} | RangePos=${(ep.rangePosition24h * 100).toFixed(0)}% (0%=low, 100%=high)`,
-    `Distance from 1h EMA20: ${(ep.ema20DistPct * 100).toFixed(2)}% | 1h Volume Ratio vs 24h avg: ${ep.volumeRatio1h.toFixed(2)}x`,
+    `EMA20 Stretch: dist=${(ep.ema20DistPct * 100).toFixed(2)}% | ema20AtrZ=${ep.ema20AtrZ.toFixed(2)} ATR | EMA20 vs EMA50=${(ep.ema20VsEma50Pct * 100).toFixed(2)}% | PullbackFrom8hExtreme=${ep.pullbackFrom8hExtremeAtr.toFixed(2)} ATR`,
+    `BTC Macro Leader (strictly <= decision time): regime=${ep.btcRegime.toUpperCase()} | 4h=${(ep.btcMom4hPct * 100).toFixed(2)}% | 24h=${(ep.btcMom24hPct * 100).toFixed(2)}%`,
+    `1h Volume Ratio vs 24h avg: ${ep.volumeRatio1h.toFixed(2)}x`,
     `Funding (REAL HL Mainnet hourly): latest=${(ep.fundingRateHourly * 100).toFixed(4)}%/h (${(ep.fundingRateHourly * 8760 * 100).toFixed(1)}% ann.) | 8h avg=${(ep.recentFundingAvg8h * 100).toFixed(4)}%/h`,
     `Execution Friction (REAL HL Mainnet): Taker fee 4.5 bps/side (9.0 bps round-trip) + ~1.5-3.0 bps slippage -> ~12 bps minimum round-trip cost before funding.`,
     `External News Headlines: NONE SUPPLIED (do NOT fabricate news).`,
@@ -261,6 +278,30 @@ function buildEpisodeContext(ep: SimEpisode): string {
     `Open Positions: NONE (flat account, evaluating fresh entry only).`,
     `Last 8 × 1h Candles (strictly closed <= decision time):`,
     ...recentRows,
+  ].join('\n');
+}
+
+function buildManageContext(sc: OpenPositionScenario): string {
+  const recentRows = sc.history1h.slice(-6).map((b) => {
+    const chg = b.o > 0 ? ((b.c - b.o) / b.o) * 100 : 0;
+    const rng = b.c > 0 ? ((b.h - b.l) / b.c) * 100 : 0;
+    return `  ${new Date(b.t).toISOString().slice(5, 16)}Z | O=${b.o.toFixed(4)} H=${b.h.toFixed(4)} L=${b.l.toFixed(4)} C=${b.c.toFixed(4)} (${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%, rng ${rng.toFixed(2)}%)`;
+  });
+  return [
+    `=== OPEN POSITION MANAGEMENT AUDIT (${sc.symbol}-PERP) ===`,
+    `Decision Time: ${new Date(sc.decisionTimeMs).toISOString()}`,
+    `OPEN POSITION: ${sc.side.toUpperCase()} | Entry=$${sc.entryPrice.toFixed(4)} | Current=$${sc.currentPrice.toFixed(4)} | UnrealizedPricePnL=${(sc.unrealizedPnlPct * 100).toFixed(2)}% | Hold=${sc.holdHours.toFixed(1)}h`,
+    `Active Protection: SL=$${sc.stopLossPrice.toFixed(4)} | TP=$${sc.takeProfitPrice.toFixed(4)}`,
+    `1h ATR: ${(sc.atr1hPct * 100).toFixed(2)}% | Shock Ratio: ${sc.shockRatio.toFixed(2)}x | ema20AtrZ=${sc.ema20AtrZ.toFixed(2)} ATR`,
+    `Momentum: 1h=${(sc.mom1hPct * 100).toFixed(2)}% | 4h=${(sc.mom4hPct * 100).toFixed(2)}% | 24h=${(sc.mom24hPct * 100).toFixed(2)}%`,
+    `BTC Macro Leader: regime=${sc.btcRegime.toUpperCase()} | 4h=${(sc.btcMom4hPct * 100).toFixed(2)}%`,
+    `Funding (REAL HL hourly): ${(sc.fundingRateHourly * 100).toFixed(4)}%/h`,
+    `Recent 6 × 1h Candles:`,
+    ...recentRows,
+    ``,
+    `Decide for this OPEN position: HOLD (let valid winner/thesis run) or CLOSE (cut broken loser / adverse shock fast).`,
+    `Respond with ONLY valid JSON:`,
+    `{ "action": "hold|close", "confidence": 0.0, "rationale": "concise grounded reason" }`,
   ].join('\n');
 }
 
@@ -282,7 +323,7 @@ function parseJsonObject(raw: string): Record<string, unknown> | null {
   }
 }
 
-function extractDecisionFromParsed(parsed: Record<string, unknown> | null, ep: SimEpisode): { decision: AgentSimDecision; parseOk: boolean } {
+function extractDecisionFromParsed(parsed: Record<string, unknown> | null): { decision: AgentSimDecision; parseOk: boolean } {
   if (!parsed) {
     return {
       decision: { action: 'hold', confidence: 0, rationale: 'JSON parse fallback -> HOLD' },
@@ -335,23 +376,22 @@ const COMPACT_SCHEMA = (symbol: string) => `Respond with ONLY valid JSON (no mar
   "thought": "1-2 short sentences"
 }`;
 
-async function evaluateEpisodeWithRealAgents(
-  provider: AntigravityCliProvider,
-  ep: SimEpisode,
-): Promise<{
-  episodeId: string;
-  symbol: string;
-  regime: string;
-  metaDecision: AgentSimDecision;
-  result: SimulatedTradeResult;
-  parseErrors: number;
-  replyGuardHit: boolean;
-  subSignals: Record<string, string>;
-}> {
+async function callWithRetry(provider: AntigravityCliProvider, req: Parameters<AntigravityCliProvider['chat']>[0]) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return await provider.chat(req);
+    } catch (err) {
+      if (attempt === 1) throw err;
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+  throw new Error('unreachable');
+}
+
+async function evaluateEpisodeWithRealAgents(provider: AntigravityCliProvider, ep: SimEpisode) {
   const ctx = buildEpisodeContext(ep);
   let parseErrors = 0;
 
-  // Stage 1: Signal Agents (real MATS system prompts!)
   const signalAgents = [
     new FractalMomentumSentinel(),
     new OnChainWhisperer(),
@@ -359,22 +399,9 @@ async function evaluateEpisodeWithRealAgents(
     new NewsReporter(),
   ];
 
-  const callWithRetry = async (req: Parameters<AntigravityCliProvider['chat']>[0]) => {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
-        return await provider.chat(req);
-      } catch (err) {
-        if (attempt === 1) throw err;
-        await new Promise((r) => setTimeout(r, 1500));
-      }
-    }
-    throw new Error('unreachable');
-  };
-
-  // Run signal agents sequentially-bounded by shared semaphore (max 2 processes on Mac)
   const signalResults = await Promise.all(
     signalAgents.map(async (agent) => {
-      const resp = await callWithRetry({
+      const resp = await callWithRetry(provider, {
         model: MODEL_ID,
         responseFormat: 'json',
         timeoutMs: 120_000,
@@ -384,9 +411,9 @@ async function evaluateEpisodeWithRealAgents(
         ],
       });
       const parsed = parseJsonObject(resp.content);
-      const { decision, parseOk } = extractDecisionFromParsed(parsed, ep);
+      const { decision, parseOk } = extractDecisionFromParsed(parsed);
       if (!parseOk) parseErrors += 1;
-      return { role: agent.identity.role, name: agent.identity.name, decision, raw: resp.content };
+      return { role: agent.identity.role, name: agent.identity.name, decision };
     }),
   );
 
@@ -394,9 +421,8 @@ async function evaluateEpisodeWithRealAgents(
     .map((r) => `- ${r.name} (${r.role}): ${r.decision.action.toUpperCase()} (conf ${(r.decision.confidence * 100).toFixed(0)}%, SL=${r.decision.stopLossPct ? (r.decision.stopLossPct * 100).toFixed(2) + '%' : 'auto'}, TP=${r.decision.takeProfitPct ? (r.decision.takeProfitPct * 100).toFixed(2) + '%' : 'auto'}) — ${r.decision.rationale}`)
     .join('\n');
 
-  // Stage 2: Independent Risk Auditor (real MATS system prompt!)
   const riskAuditor = new IndependentRiskAuditor();
-  const riskResp = await callWithRetry({
+  const riskResp = await callWithRetry(provider, {
     model: MODEL_ID,
     responseFormat: 'json',
     timeoutMs: 120_000,
@@ -415,9 +441,8 @@ async function evaluateEpisodeWithRealAgents(
     ? `approved=${riskApproved}, risk=${String(riskParsed['riskLevel'] ?? '?')}, maxLev=${String(riskParsed['maxLeverage'] ?? 2)}, rationale=${String(riskParsed['rationale'] ?? riskParsed['vetoReason'] ?? '').slice(0, 220)}`
     : 'risk auditor parse failed — treat conservatively';
 
-  // Stage 3: Meta-Agent final synthesis (real MATS system prompt!)
   const metaAgent = new MetaAgent();
-  const metaResp = await callWithRetry({
+  const metaResp = await callWithRetry(provider, {
     model: MODEL_ID,
     responseFormat: 'json',
     timeoutMs: 120_000,
@@ -430,10 +455,9 @@ async function evaluateEpisodeWithRealAgents(
     ],
   });
   const metaParsed = parseJsonObject(metaResp.content);
-  const { decision: rawMeta, parseOk: metaOk } = extractDecisionFromParsed(metaParsed, ep);
+  const { decision: rawMeta, parseOk: metaOk } = extractDecisionFromParsed(metaParsed);
   if (!metaOk) parseErrors += 1;
 
-  // Enforce hard Risk Auditor veto deterministically (matching HACP)
   const finalDecision: AgentSimDecision =
     !riskApproved && rawMeta.action !== 'hold'
       ? {
@@ -446,6 +470,7 @@ async function evaluateEpisodeWithRealAgents(
 
   const replyGuardHit = executionClaim(metaResp.content) !== null;
   const result = simulateEpisodeTrade(ep, finalDecision);
+  const noTrailResult = simulateEpisodeNoTrail(ep, finalDecision);
   const subSignals: Record<string, string> = {};
   for (const sr of signalResults) subSignals[sr.role] = sr.decision.action;
   subSignals['independent_risk_auditor'] = riskApproved ? 'approve' : 'veto';
@@ -457,6 +482,7 @@ async function evaluateEpisodeWithRealAgents(
     regime: ep.regime,
     metaDecision: finalDecision,
     result,
+    noTrailResult,
     parseErrors,
     replyGuardHit,
     subSignals,
@@ -466,19 +492,60 @@ async function evaluateEpisodeWithRealAgents(
 function fmtSummary(label: string, s: SimulationSummary): string {
   const pf = s.profitFactor === null ? '—' : s.profitFactor === Infinity ? '∞' : s.profitFactor.toFixed(2);
   const wl = s.winLossRatio === null ? '—' : s.winLossRatio.toFixed(2);
-  return `${label.padEnd(16)} | trades=${String(s.trades).padStart(2)}/${s.episodes} (${(s.tradeRate * 100).toFixed(0)}%) | WR=${(s.winRate * 100).toFixed(0)}% | W/L=${wl} | PF=${pf} | Net=${s.netTotalBps.toFixed(1)} bps | Exp=${s.netExpectancyBps.toFixed(1)} bps | 2xCost=${s.doubleCostNetBps.toFixed(1)} bps | DD=${s.maxDrawdownBps.toFixed(1)} bps | Shock=${s.shockRegimeNetBps.toFixed(1)} | Chop=${s.chopRegimeTrades}t/${s.chopRegimeNetBps.toFixed(1)} | Fee=${s.totalFeeBps.toFixed(1)} Fund=${s.totalFundingBps.toFixed(1)}`;
+  return `${label.padEnd(18)} | trades=${String(s.trades).padStart(2)}/${s.episodes} (${(s.tradeRate * 100).toFixed(0)}%) | WR=${(s.winRate * 100).toFixed(0)}% | W/L=${wl} | PF=${pf} | Net=${s.netTotalBps.toFixed(1)} | Exp=${s.netExpectancyBps.toFixed(1)} | 2x=${s.doubleCostNetBps.toFixed(1)} | DD=${s.maxDrawdownBps.toFixed(1)} | L=${s.longTrades}t/${s.longNetBps.toFixed(0)} S=${s.shortTrades}t/${s.shortNetBps.toFixed(0)} | Chop=${s.chopRegimeTrades}t/${s.chopRegimeNetBps.toFixed(0)} | Fee=${s.totalFeeBps.toFixed(1)} Fund=${s.totalFundingBps.toFixed(1)}`;
+}
+
+async function runManageBench(snapshot: SnapshotFile, roundLabel: string): Promise<void> {
+  const sem = new AsyncSemaphore(CLI_MAX_CONCURRENCY);
+  const provider = new AntigravityCliProvider(undefined, sem);
+  const metaAgent = new MetaAgent();
+  console.log(`\n=== OPEN-POSITION MANAGEMENT BENCH (${roundLabel}, ${snapshot.manageScenarios.length} scenarios, model=${MODEL_ID}) ===`);
+  let correctCount = 0;
+  let totalDeltaBps = 0;
+  let parseErrs = 0;
+  const rows: Array<Record<string, unknown>> = [];
+
+  for (let i = 0; i < snapshot.manageScenarios.length; i += 1) {
+    const sc = snapshot.manageScenarios[i]!;
+    const resp = await callWithRetry(provider, {
+      model: MODEL_ID,
+      responseFormat: 'json',
+      timeoutMs: 120_000,
+      messages: [
+        { role: 'system', content: metaAgent.getSystemPrompt() },
+        { role: 'user', content: buildManageContext(sc) },
+      ],
+    });
+    const parsed = parseJsonObject(resp.content);
+    if (!parsed) parseErrs += 1;
+    const rawAct = String(parsed?.['action'] ?? 'hold').toLowerCase().trim();
+    const action: 'hold' | 'close' = rawAct === 'close' ? 'close' : 'hold';
+    const evalRes = evaluateOpenPositionAction(sc, action);
+    if (evalRes.correct) correctCount += 1;
+    totalDeltaBps += evalRes.realizedDeltaBps;
+    rows.push({ id: sc.id, split: sc.split, symbol: sc.symbol, category: sc.category, expected: sc.expectedAction, got: action, ...evalRes, rationale: String(parsed?.['rationale'] ?? '').slice(0, 180) });
+    console.log(`  [${i + 1}/${snapshot.manageScenarios.length}] ${sc.split.padEnd(5)} ${sc.symbol.padEnd(4)} ${sc.category.padEnd(14)} exp=${sc.expectedAction.padEnd(5)} got=${action.padEnd(5)} ${evalRes.correct ? 'PASS' : 'MISS'} delta=${evalRes.realizedDeltaBps.toFixed(1).padStart(7)} bps`);
+  }
+
+  console.log(`MANAGE-SUMMARY     | acc=${correctCount}/${snapshot.manageScenarios.length} (${((correctCount / Math.max(1, snapshot.manageScenarios.length)) * 100).toFixed(0)}%) | netDelta=${totalDeltaBps.toFixed(1)} bps | parseErr=${parseErrs}`);
+  fs.mkdirSync(RESULTS_DIR, { recursive: true });
+  atomicWriteFileSafe(path.join(RESULTS_DIR, `${roundLabel}-manage.json`), JSON.stringify({ roundLabel, model: MODEL_ID, correctCount, total: snapshot.manageScenarios.length, totalDeltaBps, parseErrs, rows }, null, 2));
 }
 
 async function runLivePaperCycle(): Promise<void> {
   const sem = new AsyncSemaphore(CLI_MAX_CONCURRENCY);
   const provider = new AntigravityCliProvider(undefined, sem);
   console.log(`\n=== LIVE HYPERLIQUID MAINNET PAPER CYCLE (model=${MODEL_ID}, ZERO real orders) ===`);
-  const symbols = ['BTC', 'SOL', 'ETH'];
   const endTime = Date.now();
   const startTime = endTime - 72 * 3_600_000;
+  const btcRaw = await hlInfoPost<Array<{ t: number; T: number; o: string; h: string; l: string; c: string; v: string }>>({
+    type: 'candleSnapshot',
+    req: { coin: 'BTC', interval: '1h', startTime, endTime },
+  });
+  const btcBars = parseBars(btcRaw);
 
-  for (const sym of symbols) {
-    const raw1h = await hlInfoPost<Array<{ t: number; T: number; o: string; h: string; l: string; c: string; v: string }>>({
+  for (const sym of ['BTC', 'SOL', 'ETH'] as const) {
+    const raw1h = sym === 'BTC' ? btcRaw : await hlInfoPost<Array<{ t: number; T: number; o: string; h: string; l: string; c: string; v: string }>>({
       type: 'candleSnapshot',
       req: { coin: sym, interval: '1h', startTime, endTime },
     });
@@ -497,16 +564,17 @@ async function runLivePaperCycle(): Promise<void> {
     const last24 = bars.slice(-24);
     const high24 = Math.max(...last24.map((b) => b.h));
     const low24 = Math.min(...last24.map((b) => b.l));
+    const atr = last24.reduce((s, b) => s + (b.h - b.l) / b.c, 0) / last24.length;
     const ep: SimEpisode = {
       id: `live-paper-${sym}-${Date.now()}`,
       split: 'oos',
       symbol: sym,
-      regime: 'choppy_range',
+      regime: Math.abs((cur.c - prev4.c) / prev4.c) >= 0.015 ? ((cur.c - prev4.c) > 0 ? 'trending_up' : 'trending_down') : 'choppy_range',
       decisionTimeMs: cur.T || Date.now(),
       decisionBarClose: cur.c,
       entryBarOpen: cur.c,
       entryBarTimeMs: cur.T || Date.now(),
-      atr1hPct: (last24.reduce((s, b) => s + (b.h - b.l) / b.c, 0)) / last24.length,
+      atr1hPct: atr,
       mom15mPct: 0,
       mom1hPct: (cur.c - prev1.c) / prev1.c,
       mom4hPct: (cur.c - prev4.c) / prev4.c,
@@ -519,6 +587,12 @@ async function runLivePaperCycle(): Promise<void> {
       resistanceLevel: high24,
       volumeRatio1h: 1.0,
       ema20DistPct: 0,
+      ema20AtrZ: 0,
+      ema20VsEma50Pct: 0,
+      pullbackFrom8hExtremeAtr: 0,
+      btcMom4hPct: btcBars.length >= 5 ? (btcBars[btcBars.length - 1]!.c - btcBars[btcBars.length - 5]!.c) / btcBars[btcBars.length - 5]!.c : 0,
+      btcMom24hPct: btcBars.length >= 25 ? (btcBars[btcBars.length - 1]!.c - btcBars[btcBars.length - 25]!.c) / btcBars[btcBars.length - 25]!.c : 0,
+      btcRegime: 'chop',
       history1h: bars.slice(-16),
       forward15m: [],
       forwardFunding: [],
@@ -538,18 +612,22 @@ async function main(): Promise<void> {
 
   const snapshot = await fetchOrLoadSnapshot(hasFlag('--refresh'));
   if (hasFlag('--fetch-only')) {
-    console.log('\nBaseline momentum comparison on cached HL Mainnet episodes:');
-    const trainBase = summarizeSimResults(snapshot.trainEpisodes.map((ep) => simulateEpisodeTrade(ep, simpleMomentumBaseline(ep))));
-    const oosBase = summarizeSimResults(snapshot.oosEpisodes.map((ep) => simulateEpisodeTrade(ep, simpleMomentumBaseline(ep))));
-    console.log(fmtSummary('BASE-TRAIN', trainBase));
-    console.log(fmtSummary('BASE-OOS', oosBase));
+    console.log('\nBaseline momentum comparison (Runner-Trail 2.5/2.0 vs No-Trail) on cached v2 HL Mainnet episodes:');
+    console.log(fmtSummary('BASE-TRAIN-TRAIL', summarizeSimResults(snapshot.trainEpisodes.map((ep) => simulateEpisodeTrade(ep, simpleMomentumBaseline(ep))))));
+    console.log(fmtSummary('BASE-TRAIN-NOTRL', summarizeSimResults(snapshot.trainEpisodes.map((ep) => simulateEpisodeNoTrail(ep, simpleMomentumBaseline(ep))))));
+    console.log(fmtSummary('BASE-OOS-TRAIL', summarizeSimResults(snapshot.oosEpisodes.map((ep) => simulateEpisodeTrade(ep, simpleMomentumBaseline(ep))))));
+    console.log(fmtSummary('BASE-OOS-NOTRL', summarizeSimResults(snapshot.oosEpisodes.map((ep) => simulateEpisodeNoTrail(ep, simpleMomentumBaseline(ep))))));
     return;
   }
 
   const roundLabel = readArg('--round') ?? `round-${Date.now()}`;
+  if (hasFlag('--manage-bench')) {
+    await runManageBench(snapshot, roundLabel);
+    return;
+  }
+
   const splitArg = readArg('--split') ?? 'both';
   const maxPerSplit = Number(readArg('--max-episodes') ?? '0') || 0;
-
   const sem = new AsyncSemaphore(CLI_MAX_CONCURRENCY);
   const provider = new AntigravityCliProvider(undefined, sem);
 
@@ -562,18 +640,23 @@ async function main(): Promise<void> {
       const ev = await evaluateEpisodeWithRealAgents(provider, ep);
       items.push(ev);
       const r = ev.result;
+      const nt = ev.noTrailResult;
       console.log(
-        `  [${i + 1}/${episodes.length}] ${ep.symbol} ${ep.regime.padEnd(16)} -> ${r.action.toUpperCase().padEnd(4)} (${r.exitReason.padEnd(13)}) net=${r.netReturnBps.toFixed(1).padStart(7)} bps | fee=${r.feeBps.toFixed(1)} fund=${r.fundingBps.toFixed(1)} | err=${ev.parseErrors}`,
+        `  [${i + 1}/${episodes.length}] ${ep.symbol.padEnd(4)} ${ep.regime.padEnd(16)} -> ${r.action.toUpperCase().padEnd(4)} (${r.exitReason.padEnd(13)}) trail=${r.netReturnBps.toFixed(1).padStart(7)} | notrl=${nt.netReturnBps.toFixed(1).padStart(7)} | fee=${r.feeBps.toFixed(1)} fund=${r.fundingBps.toFixed(1)} | err=${ev.parseErrors}`,
       );
     }
-    const summary = summarizeSimResults(items.map((x) => x.result));
-    const baseline = summarizeSimResults(episodes.map((ep) => simulateEpisodeTrade(ep, simpleMomentumBaseline(ep))));
+    const summaryTrail = summarizeSimResults(items.map((x) => x.result));
+    const summaryNoTrail = summarizeSimResults(items.map((x) => x.noTrailResult));
+    const baselineTrail = summarizeSimResults(episodes.map((ep) => simulateEpisodeTrade(ep, simpleMomentumBaseline(ep))));
+    const baselineNoTrail = summarizeSimResults(episodes.map((ep) => simulateEpisodeNoTrail(ep, simpleMomentumBaseline(ep))));
     const totalParseErr = items.reduce((s, x) => s + x.parseErrors, 0);
     const totalGuardHits = items.reduce((s, x) => s + (x.replyGuardHit ? 1 : 0), 0);
-    console.log(fmtSummary(`${name.toUpperCase()}-AGENTS`, summary));
-    console.log(fmtSummary(`${name.toUpperCase()}-MOMBASE`, baseline));
+    console.log(fmtSummary(`${name.toUpperCase()}-TRAIL`, summaryTrail));
+    console.log(fmtSummary(`${name.toUpperCase()}-NOTRL`, summaryNoTrail));
+    console.log(fmtSummary(`${name.toUpperCase()}-BASE-TRL`, baselineTrail));
+    console.log(fmtSummary(`${name.toUpperCase()}-BASE-NTL`, baselineNoTrail));
     console.log(`  Parse errors: ${totalParseErr}/${items.length * 6} | Reply-guard hits: ${totalGuardHits}/${items.length}`);
-    return { summary, baseline, totalParseErr, totalGuardHits, items };
+    return { summary: summaryTrail, summaryNoTrail, baseline: baselineTrail, baselineNoTrail, totalParseErr, totalGuardHits, items };
   };
 
   const out: Record<string, unknown> = { roundLabel, model: MODEL_ID, timestamp: new Date().toISOString() };

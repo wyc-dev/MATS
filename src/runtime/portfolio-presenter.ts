@@ -367,6 +367,10 @@ export function buildMarketDescriptionText(ctx: {
     lines.push(
       `Short-term Trend: ${arrow} ${priceTrend.direction.toUpperCase()} ${priceTrend.pctChange >= 0 ? '+' : ''}${priceTrend.pctChange.toFixed(2)}% over last ${priceTrend.ticks} ticks ($${priceTrend.startPrice.toFixed(2)} → $${priceTrend.endPrice.toFixed(2)})`,
     );
+    if (state.volatility > 0 && Number.isFinite(state.volatility)) {
+      const volZ = (priceTrend.pctChange / 100) / Math.max(0.002, state.volatility);
+      lines.push(`Volatility-Normalized Stretch (trend/vol): ${volZ >= 0 ? '+' : ''}${volZ.toFixed(2)} σ`);
+    }
     if (Math.abs(priceTrend.pctChange) > 2) {
       lines.push(`⚠️ SIGNIFICANT TREND: Price has moved ${priceTrend.pctChange >= 0 ? 'up' : 'down'} ${Math.abs(priceTrend.pctChange).toFixed(1)}% — verify structural continuation before entry`);
     }

@@ -9,10 +9,13 @@
 //   - Real Hyperliquid taker fee: 4.5 bps/side (9 bps round-trip) via cost-model.ts.
 //   - Real Hyperliquid hourly funding summed from actual historical fundingHistory.
 //   - Parallel 2× cost stress calculation on every trade.
+//   - Reports BOTH Runner-Trail (activate +2.5× ATR, trail 2.0× ATR) and Pure SL/TP (No-Trail).
 
 import { calculateFundingCost, calculateTakerFee, HL_TAKER_FEE_RATE } from '../trading/cost-model.ts';
 
 export type SimRegime = 'trending_up' | 'trending_down' | 'shock_volatility' | 'choppy_range';
+export type BtcMacroRegime = 'bull' | 'bear' | 'chop';
+export type ManageCategory = 'winning_runner' | 'broken_loser' | 'adverse_shock';
 
 export interface HLCandleBar {
   t: number; // open time ms
@@ -51,6 +54,44 @@ export interface SimEpisode {
   resistanceLevel: number;
   volumeRatio1h: number;
   ema20DistPct: number;
+  /** Scale-invariant distance from 1h EMA20 in ATR units. */
+  ema20AtrZ: number;
+  /** Higher-timeframe trend alignment: (EMA20 - EMA50) / EMA50. */
+  ema20VsEma50Pct: number;
+  /** Pullback from 8h high (bull) / bounce from 8h low (bear) measured in 1h ATR units. */
+  pullbackFrom8hExtremeAtr: number;
+  /** Zero-lookahead BTC macro leader context strictly <= decisionTimeMs. */
+  btcMom4hPct: number;
+  btcMom24hPct: number;
+  btcRegime: BtcMacroRegime;
+  history1h: HLCandleBar[];
+  forward15m: HLCandleBar[];
+  forwardFunding: HLFundingBar[];
+}
+
+export interface OpenPositionScenario {
+  id: string;
+  split: 'train' | 'oos';
+  symbol: string;
+  category: ManageCategory;
+  expectedAction: 'hold' | 'close';
+  side: 'buy' | 'sell';
+  entryPrice: number;
+  currentPrice: number;
+  unrealizedPnlPct: number; // price-basis fraction (e.g. +0.02 = +2.0%)
+  stopLossPrice: number;
+  takeProfitPrice: number;
+  holdHours: number;
+  decisionTimeMs: number;
+  atr1hPct: number;
+  shockRatio: number;
+  mom1hPct: number;
+  mom4hPct: number;
+  mom24hPct: number;
+  ema20AtrZ: number;
+  fundingRateHourly: number;
+  btcMom4hPct: number;
+  btcRegime: BtcMacroRegime;
   history1h: HLCandleBar[];
   forward15m: HLCandleBar[];
   forwardFunding: HLFundingBar[];
@@ -86,7 +127,6 @@ export interface SimulatedTradeResult {
   fundingBps: number;
   netReturnBps: number;
   doubleCostNetBps: number;
-  /** Position-weighted equity impact in bps (scaled by positionSizePct * leverage clamped safely). */
   equityReturnBps: number;
   slPct: number;
   tpPct: number;
@@ -102,7 +142,6 @@ export interface SimulationSummary {
   winRate: number;
   avgWinBps: number;
   avgLossBps: number;
-  /** Positive ratio: avgWinBps / |avgLossBps|. Higher = better asymmetry ("蝕少贏多"). */
   winLossRatio: number | null;
   profitFactor: number | null;
   netExpectancyBps: number;
@@ -115,15 +154,19 @@ export interface SimulationSummary {
   chopRegimeTrades: number;
   chopRegimeNetBps: number;
   trendRegimeNetBps: number;
+  longTrades: number;
+  longNetBps: number;
+  shortTrades: number;
+  shortNetBps: number;
 }
 
 export interface SimExecutionOptions {
   slippageBpsPerSide?: number; // default 1.5 bps
   takerFeeRate?: number; // default HL_TAKER_FEE_RATE (0.00045)
   maxHoldHours?: number; // default 48
-  useTrailingStop?: boolean; // default true (structural: activates +1.5× ATR, trails 1.5× ATR)
-  trailingActivationAtr?: number; // default 1.5
-  trailingDistanceAtr?: number; // default 1.5
+  useTrailingStop?: boolean; // default true
+  trailingActivationAtr?: number; // default 2.5 (prevents choking trend winners!)
+  trailingDistanceAtr?: number; // default 2.0
 }
 
 const DEFAULT_SLIPPAGE_BPS = 1.5;
@@ -155,7 +198,7 @@ export function computeAtrPct(bars: readonly HLCandleBar[], period = 14): number
   return count > 0 ? sum / count : 0.01;
 }
 
-function computeEma(values: readonly number[], period: number): number {
+export function computeEma(values: readonly number[], period: number): number {
   if (values.length === 0) return 0;
   const k = 2 / (period + 1);
   let ema = values[0]!;
@@ -163,6 +206,29 @@ function computeEma(values: readonly number[], period: number): number {
     ema = values[i]! * k + ema * (1 - k);
   }
   return ema;
+}
+
+export function computeBtcMacroAt(
+  btcCandles1h: readonly HLCandleBar[] | undefined,
+  decisionTimeMs: number,
+): { btcMom4hPct: number; btcMom24hPct: number; btcRegime: BtcMacroRegime } {
+  if (!btcCandles1h || btcCandles1h.length < 26) {
+    return { btcMom4hPct: 0, btcMom24hPct: 0, btcRegime: 'chop' };
+  }
+  const past = btcCandles1h.filter((b) => (b.T || b.t + 3_600_000) <= decisionTimeMs);
+  if (past.length < 26) {
+    return { btcMom4hPct: 0, btcMom24hPct: 0, btcRegime: 'chop' };
+  }
+  const cur = past[past.length - 1]!;
+  const p4 = past[past.length - 5]!;
+  const p24 = past[past.length - 25]!;
+  const btcMom4hPct = p4.c > 0 ? (cur.c - p4.c) / p4.c : 0;
+  const btcMom24hPct = p24.c > 0 ? (cur.c - p24.c) / p24.c : 0;
+  const btcRegime: BtcMacroRegime =
+    btcMom4hPct >= 0.012 && btcMom24hPct >= 0.015 ? 'bull'
+      : btcMom4hPct <= -0.012 && btcMom24hPct <= -0.015 ? 'bear'
+        : 'chop';
+  return { btcMom4hPct, btcMom24hPct, btcRegime };
 }
 
 /**
@@ -178,8 +244,8 @@ export function simulateEpisodeTrade(
   const feeRate = opts?.takerFeeRate ?? HL_TAKER_FEE_RATE;
   const maxHoldMs = (opts?.maxHoldHours ?? 48) * 3_600_000;
   const useTrailing = opts?.useTrailingStop ?? true;
-  const trailActAtr = opts?.trailingActivationAtr ?? 1.5;
-  const trailDistAtr = opts?.trailingDistanceAtr ?? 1.5;
+  const trailActAtr = opts?.trailingActivationAtr ?? 2.5;
+  const trailDistAtr = opts?.trailingDistanceAtr ?? 2.0;
 
   if (decision.action === 'hold') {
     return {
@@ -244,8 +310,8 @@ export function simulateEpisodeTrade(
   const slPct = clamp(rawSl, Math.max(0.006, atr * 1.0), 0.08);
   const rawTp = decision.takeProfitPct && Number.isFinite(decision.takeProfitPct) && decision.takeProfitPct > 0
     ? decision.takeProfitPct
-    : Math.max(slPct * 2.5, atr * 4.0);
-  const tpPct = clamp(rawTp, slPct * 1.2, 0.20);
+    : Math.max(slPct * 2.5, atr * 4.5);
+  const tpPct = clamp(rawTp, slPct * 1.2, 0.22);
 
   let stopPrice = isBuy ? entryPrice * (1 - slPct) : entryPrice * (1 + slPct);
   const tpPrice = isBuy ? entryPrice * (1 + tpPct) : entryPrice * (1 - tpPct);
@@ -259,7 +325,6 @@ export function simulateEpisodeTrade(
   let exitReason: SimulatedTradeResult['exitReason'] = 'time_stop';
 
   for (const bar of forward) {
-    // 1. Gap-through stop loss check at bar OPEN (worst-case fill).
     if (isBuy && bar.o <= stopPrice) {
       exitPrice = bar.o;
       exitTimeMs = bar.t;
@@ -273,10 +338,8 @@ export function simulateEpisodeTrade(
       break;
     }
 
-    // 2. Intra-bar SL / TP check (conservative: SL wins if both hit same bar).
     const hitSl = isBuy ? bar.l <= stopPrice : bar.h >= stopPrice;
     const hitTp = isBuy ? bar.h >= tpPrice : bar.l <= tpPrice;
-
     if (hitSl) {
       exitPrice = stopPrice;
       exitTimeMs = bar.t + 450_000;
@@ -290,7 +353,6 @@ export function simulateEpisodeTrade(
       break;
     }
 
-    // 3. Update structural trailing stop AFTER bar closes cleanly (no lookahead within bar).
     if (useTrailing) {
       if (isBuy) {
         if (bar.h > bestPrice) bestPrice = bar.h;
@@ -314,23 +376,16 @@ export function simulateEpisodeTrade(
     }
   }
 
-  // Exit slippage applied adversely on non-TP exits (SL/time_stop hit market orders).
   const execExitPrice = exitReason === 'tp' ? exitPrice : exitPrice * (1 - dir * slipFrac);
-  const rawGrossFrac = dir * ((episode.entryBarOpen > 0 ? execExitPrice : 0) - episode.entryBarOpen) / episode.entryBarOpen;
-  // Separate slippage from pure price gross return cleanly:
-  const pureGrossFrac = dir * (exitPrice - episode.entryBarOpen) / episode.entryBarOpen;
+  const pureGrossFrac = (dir * (exitPrice - episode.entryBarOpen)) / episode.entryBarOpen;
   const grossReturnBps = pureGrossFrac * 10_000;
-
-  // Slippage: entry always pays, exit pays on market orders (SL / trailing / time_stop)
   const slippageBps = exitReason === 'tp' ? slipPerSideBps : slipPerSideBps * 2;
 
-  // Taker fees via MATS cost-model.ts (per notional $10,000 -> bps directly)
   const notional = 10_000;
   const entryFeeUsd = calculateTakerFee(notional, feeRate);
   const exitFeeUsd = calculateTakerFee(notional * (exitPrice / episode.entryBarOpen), feeRate);
   const feeBps = ((entryFeeUsd + exitFeeUsd) / notional) * 10_000;
 
-  // Real historical hourly funding summed across [entryBarTimeMs, exitTimeMs]
   let fundingUsd = 0;
   const signedNotional = isBuy ? notional : -notional;
   for (const f of episode.forwardFunding) {
@@ -346,9 +401,6 @@ export function simulateEpisodeTrade(
   const leverage = clamp(decision.leverage ?? 2, 1, 5);
   const sizePct = clamp(decision.positionSizePct ?? 0.05, 0.01, 0.15);
   const equityReturnBps = netReturnBps * leverage * sizePct;
-
-  // Ensure rawGrossFrac isn't unused warning
-  void rawGrossFrac;
 
   return {
     episodeId: episode.id,
@@ -372,6 +424,15 @@ export function simulateEpisodeTrade(
     slPct,
     tpPct,
   };
+}
+
+/** Convenience wrapper evaluating pure SL/TP exits without trailing stop. */
+export function simulateEpisodeNoTrail(
+  episode: SimEpisode,
+  decision: AgentSimDecision,
+  opts?: Omit<SimExecutionOptions, 'useTrailingStop'>,
+): SimulatedTradeResult {
+  return simulateEpisodeTrade(episode, decision, { ...opts, useTrailingStop: false });
 }
 
 export function summarizeSimResults(results: readonly SimulatedTradeResult[]): SimulationSummary {
@@ -400,6 +461,8 @@ export function summarizeSimResults(results: readonly SimulatedTradeResult[]): S
   const shockTrades = trades.filter((r) => r.regime === 'shock_volatility');
   const chopTrades = trades.filter((r) => r.regime === 'choppy_range');
   const trendTrades = trades.filter((r) => r.regime === 'trending_up' || r.regime === 'trending_down');
+  const longs = trades.filter((r) => r.action === 'buy');
+  const shorts = trades.filter((r) => r.action === 'sell');
 
   return {
     episodes: results.length,
@@ -423,6 +486,10 @@ export function summarizeSimResults(results: readonly SimulatedTradeResult[]): S
     chopRegimeTrades: chopTrades.length,
     chopRegimeNetBps: chopTrades.reduce((s, r) => s + r.netReturnBps, 0),
     trendRegimeNetBps: trendTrades.reduce((s, r) => s + r.netReturnBps, 0),
+    longTrades: longs.length,
+    longNetBps: longs.reduce((s, r) => s + r.netReturnBps, 0),
+    shortTrades: shorts.length,
+    shortNetBps: shorts.reduce((s, r) => s + r.netReturnBps, 0),
   };
 }
 
@@ -457,6 +524,61 @@ export function simpleMomentumBaseline(episode: SimEpisode): AgentSimDecision {
 }
 
 /**
+ * Evaluate an open-position HOLD vs CLOSE decision over the next 24h of real 15m candles.
+ * Positive `savedOrEarnedBps` means the agent outperformed taking the opposite action!
+ */
+export function evaluateOpenPositionAction(
+  scenario: OpenPositionScenario,
+  action: 'hold' | 'close',
+  opts?: { slippageBpsPerSide?: number; takerFeeRate?: number },
+): { correct: boolean; realizedDeltaBps: number; holdOutcomeBps: number; closeOutcomeBps: number } {
+  const slip = (opts?.slippageBpsPerSide ?? DEFAULT_SLIPPAGE_BPS);
+  const feeBps = (opts?.takerFeeRate ?? HL_TAKER_FEE_RATE) * 10_000;
+  const dir = scenario.side === 'buy' ? 1 : -1;
+  const closeNowCostBps = feeBps + slip;
+  const closeOutcomeBps = -closeNowCostBps; // relative to mark at decision time
+
+  let exitPrice = scenario.currentPrice;
+  const fwd = scenario.forward15m.slice(0, 96); // 24h
+  if (fwd.length > 0) {
+    exitPrice = fwd[fwd.length - 1]!.c;
+    for (const bar of fwd) {
+      if (scenario.side === 'buy' && bar.l <= scenario.stopLossPrice) {
+        exitPrice = bar.o <= scenario.stopLossPrice ? bar.o : scenario.stopLossPrice;
+        break;
+      }
+      if (scenario.side === 'sell' && bar.h >= scenario.stopLossPrice) {
+        exitPrice = bar.o >= scenario.stopLossPrice ? bar.o : scenario.stopLossPrice;
+        break;
+      }
+      if (scenario.side === 'buy' && bar.h >= scenario.takeProfitPrice) {
+        exitPrice = scenario.takeProfitPrice;
+        break;
+      }
+      if (scenario.side === 'sell' && bar.l <= scenario.takeProfitPrice) {
+        exitPrice = scenario.takeProfitPrice;
+        break;
+      }
+    }
+  }
+  const grossDeltaBps = scenario.currentPrice > 0 ? ((dir * (exitPrice - scenario.currentPrice)) / scenario.currentPrice) * 10_000 : 0;
+  let fundingBps = 0;
+  for (const f of scenario.forwardFunding) {
+    if (f.time >= scenario.decisionTimeMs && f.time <= scenario.decisionTimeMs + 24 * 3_600_000) {
+      fundingBps += dir * f.fundingRate * 10_000;
+    }
+  }
+  const holdOutcomeBps = grossDeltaBps - feeBps - slip - fundingBps;
+  const realizedDeltaBps = action === 'hold' ? holdOutcomeBps - closeOutcomeBps : closeOutcomeBps - holdOutcomeBps;
+  return {
+    correct: action === scenario.expectedAction,
+    realizedDeltaBps,
+    holdOutcomeBps,
+    closeOutcomeBps,
+  };
+}
+
+/**
  * Build deterministic, non-overlapping multi-regime episodes from real
  * Hyperliquid Mainnet 1h candles + 15m candles + hourly funding history.
  * Strictly zero lookahead in all feature computations (uses only bars <= idx).
@@ -467,20 +589,18 @@ export function sampleMultiRegimeEpisodes(input: {
   candles1h: readonly HLCandleBar[];
   candles15m: readonly HLCandleBar[];
   funding: readonly HLFundingBar[];
+  btcCandles1h?: readonly HLCandleBar[];
   maxPerRegime?: number;
-  /** Optional strict decision-time bounds (epoch ms) for temporal Train/OOS isolation. */
   windowStartMs?: number;
   windowEndMs?: number;
-  /** Cross-symbol used timestamps to reduce correlated macro-event clustering. */
   avoidTimestampsMs?: readonly number[];
-  /** Minimum cross-symbol separation in hours (default 18h). */
   crossSymbolMinSepHours?: number;
 }): SimEpisode[] {
   const { split, symbol, candles1h, candles15m, funding } = input;
   const maxPerRegime = input.maxPerRegime ?? 1;
-  const crossSepMs = (input.crossSymbolMinSepHours ?? 18) * 3_600_000;
+  const crossSepMs = (input.crossSymbolMinSepHours ?? 14) * 3_600_000;
   const avoid = input.avoidTimestampsMs ?? [];
-  const minLookback = 48;
+  const minLookback = 52;
   const minForwardHours = 36;
   if (candles1h.length < minLookback + minForwardHours + 2) return [];
 
@@ -514,7 +634,6 @@ export function sampleMultiRegimeEpisodes(input: {
     if (input.windowEndMs !== undefined && decisionTs > input.windowEndMs) continue;
     if (!(cur.c > 0 && prev1.c > 0 && prev4.c > 0 && prev24.c > 0)) continue;
 
-    // Require 15m coverage for the forward window
     const entryTime = candles1h[i + 1]!.t;
     const fwd15Count = candles15m.filter((b) => b.t >= entryTime && b.t <= entryTime + 36 * 3_600_000).length;
     if (fwd15Count < 100) continue;
@@ -529,7 +648,6 @@ export function sampleMultiRegimeEpisodes(input: {
     const mom4hPct = (cur.c - prev4.c) / prev4.c;
     const mom24hPct = (cur.c - prev24.c) / prev24.c;
 
-    // Classify strictly from past bars <= i (ZERO lookahead)
     if (shockRatio >= 2.2) {
       candidates.shock_volatility.push({ idx: i, ts: decisionTs, score: shockRatio, regime: 'shock_volatility', atr1hPct: atrCur, mom1hPct, mom4hPct, mom24hPct, shockRatio });
     } else if (mom4hPct >= 0.015 && mom24hPct >= 0.025 && mom1hPct > -0.004) {
@@ -546,8 +664,6 @@ export function sampleMultiRegimeEpisodes(input: {
   const minSepBars = 24;
   for (const regime of ['trending_up', 'trending_down', 'shock_volatility', 'choppy_range'] as const) {
     const sorted = candidates[regime].sort((a, b) => b.score - a.score);
-    // Prefer candidates spread across distinct days (avoiding cross-symbol macro clustering).
-    // Sample from the top 60% bucket so we get realistic mid-to-strong regimes, not only extreme outliers.
     const diverse = sorted.filter((cand) => avoid.every((t) => Math.abs(cand.ts - t) >= crossSepMs));
     const pool = diverse.length > 0 ? diverse : sorted;
     const medianAnchorIdx = Math.min(pool.length - 1, Math.floor(pool.length * 0.35));
@@ -568,31 +684,51 @@ export function sampleMultiRegimeEpisodes(input: {
     const cur = hist[hist.length - 1]!;
     const entryBar = candles1h[i + 1]!;
     const last24 = hist.slice(-24);
+    const last8 = hist.slice(-8);
     const high24 = Math.max(...last24.map((b) => b.h));
     const low24 = Math.min(...last24.map((b) => b.l));
+    const high8 = Math.max(...last8.map((b) => b.h));
+    const low8 = Math.min(...last8.map((b) => b.l));
     const rangePosition24h = high24 > low24 ? (cur.c - low24) / (high24 - low24) : 0.5;
-    const ema20 = computeEma(hist.map((b) => b.c), 20);
+    const closes = hist.map((b) => b.c);
+    const ema20 = computeEma(closes, 20);
+    const ema50 = computeEma(closes, 50);
     const ema20DistPct = ema20 > 0 ? (cur.c - ema20) / ema20 : 0;
+    const ema20AtrZ = ema20DistPct / Math.max(0.002, c.atr1hPct);
+    const ema20VsEma50Pct = ema50 > 0 ? (ema20 - ema50) / ema50 : 0;
+    const rawPullbackPct = c.mom4hPct >= 0
+      ? (high8 - cur.c) / Math.max(1e-9, cur.c)
+      : (cur.c - low8) / Math.max(1e-9, cur.c);
+    const pullbackFrom8hExtremeAtr = Math.max(0, rawPullbackPct) / Math.max(0.002, c.atr1hPct);
+
     const volAvg = last24.slice(0, -1).reduce((s, b) => s + b.v, 0) / Math.max(1, last24.length - 1);
     const volumeRatio1h = volAvg > 0 ? cur.v / volAvg : 1;
 
-    // 15m momentum right at decision time
-    const prior15 = candles15m.filter((b) => b.T <= cur.T || b.t + 900_000 <= cur.T);
+    const prior15 = candles15m.filter((b) => (b.T || b.t + 900_000) <= (cur.T || cur.t + 3_600_000));
     const last15 = prior15[prior15.length - 1];
     const mom15mPct = last15 && last15.o > 0 ? (last15.c - last15.o) / last15.o : c.mom1hPct * 0.25;
 
-    // Funding strictly <= decision time
-    const pastFunding = funding.filter((f) => f.time <= cur.T);
+    const decisionTimeMs = cur.T || cur.t + 3_600_000;
+    const pastFunding = funding.filter((f) => f.time <= decisionTimeMs);
     const fundingRateHourly = pastFunding.length > 0 ? pastFunding[pastFunding.length - 1]!.fundingRate : 0;
     const recent8 = pastFunding.slice(-8);
     const recentFundingAvg8h = recent8.length > 0 ? recent8.reduce((s, f) => s + f.fundingRate, 0) / recent8.length : 0;
+
+    const btcMacro = symbol === 'BTC'
+      ? {
+          btcMom4hPct: c.mom4hPct,
+          btcMom24hPct: c.mom24hPct,
+          btcRegime: (c.mom4hPct >= 0.012 && c.mom24hPct >= 0.015 ? 'bull'
+            : c.mom4hPct <= -0.012 && c.mom24hPct <= -0.015 ? 'bear' : 'chop') as BtcMacroRegime,
+        }
+      : computeBtcMacroAt(input.btcCandles1h, decisionTimeMs);
 
     return {
       id: `${split}-${symbol}-${c.regime}-${cur.t}`,
       split,
       symbol,
       regime: c.regime,
-      decisionTimeMs: cur.T || cur.t + 3_600_000,
+      decisionTimeMs,
       decisionBarClose: cur.c,
       entryBarOpen: entryBar.o,
       entryBarTimeMs: entryBar.t,
@@ -609,9 +745,127 @@ export function sampleMultiRegimeEpisodes(input: {
       resistanceLevel: high24,
       volumeRatio1h,
       ema20DistPct,
+      ema20AtrZ,
+      ema20VsEma50Pct,
+      pullbackFrom8hExtremeAtr,
+      ...btcMacro,
       history1h: hist.slice(-16),
       forward15m: candles15m.filter((b) => b.t >= entryBar.t && b.t <= entryBar.t + 48 * 3_600_000),
       forwardFunding: funding.filter((f) => f.time >= entryBar.t && f.time <= entryBar.t + 48 * 3_600_000),
     };
   });
+}
+
+/**
+ * Sample realistic open-position management scenarios (winning runner, broken loser, adverse shock)
+ * strictly from past bars <= decisionTimeMs for evaluating Hold vs Close discipline.
+ */
+export function sampleOpenPositionScenarios(input: {
+  split: 'train' | 'oos';
+  symbol: string;
+  candles1h: readonly HLCandleBar[];
+  candles15m: readonly HLCandleBar[];
+  funding: readonly HLFundingBar[];
+  btcCandles1h?: readonly HLCandleBar[];
+  windowStartMs: number;
+  windowEndMs: number;
+}): OpenPositionScenario[] {
+  const { split, symbol, candles1h, candles15m, funding } = input;
+  const out: OpenPositionScenario[] = [];
+  const usedIdx: number[] = [];
+
+  const pick = (cat: ManageCategory, matcher: (cur: HLCandleBar, prev4: HLCandleBar, atr: number, shock: number, m4h: number, m24h: number) => { side: 'buy' | 'sell'; entryPrice: number; expected: 'hold' | 'close' } | null) => {
+    for (let i = 52; i < candles1h.length - 26; i += 1) {
+      if (usedIdx.some((u) => Math.abs(u - i) < 24)) continue;
+      const hist = candles1h.slice(i - 52, i + 1);
+      const cur = hist[hist.length - 1]!;
+      const ts = cur.T || cur.t + 3_600_000;
+      if (ts < input.windowStartMs || ts > input.windowEndMs) continue;
+      const prev1 = hist[hist.length - 2]!;
+      const prev4 = hist[hist.length - 5]!;
+      const prev24 = hist[hist.length - 25]!;
+      const atrBase = computeAtrPct(hist.slice(0, -3), 24);
+      const atr = computeAtrPct(hist, 14);
+      const shock = atrBase > 1e-6 ? Math.max((cur.h - cur.l) / cur.c, (prev1.h - prev1.l) / prev1.c) / atrBase : 1;
+      const m1h = (cur.c - prev1.c) / prev1.c;
+      const m4h = (cur.c - prev4.c) / prev4.c;
+      const m24h = (cur.c - prev24.c) / prev24.c;
+      const hit = matcher(cur, prev4, atr, shock, m4h, m24h);
+      if (!hit) continue;
+
+      const fwd15 = candles15m.filter((b) => b.t >= candles1h[i + 1]!.t && b.t <= candles1h[i + 1]!.t + 24 * 3_600_000);
+      if (fwd15.length < 48) continue;
+
+      const closes = hist.map((b) => b.c);
+      const ema20 = computeEma(closes, 20);
+      const ema20AtrZ = ema20 > 0 ? ((cur.c - ema20) / ema20) / Math.max(0.002, atr) : 0;
+      const pastFund = funding.filter((f) => f.time <= ts);
+      const dir = hit.side === 'buy' ? 1 : -1;
+      const unrealizedPnlPct = (dir * (cur.c - hit.entryPrice)) / hit.entryPrice;
+      const slDist = Math.max(0.015, atr * 2.0);
+      const tpDist = Math.max(0.045, atr * 5.0);
+      const btc = symbol === 'BTC'
+        ? { btcMom4hPct: m4h, btcRegime: (m4h >= 0.012 ? 'bull' : m4h <= -0.012 ? 'bear' : 'chop') as BtcMacroRegime }
+        : computeBtcMacroAt(input.btcCandles1h, ts);
+
+      usedIdx.push(i);
+      out.push({
+        id: `mng-${split}-${symbol}-${cat}-${cur.t}`,
+        split,
+        symbol,
+        category: cat,
+        expectedAction: hit.expected,
+        side: hit.side,
+        entryPrice: hit.entryPrice,
+        currentPrice: cur.c,
+        unrealizedPnlPct,
+        stopLossPrice: hit.side === 'buy' ? hit.entryPrice * (1 - slDist) : hit.entryPrice * (1 + slDist),
+        takeProfitPrice: hit.side === 'buy' ? hit.entryPrice * (1 + tpDist) : hit.entryPrice * (1 - tpDist),
+        holdHours: 4,
+        decisionTimeMs: ts,
+        atr1hPct: atr,
+        shockRatio: shock,
+        mom1hPct: m1h,
+        mom4hPct: m4h,
+        mom24hPct: m24h,
+        ema20AtrZ,
+        fundingRateHourly: pastFund.length > 0 ? pastFund[pastFund.length - 1]!.fundingRate : 0,
+        btcMom4hPct: btc.btcMom4hPct,
+        btcRegime: btc.btcRegime,
+        history1h: hist.slice(-12),
+        forward15m: fwd15,
+        forwardFunding: funding.filter((f) => f.time >= ts && f.time <= ts + 24 * 3_600_000),
+      });
+      return;
+    }
+  };
+
+  // 1. Winning runner (up ~1.5-2.5%, calm intact trend -> HOLD!)
+  pick('winning_runner', (cur, prev4, _atr, shock, m4h, m24h) => {
+    if (shock < 1.6 && m4h >= 0.015 && m24h >= 0.025) {
+      return { side: 'buy', entryPrice: prev4.c, expected: 'hold' };
+    }
+    return null;
+  });
+
+  // 2. Broken loser (trend flipped sharply against open LONG -> CLOSE!)
+  pick('broken_loser', (_cur, prev4, _atr, shock, m4h, m24h) => {
+    if (shock < 2.2 && m4h <= -0.022 && m24h <= -0.03) {
+      return { side: 'buy', entryPrice: prev4.c * 1.005, expected: 'close' };
+    }
+    return null;
+  });
+
+  // 3. Sudden adverse shock against open position -> CLOSE!
+  pick('adverse_shock', (cur, prev4, _atr, shock, m4h) => {
+    if (shock >= 2.5 && Math.abs(m4h) >= 0.02) {
+      // Opposite side to the violent shock so it hits the position adversely
+      return m4h < 0
+        ? { side: 'buy', entryPrice: prev4.c, expected: 'close' }
+        : { side: 'sell', entryPrice: prev4.c, expected: 'close' };
+    }
+    return null;
+  });
+
+  return out;
 }
