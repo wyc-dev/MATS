@@ -17,26 +17,40 @@ set -uo pipefail
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$PROJECT_DIR"
 
-# v2.0.216: Auto git pull — ensure latest version before starting
-# This helps beta testers always run the newest code without manual git pull.
-echo "[start-loop] Checking for updates..."
-GIT_CHANGES=$(git fetch origin 2>&1)
-LOCAL_HASH=$(git rev-parse HEAD)
-REMOTE_HASH=$(git rev-parse origin/main 2>/dev/null || echo "")
-if [ -n "$REMOTE_HASH" ] && [ "$LOCAL_HASH" != "$REMOTE_HASH" ]; then
-  echo "[start-loop] Update available: $LOCAL_HASH → $REMOTE_HASH"
-  echo "[start-loop] Pulling latest code..."
-  git pull --ff-only origin main 2>&1 | head -20
-  echo "[start-loop] Update complete."
+# v2.0.216: Auto git pull — only when on clean main branch so local feature branches are untouched.
+CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")"
+if [ "$CURRENT_BRANCH" = "main" ] && [ -z "$(git status --porcelain 2>/dev/null)" ]; then
+  echo "[start-loop] Checking for updates on main..."
+  git fetch origin >/dev/null 2>&1 || true
+  LOCAL_HASH=$(git rev-parse HEAD)
+  REMOTE_HASH=$(git rev-parse origin/main 2>/dev/null || echo "")
+  if [ -n "$REMOTE_HASH" ] && [ "$LOCAL_HASH" != "$REMOTE_HASH" ]; then
+    echo "[start-loop] Update available: $LOCAL_HASH → $REMOTE_HASH"
+    git pull --ff-only origin main 2>&1 | head -20
+  else
+    echo "[start-loop] Already up to date ($LOCAL_HASH)."
+  fi
 else
-  echo "[start-loop] Already up to date ($LOCAL_HASH)."
+  echo "[start-loop] Skipping auto git pull (branch=${CURRENT_BRANCH:-unknown})."
+fi
+
+# Ensure built React UI exists so auto-opened dashboard renders immediately.
+if [ ! -f "ui/dist/index.html" ]; then
+  echo "[start-loop] Building dashboard UI (ui/dist missing)..."
+  npm run build:ui || echo "[start-loop] Warning: UI build failed — starting API server anyway."
 fi
 
 echo "[start-loop] Starting MATS (no System Engineer)..."
 echo "[start-loop] Press Ctrl+C to stop."
 
+FIRST_START=1
 while true; do
-  npx tsx src/index.ts
+  if [ "$FIRST_START" -eq 1 ]; then
+    FIRST_START=0
+    MATS_AUTO_OPEN_BROWSER="${MATS_AUTO_OPEN_BROWSER:-1}" npx tsx src/index.ts
+  else
+    MATS_AUTO_OPEN_BROWSER=0 npx tsx src/index.ts
+  fi
   EXIT_CODE=$?
 
   if [ "$EXIT_CODE" -eq 0 ]; then

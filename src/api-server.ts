@@ -28,6 +28,7 @@ import { HL_TAKER_FEE_RATE, FUNDING_SETTLEMENT_HOURS } from './trading/cost-mode
 import { RESEARCH_GATES } from './edge/research-gates.ts';
 import { assertBootstrappedSource, selfModEnabled } from './evolution/se-bootstrap-guard.ts';
 import { getCliConcurrencyStats } from './llm/cli-providers.ts';
+import { openBrowserUrl, shouldAutoOpenBrowser } from './utils/open-browser.ts';
 import { ALLOWED_PREFIXES, FORBIDDEN_PREFIXES } from './evolution/system-engineer.ts';
 import type { EvolutionGovernanceState, RollbackResult } from './evolution/index.ts';
 import type { AgentThought, ConsensusResult, DebateRound, Portfolio, MarketState, AgentStatus, CycleProgress, MarketAgentConfig, TopVolumePair, AllSymbolEntry, TradeMode, ExchangeType, HyperliquidAssetType, RiskProfile } from './types/index.ts';
@@ -2246,10 +2247,18 @@ export class APIServer {
     }
 
     this.server.listen(this.port, this.host, () => {
+      const browserHost = this.host === '0.0.0.0' || this.host === '::' ? 'localhost' : this.host;
+      const dashboardUrl = `http://${browserHost}:${this.port}`;
       log.info(`🌐 API Server running on http://${this.host}:${this.port}`);
       log.info(`   SSE: http://${this.host}:${this.port}/api/events`);
       if (this.uiDir && fs.existsSync(this.uiDir)) {
-        log.info(`   UI: http://${this.host}:${this.port}`);
+        log.info(`   UI: ${dashboardUrl}`);
+      }
+      if (shouldAutoOpenBrowser()) {
+        const launched = openBrowserUrl(dashboardUrl);
+        if (launched) {
+          log.info(`🚀 Opening dashboard in browser: ${dashboardUrl}`);
+        }
       }
     });
 

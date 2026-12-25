@@ -3,6 +3,15 @@
 
 import { v4 as uuidv4 } from 'uuid';
 import { createLogger } from '../observability/logger.ts';
+import {
+  formatAdversarialBriefing,
+  formatCycleHeader,
+  formatDebateRoundBriefing,
+  formatFinalVerdictBriefing,
+  formatPhase1Briefing,
+  formatRiskStanceBriefing,
+  formatSkepticsBriefing,
+} from '../observability/agent-transcript.ts';
 import { getActiveProvider } from '../llm/index.ts';
 import { config } from '../config/index.ts';
 import { parseA2ASignal, formatA2ASignal } from './a2a-utils.ts';
@@ -724,12 +733,13 @@ export class HACPEngine {
       };
     });
 
-    log.info('🚀 HACP cycle started', {
-      agents: this.subAgents.length + 2,
-      maxRounds: this.maxRounds,
-      deadline: new Date(deadline).toISOString(),
-      positions: posCtx.length,
-    });
+    log.info(
+      formatCycleHeader(
+        this.debateSymbolFrom(marketStateDesc),
+        this.subAgents.length + 2,
+        posCtx.length,
+      ),
+    );
 
     // Emit initial progress
     this.emitProgress('thinking', this.makeAgentProgressList());
@@ -1086,9 +1096,7 @@ export class HACPEngine {
     this.emitProgress('thinking', riskProg2);
     allThoughts.push(riskThought);
 
-    log.info(`Phase 1 complete — ${allThoughts.length} thoughts generated.`, {
-      confidences: allThoughts.map((t) => `${t.agentRole.slice(0, 12)}:${t.confidence.toFixed(2)}`),
-    });
+    log.info('\n' + formatPhase1Briefing(allThoughts));
 
     // ═══════════════════════════════════════════════════
     // PHASE 1.5: Skeptics Review — challenges 5 sub-agents
@@ -1218,11 +1226,7 @@ export class HACPEngine {
         }
       }
 
-      if (skepticsOverridden) {
-        log.warn(`🚩 Skeptics overrode ${skepticsReviews.filter(r => !r.approved).length} agent(s)`);
-      } else {
-        log.info('✅ All agents approved by Skeptics.');
-      }
+      log.info('\n' + formatSkepticsBriefing(skepticsReviews));
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       log.warn(`Skeptics review failed: ${msg}. Continuing without modifications.`);
@@ -1871,11 +1875,12 @@ export class HACPEngine {
           if (latestThought) {
             const updatedThought: AgentThought = {
               ...latestThought,
-              thought: `[Round ${round}] ${result.content}\n---\n${latestThought.thought}`,
+              thought: result.content,
               confidence: result.confidence,
               timestamp: Date.now(),
               metadata: {
                 ...latestThought.metadata,
+                previousThought: latestThought.thought,
                 debateRound: round,
                 debatePhase: phase,
               },
@@ -1934,8 +1939,23 @@ export class HACPEngine {
       }
 
       if (a2aParsedCount > 0) {
-        log.info(`A2A: ${a2aParsedCount}/${roundStatements.length} statements parsed as structured signals`);
+        log.debug(`A2A: ${a2aParsedCount}/${roundStatements.length} statements parsed as structured signals`);
       }
+
+      log.info(
+        '\n' +
+          formatDebateRoundBriefing(
+            round,
+            this.maxRounds,
+            phase,
+            roundStatements.map((s) => ({
+              agentRole: s.agentRole,
+              content: s.content,
+              confidence: s.confidence,
+              targetAgentRole: s.targetAgentId ? agentThoughtMap.get(s.targetAgentId)?.agentRole : undefined,
+            })),
+          ),
+      );
 
       const debateRound: DebateRound = {
         roundNumber: round,
@@ -2233,14 +2253,21 @@ export class HACPEngine {
     }
 
     const durationMs = Math.round(performance.now() - startTime);
-    log.info('✅ HACP cycle complete', {
-      decision: finalConsensus.decision.action.toUpperCase(),
-      confidence: finalConsensus.confidence.toFixed(2),
-      roundsUsed: debateRounds.length,
-      durationMs,
-      vetoed: riskAudit.veto,
-      adjustments: positionAdjustments?.length ?? 0,
-    });
+    const verdictVotes = (finalConsensus.votes ?? []).map((v) => ({ action: v.decision.action }));
+    log.info(
+      '\n' +
+        formatFinalVerdictBriefing({
+          symbol: finalConsensus.decision.symbol || this.debateSymbolFrom(marketStateDesc),
+          action: finalConsensus.decision.action,
+          confidence: finalConsensus.confidence,
+          reasoning: finalConsensus.reasoning || finalConsensus.decision.rationale || '',
+          votes: verdictVotes,
+          roundsUsed: debateRounds.length,
+          durationMs,
+          riskVetoed: riskAudit.veto,
+          riskReason: riskAudit.veto ? riskAudit.reason : undefined,
+        }),
+    );
 
     if (this.lastReplyGuard) finalConsensus.replyGuard = this.lastReplyGuard;
 
@@ -2349,7 +2376,9 @@ export class HACPEngine {
       } else {
         this.adversarialCommit = null;
       }
-      log.info(`[AdversarialDebate] bull=${result.bullRationale.length}c bear=${result.bearRationale.length}c commit=${this.adversarialCommit ? this.adversarialCommit.side + '(' + this.adversarialCommit.rating + ')' : 'none'}`);
+      log.info(
+        '\n' + formatAdversarialBriefing(result.bullRationale, result.bearRationale, this.adversarialCommit),
+      );
     } catch (e) {
       log.warn(`[AdversarialDebate] skipped (non-critical): ${e instanceof Error ? e.message : String(e)}`);
       this.adversarialResult = null;
@@ -2401,7 +2430,15 @@ export class HACPEngine {
       };
       const input = { symbol, tradePlan: marketStateDesc.slice(0, 2500), analystContext: marketStateDesc.slice(0, 4000) };
       this.riskStanceResult = await runRiskStanceDebate(llm, input, 1, 35_000);
-      log.info(`[RiskStance] disagreement=${this.riskStanceResult.disagreement} aggressive=${this.riskStanceResult.aggressive.length}c conservative=${this.riskStanceResult.conservative.length}c neutral=${this.riskStanceResult.neutral.length}c`);
+      log.info(
+        '\n' +
+          formatRiskStanceBriefing(
+            this.riskStanceResult.aggressive,
+            this.riskStanceResult.neutral,
+            this.riskStanceResult.conservative,
+            this.riskStanceResult.disagreement,
+          ),
+      );
     } catch (e) {
       log.warn(`[RiskStance] skipped (non-critical): ${e instanceof Error ? e.message : String(e)}`);
       this.riskStanceResult = null;

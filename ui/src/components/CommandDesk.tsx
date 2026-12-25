@@ -4,12 +4,71 @@ import {
   ArrowRight,
   Bot,
   Cpu,
+  MessageSquare,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
 import type { APIData, ArchitectureResponse, ProvidersResponse } from '../types';
+
+const DESK_AGENT_NAMES: Readonly<Record<string, string>> = {
+  fractal_momentum_sentinel: 'Momentum',
+  onchain_whisperer: 'On-Chain',
+  rbc_sentiment_analyst: 'Regime/Sent',
+  news_reporter: 'News',
+  independent_risk_auditor: 'Risk Auditor',
+  skeptics: 'Skeptics',
+  meta_agent: 'Meta-Agent',
+  market_agent: 'Market',
+  terminal_agent: 'Terminal',
+};
+
+const DEBATE_PHASE_LABEL: Readonly<Record<string, string>> = {
+  argument: 'Opening Arguments',
+  attack: 'Cross-Examination',
+  synthesis: 'Final Synthesis',
+};
+
+function deskAgentName(role: string): string {
+  return DESK_AGENT_NAMES[role] ?? role;
+}
+
+function cleanAgentText(raw: string, maxLen = 190): string {
+  let s = String(raw ?? '')
+    .replace(/```(?:json)?/gi, '')
+    .replace(/```/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  let prev = '';
+  while (s !== prev) {
+    prev = s;
+    s = s
+      .replace(/^\[Skeptics(?:\s+Modified)?\]\s*/i, '')
+      .replace(/^\[Round\s+\d+\]\s*/i, '')
+      .replace(/^---\s*/, '')
+      .trim();
+  }
+  s = s.replace(/^(?:OBS|ASSESS|PROP|DIS|CONCERN|CONSENSUS|FINAL_PROP)\s*:\s*/i, '').trim();
+  if (s.length > maxLen) {
+    return `${s.slice(0, maxLen).trimEnd()}…`;
+  }
+  return s;
+}
+
+function extractThoughtAction(metadata?: Record<string, unknown>): string | null {
+  const decision = metadata?.['decision'] as { action?: unknown } | undefined;
+  if (decision && typeof decision.action === 'string' && decision.action.trim()) {
+    return decision.action.trim().toUpperCase();
+  }
+  return null;
+}
+
+function actionBadgeClass(action: string | null): string {
+  if (action === 'BUY' || action === 'LONG') return 'badge ok mono';
+  if (action === 'SELL' || action === 'SHORT') return 'badge bad mono';
+  return 'badge mono';
+}
 
 interface CommandDeskProps {
   live: APIData | null;
@@ -351,16 +410,59 @@ export function CommandDesk({ live, providers, architecture, onJumpToTab }: Comm
             </button>
           </div>
           <div className="thought-grid">
-            {latestThoughts.map((t, idx) => (
-              <article key={`${t.agentRole}-${idx}`} className="thought-card">
-                <div className="section-header">
-                  <strong className="mono">{t.agentRole}</strong>
-                  <span className="badge mono">{(t.confidence * 100).toFixed(0)}%</span>
+            {latestThoughts.map((t, idx) => {
+              const action = extractThoughtAction(t.metadata);
+              return (
+                <article key={`${t.agentRole}-${idx}`} className="thought-card">
+                  <div className="section-header">
+                    <strong>{deskAgentName(t.agentRole)}</strong>
+                    <div className="row-actions" style={{ gap: '0.3rem' }}>
+                      {action && <span className={actionBadgeClass(action)}>{action}</span>}
+                      <span className="badge mono">{(t.confidence * 100).toFixed(0)}%</span>
+                    </div>
+                  </div>
+                  <p className="kpi-sub" style={{ margin: 0 }}>
+                    {cleanAgentText(t.thought, 190)}
+                  </p>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Structured Agent Debate Transcript */}
+      {(live?.debateRounds?.length ?? 0) > 0 && (
+        <section className="card">
+          <div className="section-header">
+            <h2>
+              <MessageSquare size={16} aria-hidden="true" style={{ verticalAlign: '-2px', marginInlineEnd: '0.35rem' }} />
+              Agent Debate Transcript
+            </h2>
+            <span className="badge mono">{live!.debateRounds!.length} round(s)</span>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+            {live!.debateRounds!.map((r) => (
+              <div key={r.roundNumber} style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                <div className="kpi-label">
+                  Round {r.roundNumber} · {DEBATE_PHASE_LABEL[r.phase] ?? r.phase}
                 </div>
-                <p className="kpi-sub" style={{ margin: 0 }}>
-                  {t.thought.length > 180 ? `${t.thought.slice(0, 180)}…` : t.thought}
-                </p>
-              </article>
+                {r.statements.map((s, sIdx) => (
+                  <div
+                    key={`${r.roundNumber}-${s.agentRole}-${sIdx}`}
+                    className="thought-card"
+                    style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}
+                  >
+                    <div className="section-header">
+                      <strong>{deskAgentName(s.agentRole)}</strong>
+                      <span className="badge mono">{(s.confidence * 100).toFixed(0)}%</span>
+                    </div>
+                    <p className="kpi-sub" style={{ margin: 0 }}>
+                      {cleanAgentText(s.content, 220)}
+                    </p>
+                  </div>
+                ))}
+              </div>
             ))}
           </div>
         </section>
