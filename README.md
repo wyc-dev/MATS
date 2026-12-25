@@ -1,32 +1,33 @@
-<picture>
+<p><picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/banner-phone-dark.webp">
   <source media="(max-width: 600px)" srcset="docs/images/banner-phone-light.webp">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.webp">
   <img src="docs/images/banner-light.webp" width="100%" alt="MATS, Multi Agent Trading System. An AI trading team on your own computer. Open source. Starts with practice money. No promise of profit.">
-</picture>
+</picture></p>
 
 MATS trades cryptocurrencies, shares, indices and commodities on [Hyperliquid](https://hyperliquid.xyz) for you. It runs on your own computer and begins with $1,000 of practice money. Real money is a later choice, and yours.
 
-<picture>
+<p><picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/app-phone-dark.webp">
   <source media="(max-width: 600px)" srcset="docs/images/app-phone-light.webp">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/app-dark.webp">
   <img src="docs/images/app-light.webp" width="100%" alt="The dashboard after a real look at Bitcoin, the S&P 500 and Nvidia with practice money: the AI decided to wait, and says why in plain words.">
-</picture>
+</picture></p>
 
 ## Start
 
-**Mac or Linux.** Open Terminal, paste this line and press Enter:
+**Mac or Linux.** Open Terminal, paste these two lines and press Enter:
 
 ```bash
-curl -L https://github.com/wyc-dev/MATS/archive/refs/heads/MATS_Backend.tar.gz | tar xz && ./MATS-MATS_Backend/start.command
+curl -L https://github.com/wyc-dev/MATS/archive/MATS_Backend.tar.gz | tar xz
+./MATS-MATS_Backend/start.command
 ```
 
 **Windows.** [Download MATS](https://github.com/wyc-dev/MATS/archive/refs/heads/MATS_Backend.zip), unzip it and double-click `start.bat`.
 
 MATS needs [Node.js](https://nodejs.org) 22 or newer, a free program. If it is missing, its download page opens. The first start takes a minute or two, then the dashboard opens in your browser and asks how you want to trade.
 
-Next time, double-click `start.command` (Mac) or `start.bat` in the folder `MATS-MATS_Backend`. To update MATS, turn it off and paste the line again: your settings and trades stay.
+Next time, double-click `start.command` (Mac) or `start.bat` in the folder `MATS-MATS_Backend`. To update MATS, turn it off and paste the two lines again: your settings and trades stay.
 
 ## Two ways to trade
 
@@ -55,12 +56,12 @@ These figures flatter. Bitcoin was chosen by people who knew that it had risen, 
 
 ## How the AI team decides
 
-<picture>
+<p><picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/flow-phone-dark.webp">
   <source media="(max-width: 600px)" srcset="docs/images/flow-phone-light.webp">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/flow-dark.webp">
   <img src="docs/images/flow-light.webp" width="100%" alt="The AI gives its opinion: 1. Four analysts study the price trend, the money flow, the odds and the news. 2. A doubter and a risk checker look for reasons not to trade. 3. The leader says buy, sell, close or wait. Fixed code has the last word: 4. Fees, size, stop-loss and loss limits are checked; one no and nothing is sent. 5. The order goes to Hyperliquid with its stop-loss.">
-</picture>
+</picture></p>
 
 ## Your money
 
