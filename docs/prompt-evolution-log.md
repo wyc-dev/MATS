@@ -49,6 +49,41 @@
   - `SOL-PERP @ $60.27`: **HOLD** (Risk Auditor veto Rule 2 — `RANGE_CHOP`, `RangePos=44%`, 4h `+0.20%`)
   - `ETH-PERP @ $1,547.20`: **HOLD** (Risk Auditor veto + 4/4 sub-agents aligned `HOLD`, `RANGE_CHOP`, `RangePos=37%`)
 
+## Expanded v2 Benchmark (12 Coins / 48 Episodes + 12 Open-Position Scenarios, `af93ed6`)
+- **Dataset (`data/sim-cache/hl-mainnet-snapshot-v2.json`)**:
+  - **Train (24 episodes, 21 dates `2026-11-08`–`2026-11-30`)**: `BTC, SOL, HYPE, DOGE, LINK, XRP` × 4 regimes
+  - **Locked OOS (24 episodes, 20 unseen dates `2026-12-02`–`2026-12-22`, unseen coins)**: `ETH, SUI, AVAX, ARB, AAVE, ADA` × 4 regimes
+  - **Open-Position Management (12 scenarios)**: `winning_runner` (4), `broken_loser` (4), `adverse_shock` (4)
+- **Simulation Upgrade**: Runner-Trail (`2.5× / 2.0× ATR`) + No-Trail side-by-side, Long/Short breakdown, `ema20AtrZ`, `ema20VsEma50Pct`, `pullbackFrom8hExtremeAtr`, zero-lookahead `BTC` macro leader context.
+
+| Round | Prompt Rev | Split | Trades | WR | W/L | PF | Net Trail (bps) | Net No-Trail | 2× Cost | DD (bps) | Long (t/bps) | Short (t/bps) | Chop T/Net | Parse Err | Status |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| BASE-v2 | 4h+1h Momentum | Train | 8/24 (33%) | 38% | 1.50 | 0.90 | -143.2 | -143.2 | -235.1 | 1153.8 | 3 / +365.1 | 5 / -508.3 | 0 / 0.0 | — | baseline |
+| BASE-v2 | 4h+1h Momentum | **OOS** | 6/24 (25%) | 33% | 3.23 | 1.62 | **+690.0** | +690.0 | +622.1 | 893.2 | 3 / -867.5 | 3 / +1557.5 | 0 / 0.0 | — | baseline |
+| R4-v1 | `prompt-v1-quant-redesign` | Train | 4/24 (17%) | 25% | 1.63 | 0.54 | -328.4 | -328.4 | -375.1 | 717.6 | 2 / +57.3 | 2 / -385.7 | 0 / 0.0 | 0/144 | v2 baseline |
+| R4-v1 | `prompt-v1-quant-redesign` | **OOS** | 5/24 (21%) | 20% | 2.27 | 0.57 | -562.7 | -562.7 | -620.8 | 847.4 | 3 / -667.5 | 2 / +104.8 | 0 / 0.0 | 0/144 | v2 baseline |
+| R4-v1-mng | `prompt-v1-quant-redesign` | Manage | **12/12 (100%)** | — | — | — | **+31.4 Δbps** | — | — | — | — | — | — | 0 | v2 baseline |
+| R5-v4 | `prompt-v4-scale-invariant-long-short` | Train | 5/24 (21%) | 40% | 2.78 | 1.85 | +581.2 | +581.2 | +524.1 | 420.4 | 1 / +469.1 | 4 / +112.1 | 0 / 0.0 | 0/144 | **REJECTED** (OOS < v1) |
+| R5-v4 | `prompt-v4-scale-invariant-long-short` | **OOS** | 7/24 (29%) | 14% | 2.73 | 0.45 | -1070.7 | -1070.7 | -1152.7 | 1460.6 | 4 / -1068.5 | 3 / -2.1 | 0 / 0.0 | 0/144 | **REJECTED** (-508.0 vs v1) |
+| R5-v4-mng | `prompt-v4-scale-invariant-long-short` | Manage | **12/12 (100%)** | — | — | — | **+31.4 Δbps** | — | — | — | — | — | — | 0 | tied v1 |
+
+### R5-v4 Honest Post-Mortem & Strategic Quant Finding
+- **What improved on Train (`+909.6 bps` jump)**: `prompt-v4` lifted Train from `-328.4` → **`+581.2 bps`** (`WR 40%`, `W/L 2.78×`, `PF 1.85`, `2× +524.1`, `DD 420.4`, Long `+469.1` & Short `+112.1` both positive). Blocking `shockRatio >= 1.9` near 8h extremes saved `HYPE trending_up` (`-331.9 bps`), wider TP lifted `BTC trending_up` (`+389.2 → +469.1 bps`), and `ema20AtrZ` unlocked `HYPE trending_down` (`+793.0 bps`).
+- **Why `prompt-v4` was REJECTED on strict OOS**: On unseen Dec 2026 altcoins, OOS regressed from `-562.7` → **`-1070.7 bps`** (`2× -1152.7`, `DD 1460.6`, `PF 0.45`, Long `0/4 = -1068.5`, Short `1/3 = -2.1`). Although W/L ratio improved on BOTH Train (`1.63 → 2.78×`) and OOS (`2.27 → 2.73×`) and Combined 48-ep improved (`-891.1 → -489.5 bps`), two mechanisms hurt OOS:
+  1. **Wider stops (`1.7–2.1× ATR`) deepened 4/4 losing stop-outs** (`ETH -261.5 → -291.5`, `AVAX -194.9 → -209.6`, `AAVE -636.3 → -712.3`, `ADA -211.0 → -231.0`, ~10–12% deeper loss per stop).
+  2. **Activating `OnChainWhisperer` admitted 2 borderline OOS losers** (`ARB trending_up -336.4`, `ADA trending_down -180.9`) through the `>= 2` sub-agent consensus gate.
+- **Anti-overfitting stop**: Reverted `src/agents/agents.ts` and `src/agents/meta-agent.ts` back to **`prompt-v1-quant-redesign` (`4668e50`)**. Because the 24-episode OOS split outcomes have now been observed, prompt-wording iteration was intentionally **stopped before `prompt-v5`** to avoid multiple-testing / p-hacking on a seen sample.
+- **Key Strategic Quant Conclusion (Next Alpha Frontier)**:
+  - Across **48 real HL Mainnet episodes**, the 9-agent LLM committee excels at **chop/shock defense (`0/24` chop/shock trades)** and **open-position management (`12/12 = 100%`)**, with `0/576` parse errors and `0/96` reply-guard hits.
+  - However, on **directional entry selection**, deterministic `4h+1h` momentum (`BASE-v2`: OOS **`+690.0 bps`**, `PF 1.62`, `W/L 3.23×`, Combined **`+546.8 bps`**) beat BOTH `v1` (`-891.1 bps` combined) and `v4` (`-489.5 bps` combined).
+  - Recommended next stage (on **new unseen periods/coins** with `>= 200` trades before any real capital): move to a **hybrid architecture** — deterministic quantitative momentum/structure entry generator + LLM committee dedicated to shock/crowding/news vetoes and open-position management — validated under `src/edge/research-gates.ts`.
+
+### R4-v1 Train Diagnostics (OOS Trade Details Kept Blind)
+1. **Shock-extreme chase**: `HYPE trending_up` lost `-331.9 bps` (`SL=3.20%`) chasing `shockRatio=2.02x` with `pullbackFrom8hExtremeAtr=0.27 ATR`.
+2. **Raw `%` stretch distortion**: `BTC trending_down` (`ema20Z=-2.64`, `shock=1.89`) and `HYPE trending_down` (`ema20Z=-2.08`, `pb=0.95`, `shock=1.06`) were filtered by raw `ema20Dist < -2.2%`; `DOGE` (`ATR=2.10%`) vs `BTC` (`ATR=0.96%`) were measured with inconsistent `%` cutoffs.
+3. **Passive `OnChainWhisperer`**: emitted `HOLD` on **12/12 (100%)** Train trending episodes despite neutral HL funding and healthy volume being in context.
+4. **Legacy `SkepticsAgent` wording**: still referenced `"loss-aversion-driven HOLD"` and raw `%` exhaustion cutoffs.
+
 ### Round 0 Train Diagnosis (OOS Trade Details Kept Blind)
 1. **Single-agent dominance**: `OnChainWhisperer`, `OLRSentimentAnalyst`, and `NewsReporter` output `HOLD` on **16/16 (100%)** Train episodes because external APIs/headlines/OLR were absent — ignoring the real HL funding rate, volume ratio, ATR, shock ratio, and S/R range position right in context.
 2. **Chop overtrading**: Baseline prompt `"default BUY or SELL / 51% lean"` caused `BTC choppy_range` (`-81.0 bps`, ATR 0.49%) and `SOL choppy_range` (`-140.8 bps`, ATR 0.84%) to enter mid-range noise and hit stops.
