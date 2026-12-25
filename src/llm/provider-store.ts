@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWriteFileSafe } from '../utils/concurrency.ts';
 import { ALL_PROVIDER_TYPES, type LLMProviderType } from './provider.ts';
+import { resolveActiveOllamaModel } from './ollama-provider.ts';
 
 export interface PersistedProviderConfig {
   defaultProvider: LLMProviderType;
@@ -96,7 +97,7 @@ export class ProviderConfigStore {
       if (parsed.providerDefaultModels && typeof parsed.providerDefaultModels === 'object') {
         for (const [k, v] of Object.entries(parsed.providerDefaultModels)) {
           if (isValidProviderType(k) && typeof v === 'string' && v.trim().length > 0) {
-            providerDefaultModels[k] = v.trim();
+            providerDefaultModels[k] = k === 'ollama' ? resolveActiveOllamaModel(v).model : v.trim();
           }
         }
       }
@@ -110,9 +111,11 @@ export class ProviderConfigStore {
             typeof (entry as { model?: unknown }).model === 'string' &&
             (entry as { model: string }).model.trim().length > 0
           ) {
+            const ovProvider = (entry as { provider: LLMProviderType }).provider;
+            const ovModel = (entry as { model: string }).model.trim();
             agentOverrides[role] = {
-              provider: (entry as { provider: LLMProviderType }).provider,
-              model: (entry as { model: string }).model.trim(),
+              provider: ovProvider,
+              model: ovProvider === 'ollama' ? resolveActiveOllamaModel(ovModel).model : ovModel,
             };
           }
         }

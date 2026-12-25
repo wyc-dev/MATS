@@ -28,6 +28,8 @@
 //   5. env CLOSE_TREND_SENTINEL=false 即刻關閉
 
 import { createLogger } from '../observability/logger.ts';
+import type { LLMProvider } from '../llm/provider.ts';
+import { DEFAULT_OLLAMA_MODEL, resolveActiveOllamaModel } from '../llm/ollama-provider.ts';
 
 const log = createLogger({ phase: 'close-trend-sentinel' });
 
@@ -278,37 +280,54 @@ export function parseCloseTrendVerdict(text: unknown): CloseTrendResult {
 /** LLM 判斷入口——失敗/超時/disabled → uncertain(永不 block close) */
 export async function judgeCloseTrend(
   input: CloseTrendInput,
-  opts: { baseUrl?: string; model?: string; timeoutMs?: number } = {},
+  opts: { baseUrl?: string; model?: string; timeoutMs?: number; llm?: LLMProvider } = {},
 ): Promise<CloseTrendResult> {
   if (!CLOSE_TREND_SENTINEL_ENABLED) {
     return { verdict: 'uncertain', confidence: 0, rationale: 'sentinel disabled' };
   }
   const baseUrl = opts.baseUrl ?? process.env['OLLAMA_BASE_URL'] ?? 'http://localhost:11434';
-  const model = opts.model ?? process.env['OLLAMA_MODEL_DEFAULT'] ?? 'deepseek-v4-flash:0731-cloud';
+  const model = resolveActiveOllamaModel(opts.model ?? process.env['OLLAMA_MODEL_DEFAULT'] ?? DEFAULT_OLLAMA_MODEL).model;
   const timeoutMs = opts.timeoutMs ?? 8_000;
 
   const { system, user } = buildCloseTrendPrompt(input);
   try {
-    const response = await fetch(`${baseUrl}/api/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model,
+    let content: string | undefined;
+    if (opts.llm) {
+      const res = await opts.llm.chat({
         messages: [
           { role: 'system', content: system },
           { role: 'user', content: user },
         ],
-        stream: false,
-        options: { temperature: 0.2, num_predict: 200 },
-      }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!response.ok) {
-      log.warn(`[sentinel] LLM HTTP ${response.status} — falling back to uncertain`);
-      return { verdict: 'uncertain', confidence: 0, rationale: `LLM HTTP ${response.status}` };
+        temperature: 0.2,
+        maxTokens: 200,
+        timeoutMs,
+        responseFormat: 'json',
+      });
+      content = res.content;
+    } else {
+      const response = await fetch(`${baseUrl}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: 'system', content: system },
+            { role: 'user', content: user },
+          ],
+          stream: false,
+          think: false,
+          format: 'json',
+          options: { temperature: 0.2, num_predict: 200 },
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!response.ok) {
+        log.warn(`[sentinel] LLM HTTP ${response.status} — falling back to uncertain`);
+        return { verdict: 'uncertain', confidence: 0, rationale: `LLM HTTP ${response.status}` };
+      }
+      const data = (await response.json()) as { message?: { content?: string } };
+      content = data?.message?.content;
     }
-    const data = (await response.json()) as { message?: { content?: string } };
-    const content = data?.message?.content;
     if (typeof content !== 'string' || content.length === 0) {
       return { verdict: 'uncertain', confidence: 0, rationale: 'empty LLM output' };
     }

@@ -74,7 +74,7 @@ const envSchema = z.object({
 
   // Ollama (Primary local/cloud LLM provider)
   OLLAMA_BASE_URL: z.string().url().default('http://localhost:11434'),
-  OLLAMA_MODEL_DEFAULT: z.string().default('deepseek-v4-flash:0731-cloud'),
+  OLLAMA_MODEL_DEFAULT: z.string().default('glm-5.3-flash:cloud'),
 
   // Multi-Provider AI configuration (all API keys optional; CLI OAuth uses official CLIs)
   MATS_LLM_PROVIDER: z

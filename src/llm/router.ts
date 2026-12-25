@@ -21,7 +21,7 @@ import {
   isValidProviderType,
   providerConfigStore,
 } from './provider-store.ts';
-import { OllamaProvider } from './ollama-provider.ts';
+import { DEFAULT_OLLAMA_MODEL, OllamaProvider, resolveActiveOllamaModel } from './ollama-provider.ts';
 import { OpenAIProvider } from './openai-provider.ts';
 import { AnthropicProvider } from './anthropic-provider.ts';
 import { GeminiProvider } from './gemini-provider.ts';
@@ -32,7 +32,7 @@ import {
 } from './cli-providers.ts';
 
 export const BUILTIN_PROVIDER_DEFAULT_MODELS: Record<LLMProviderType, string> = {
-  ollama: 'deepseek-v4-flash:0731-cloud',
+  ollama: DEFAULT_OLLAMA_MODEL,
   openai: 'gpt-5.4-mini',
   codex: 'gpt-5.4',
   'claude-code': 'sonnet',
@@ -125,10 +125,14 @@ export class LLMRouter implements LLMProvider {
 
   getDefaultModelForProvider(provider: LLMProviderType): string {
     const saved = this.store.getState().providerDefaultModels[provider];
-    if (saved) return saved;
+    if (saved) {
+      return provider === 'ollama' ? resolveActiveOllamaModel(saved).model : saved;
+    }
     switch (provider) {
       case 'ollama':
-        return (process.env['OLLAMA_MODEL_DEFAULT'] ?? config.ollama.modelDefault).trim() || BUILTIN_PROVIDER_DEFAULT_MODELS.ollama;
+        return resolveActiveOllamaModel(
+          (process.env['OLLAMA_MODEL_DEFAULT'] ?? config.ollama.modelDefault).trim() || BUILTIN_PROVIDER_DEFAULT_MODELS.ollama,
+        ).model;
       case 'openai':
         return (process.env['OPENAI_MODEL_DEFAULT'] ?? config.providers.openai.modelDefault).trim() || BUILTIN_PROVIDER_DEFAULT_MODELS.openai;
       case 'codex':

@@ -33,7 +33,7 @@ import { computeReadoutRho, shouldAlertReadoutReversal, formatReadoutReversalAle
 import { CausalReasoner } from './evolution/causal-reasoner.ts';
 import { ComponentAttributionStore, normalizeTradeSide } from './evolution/component-attribution.ts';
 import { MetaLearner, deriveAssetMetadata } from './evolution/meta-learner.ts';
-import { initializeLLM, getActiveProviderType } from './llm/index.ts';
+import { initializeLLM, getActiveProviderType, getLLMRouter } from './llm/index.ts';
 import { getActiveProvider } from './llm/index.ts';
 import { getAgentModel } from './agents/agent-models.ts';
 // v2.0.869(主神 binance-websocket 剷除):MarketStateAggregator 搬去 market-state.ts——
@@ -1456,6 +1456,7 @@ class MATSSystem {
       // (貴金屬/指數正常波動 0.03-0.3%——global threshold 0.3% 誤判低波動)
       this.volThresholdJudge = new VolatilityThresholdJudge();
       this.volThresholdJudge.load();
+      this.volThresholdJudge.setLLMProvider(getLLMRouter());
       log.info('✓ Volatility Threshold Judge ready');
 
       // 3.7 Initialize SystemGuard (5-layer protection gate)
@@ -7300,7 +7301,17 @@ ${recentExamples}
     // warmed up) and compute ATR inline. This eliminates the dependency on
     // hlFetchFn being set + avoids double rate-limiting.
     this.atrCacheThisCycle.clear();
-    const allSymbolsForATR = [...new Set([activeSymbol, ...markets.map(m => normalizeSymbol(m))])];
+    const seenAtrKeys = new Set<string>();
+    const allSymbolsForATR: string[] = [];
+    for (const rawSym of [activeSymbol, ...markets]) {
+      if (typeof rawSym !== 'string' || !rawSym.trim()) continue;
+      const norm = normalizeSymbol(rawSym);
+      const key = norm.toLowerCase();
+      if (!seenAtrKeys.has(key)) {
+        seenAtrKeys.add(key);
+        allSymbolsForATR.push(norm);
+      }
+    }
     for (const sym of allSymbolsForATR) {
       try {
         // v2.0.831-fix: Direct HL candle fetch + inline ATR calculation.
@@ -9207,13 +9218,21 @@ ${recentExamples}
                   }
                 }
               }
-              // 漏咗嘅 asset(冇 match 到)——整批補問(遞歸 retry)
+              // 漏咗嘅 asset(冇 match 到)——整批補問(遞歸 retry)，但 fatal LLM 錯誤時立即停
+              if (this.volThresholdJudge.hadLastBatchFatalError() || results.every((r) => r === null)) {
+                log.warn(`[vol-judge] LLM 請求失敗，跳過補問並沿用默認 threshold`);
+                return;
+              }
               let pending = staleAssets.filter((_, i) => !matched.has(i));
               let round = 0;
               while (pending.length > 0 && round < 3) {
                 round++;
                 log.info(`[vol-judge] 第 ${round} 輪補問: ${pending.length} 個 asset 漏咗——整批再問`);
                 const retryResults = await this.volThresholdJudge.judgeBatch(pending);
+                if (this.volThresholdJudge.hadLastBatchFatalError() || retryResults.every((r) => r === null)) {
+                  log.warn(`[vol-judge] LLM 補問失敗，停止重試並沿用默認 threshold`);
+                  break;
+                }
                 const stillMissing: Array<typeof staleAssets[number]> = [];
                 const retryMatched = new Set<number>();
                 if (this.marketState) {
@@ -16806,7 +16825,7 @@ const adjustedThreshold = Number.isFinite(effectiveThreshold)
             { interval: '1h', candles: c1h ?? [] },
             { interval: '5m', candles: c5m ?? [] },
           ],
-        });
+        }, { llm: getLLMRouter() });
         const decision = this.isGateDeadweight('sentinel')
           ? { hold: false, reason: 'P9-deadweight: sentinel gate 已自動停用(hit rate<45%)——照 consensus close' }
           : shouldHoldCloseFromSentinel(result, (pos.unrealizedPnlPct ?? 0) > 0);
@@ -17901,13 +17920,18 @@ const adjustedThreshold = Number.isFinite(effectiveThreshold)
         trades?: unknown[];
         realTrades?: unknown[];
       };
+      const hasRealAccessor = typeof pAny.getClosedRealTrades === 'function' || Array.isArray(pAny.realTrades);
       const closedReal = typeof pAny.getClosedRealTrades === 'function'
         ? (pAny.getClosedRealTrades() as unknown[])
         : (pAny.realTrades ?? []);
       const paperTrades = ((this.paperEngine as unknown as { trades?: unknown[] })?.trades ?? []) as unknown[];
       const all = [...paperTrades, ...closedReal] as unknown as import('./trading/mae-mfe-healer.ts').HealableTradeLike[];
       if (all.length === 0) {
-        log.warn(`⚠️ [P22-G heal] portfolio 冇暴露任何 closed trades（getClosedRealTrades/paperEngine.trades 都空）——healer 無事可做（LOUD）`);
+        if (!hasRealAccessor) {
+          log.warn(`⚠️ [P22-G heal] portfolio 冇暴露任何 closed trades accessor（getClosedRealTrades/realTrades 缺失）`);
+        } else {
+          log.debug('[P22-G heal] cold start — 0 closed trades, nothing to heal');
+        }
         return;
       }
       const todo = all.filter((t) => t.maeMfeHealed !== true && t.status === 'closed').length;

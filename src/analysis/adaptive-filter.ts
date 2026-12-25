@@ -817,6 +817,15 @@ export class AssetFilterRegistry {
     }
   }
 
+  private static canonicalKey(symbol: string): string {
+    const trimmed = symbol.trim();
+    const colonIdx = trimmed.indexOf(':');
+    if (colonIdx > 0) {
+      return `${trimmed.slice(0, colonIdx).toLowerCase()}:${trimmed.slice(colonIdx + 1).toUpperCase()}`;
+    }
+    return trimmed.toUpperCase();
+  }
+
   /**
    * Assign a filter profile to an asset.
    * Called by Market Agent when it selects/judges an asset.
@@ -824,59 +833,61 @@ export class AssetFilterRegistry {
    * the existing one with the new profile's bounds.
    */
   assignProfile(symbol: string, profileType: FilterProfileType): AdaptiveNoiseFilter {
+    const key = AssetFilterRegistry.canonicalKey(symbol);
     const profile = FILTER_PROFILES[profileType];
     if (!profile) {
       log.warn(`Unknown filter profile: ${profileType}, using default`);
-      return this.assignProfile(symbol, 'default');
+      return this.assignProfile(key, 'default');
     }
 
-    this.profileAssignments.set(symbol, profileType);
-    const existing = this.filters.get(symbol);
+    this.profileAssignments.set(key, profileType);
+    const existing = this.filters.get(key);
 
     if (existing) {
       // Reconfigure existing filter with new profile bounds
       const oldState = existing.serialize();
       const newConfig = configFromProfile(profile);
-      const newFilter = new AdaptiveNoiseFilter(newConfig, symbol);
+      const newFilter = new AdaptiveNoiseFilter(newConfig, key);
       // Preserve channel states and conviction from old filter
       newFilter.deserialize({
         channelStates: oldState.channelStates,
         convictionThreshold: oldState.convictionThreshold,
         tradeTimestamps: oldState.tradeTimestamps,
       });
-      this.filters.set(symbol, newFilter);
+      this.filters.set(key, newFilter);
       newFilter.setDecisionInterval(this.decisionIntervalMs);
-      log.info(`AssetFilterRegistry: reassigned ${symbol} → ${profileType}`);
+      log.info(`AssetFilterRegistry: reassigned ${key} → ${profileType}`);
       return newFilter;
     }
 
     // Create new filter from profile
-    const filter = AdaptiveNoiseFilter.fromProfile(symbol, profile);
+    const filter = AdaptiveNoiseFilter.fromProfile(key, profile);
     filter.setDecisionInterval(this.decisionIntervalMs);
-    this.filters.set(symbol, filter);
-    log.info(`AssetFilterRegistry: assigned ${symbol} → ${profileType}`);
+    this.filters.set(key, filter);
+    log.info(`AssetFilterRegistry: assigned ${key} → ${profileType}`);
     return filter;
   }
 
   /** Get the filter for an asset (creates default if not assigned) */
   getFilter(symbol: string): AdaptiveNoiseFilter {
-    let filter = this.filters.get(symbol);
+    const key = AssetFilterRegistry.canonicalKey(symbol);
+    let filter = this.filters.get(key);
     if (!filter) {
       // Auto-assign based on symbol characteristics
-      const profileType = this.autoDetectProfile(symbol);
-      filter = this.assignProfile(symbol, profileType);
+      const profileType = this.autoDetectProfile(key);
+      filter = this.assignProfile(key, profileType);
     }
     return filter;
   }
 
   /** Get the profile type assigned to an asset */
   getProfileType(symbol: string): FilterProfileType {
-    return this.profileAssignments.get(symbol) ?? 'default';
+    return this.profileAssignments.get(AssetFilterRegistry.canonicalKey(symbol)) ?? 'default';
   }
 
   /** Check if a filter exists for an asset */
   hasFilter(symbol: string): boolean {
-    return this.filters.has(symbol);
+    return this.filters.has(AssetFilterRegistry.canonicalKey(symbol));
   }
 
   /** Get all asset filters */
@@ -886,8 +897,9 @@ export class AssetFilterRegistry {
 
   /** Remove a filter for an asset (e.g. when asset is removed from trading markets) */
   removeFilter(symbol: string): void {
-    this.filters.delete(symbol);
-    this.profileAssignments.delete(symbol);
+    const key = AssetFilterRegistry.canonicalKey(symbol);
+    this.filters.delete(key);
+    this.profileAssignments.delete(key);
   }
 
   /**

@@ -13,15 +13,56 @@ import type {
 } from './provider.ts';
 import { maskSecret } from './provider-store.ts';
 
+export const DEFAULT_OLLAMA_MODEL = 'glm-5.3-flash:cloud';
+
+export const RETIRED_OLLAMA_MODELS: Readonly<Record<string, string>> = {
+  'deepseek-v4-flash:0731-cloud': 'glm-5.3-flash:cloud',
+  'deepseek-v4-flash:0731': 'glm-5.3-flash:cloud',
+  'qwen3.5:397b-cloud': 'glm-5.3-flash:cloud',
+  'qwen3.5:397b': 'glm-5.3-flash:cloud',
+  'kimi-k2.5:cloud': 'kimi-k2.6:cloud',
+  'kimi-k2.5': 'kimi-k2.6:cloud',
+  'glm-5:cloud': 'glm-5.3-flash:cloud',
+  'glm-5': 'glm-5.3-flash:cloud',
+};
+
+export function resolveActiveOllamaModel(model: string): { model: string; migratedFrom?: string } {
+  const trimmed = (model ?? '').trim();
+  if (!trimmed) return { model: DEFAULT_OLLAMA_MODEL };
+  const replacement = RETIRED_OLLAMA_MODELS[trimmed.toLowerCase()];
+  if (replacement) {
+    return { model: replacement, migratedFrom: trimmed };
+  }
+  return { model: trimmed };
+}
+
+export function parseSuggestedReplacementModel(errorBody: string): string | null {
+  const match = errorBody.match(/Try\s+([a-zA-Z0-9._:/-]+)/i);
+  const candidate = match?.[1]?.replace(/[.,:;]+$/, '').trim();
+  if (!candidate) return null;
+  if (RETIRED_OLLAMA_MODELS[candidate.toLowerCase()]) return null;
+  return candidate;
+}
+
+class OllamaHttpError extends Error {
+  readonly status: number;
+  readonly body: string;
+
+  constructor(status: number, body: string) {
+    super(`Ollama API error ${status}: ${body}`);
+    this.name = 'OllamaHttpError';
+    this.status = status;
+    this.body = body;
+  }
+}
+
 export const OLLAMA_CURATED_MODELS: readonly ProviderModelInfo[] = [
-  { id: 'deepseek-v4-flash:0731-cloud', label: 'DeepSeek V4 Flash (Cloud)', provider: 'ollama', category: 'fast' },
-  { id: 'deepseek-v4-pro:cloud', label: 'DeepSeek V4 Pro (Cloud)', provider: 'ollama', category: 'strong' },
+  { id: 'glm-5.3-flash:cloud', label: 'GLM-5.3 Flash (Cloud)', provider: 'ollama', category: 'fast' },
   { id: 'kimi-k2.6:cloud', label: 'Kimi K2.6 (Cloud)', provider: 'ollama', category: 'default' },
-  { id: 'kimi-k2.5:cloud', label: 'Kimi K2.5 (Cloud)', provider: 'ollama', category: 'default' },
-  { id: 'qwen3.5:397b-cloud', label: 'Qwen 3.5 397B (Cloud)', provider: 'ollama', category: 'strong' },
-  { id: 'qwen3-coder:30b', label: 'Qwen 3 Coder 30B', provider: 'ollama', category: 'fast' },
-  { id: 'gemma4:31b-cloud', label: 'Gemma 4 31B (Cloud)', provider: 'ollama', category: 'default' },
   { id: 'glm-5.2:cloud', label: 'GLM-5.2 (Cloud)', provider: 'ollama', category: 'default' },
+  { id: 'deepseek-v4-pro:cloud', label: 'DeepSeek V4 Pro (Cloud)', provider: 'ollama', category: 'strong' },
+  { id: 'gemma4:31b-cloud', label: 'Gemma 4 31B (Cloud)', provider: 'ollama', category: 'fast' },
+  { id: 'qwen3-coder:30b', label: 'Qwen 3 Coder 30B', provider: 'ollama', category: 'fast' },
 ];
 
 const log = rootLogger;
@@ -44,6 +85,7 @@ const STREAM_IDLE_TIMEOUT_MS = 30_000;
 //   local/small models  → 8,192     (conservative)
 //   unknown             → 262,144   (assume cloud-capable default)
 const MODEL_NUM_CTX: Record<string, number> = {
+  'glm-5.3-flash:cloud': 262_144,
   'glm-5.2:cloud': 1_048_576,
   'glm-5:cloud': 131_072,
   'kimi-k2.6:cloud': 262_144,
@@ -70,7 +112,7 @@ function getNumCtxForModel(model: string): number {
 interface OllamaMessage {
   role: string;
   content: string;
-  /** Cloud models (deepseek-v4-flash:0731-cloud, kimi-k2.6:cloud) put reasoning here */
+  /** Cloud models (glm-5.3-flash:cloud, kimi-k2.6:cloud) put reasoning here */
   thinking?: string;
   /** Some cloud variants use response instead of content */
   response?: string;
@@ -92,6 +134,8 @@ export class OllamaProvider implements LLMProvider {
   private baseUrl: string;
   private readonly defaultModel: string;
   private available = false;
+  private retiredModelRemap = new Map<string, string>();
+  private warnedMigrations = new Set<string>();
   /** Track active connections to avoid ephemeral port exhaustion.
    *  v2.0.20: raised from 2 to 4 — with 8 agents thinking in parallel (staggered),
    *  2 slots caused chronic 'slot acquisition timed out' errors whenever two
@@ -125,7 +169,7 @@ export class OllamaProvider implements LLMProvider {
 
   constructor(options?: { baseUrl?: string }) {
     this.baseUrl = (options?.baseUrl ?? config.ollama.baseUrl).trim().replace(/\/+$/, '');
-    this.defaultModel = config.ollama.modelDefault;
+    this.defaultModel = resolveActiveOllamaModel(config.ollama.modelDefault).model;
   }
 
   getBaseUrl(): string {
@@ -137,7 +181,8 @@ export class OllamaProvider implements LLMProvider {
   }
 
   getDefaultModel(): string {
-    return (process.env['OLLAMA_MODEL_DEFAULT'] ?? this.defaultModel).trim() || 'deepseek-v4-flash:0731-cloud';
+    const raw = (process.env['OLLAMA_MODEL_DEFAULT'] ?? this.defaultModel).trim();
+    return resolveActiveOllamaModel(raw || DEFAULT_OLLAMA_MODEL).model;
   }
 
   async getStatus(): Promise<ProviderStatus> {
@@ -374,6 +419,100 @@ export class OllamaProvider implements LLMProvider {
     };
   }
 
+  private extractContentFromResponseData(data: Record<string, unknown>): string {
+    const d = data as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const msg = d.message as Record<string, unknown> | undefined;
+    const m = msg as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+    let content: string = (m?.content as string) ?? '';
+    if (!content) content = (m?.response as string) ?? '';
+    if (!content) content = (d.response as string) ?? '';
+    if (!content) {
+      const thinking = (m?.thinking as string) ?? (m?.reasoning as string) ?? '';
+      if (thinking) {
+        const jsonStart = thinking.lastIndexOf('{');
+        const jsonEnd = thinking.lastIndexOf('}');
+        if (jsonStart !== -1 && jsonEnd > jsonStart) {
+          content = thinking.slice(jsonStart, jsonEnd + 1);
+        } else {
+          const mdJsonMatch = thinking.match(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/);
+          content = mdJsonMatch?.[1] ?? thinking;
+        }
+        log.warn(`Ollama content empty; extracted from thinking (${content.length} chars)`);
+      }
+    }
+    return content;
+  }
+
+  private async tryFallbackModels(
+    request: LLMRequest,
+    failedModel: string,
+    originalModel: string,
+    fallbackModels: string[],
+    startTime: number,
+    reasonLabel: string,
+    persistRemap: boolean,
+  ): Promise<LLMResponse | null> {
+    const seen = new Set<string>([failedModel]);
+    for (const fallback of fallbackModels) {
+      if (!fallback || seen.has(fallback)) continue;
+      seen.add(fallback);
+      log.warn(`Ollama model ${failedModel} ${reasonLabel} — trying fallback ${fallback}`);
+      const fbController = new AbortController();
+      const timeoutMs = request.timeoutMs ?? 30_000;
+      const idleTimeoutMs = request.streamIdleTimeoutMs ?? STREAM_IDLE_TIMEOUT_MS;
+      const fbTimeout = setTimeout(() => fbController.abort(), timeoutMs);
+      try {
+        const fallbackBody = this.buildChatRequestBody(request, fallback);
+        const fbResponse = await fetch(`${this.baseUrl}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(fallbackBody),
+          signal: fbController.signal,
+        });
+        clearTimeout(fbTimeout);
+        if (!fbResponse.ok) {
+          const fbError = await fbResponse.text().catch(() => 'unknown');
+          log.warn(`Fallback model ${fallback} also failed: ${fbResponse.status} ${fbError.slice(0, 120)}`);
+          continue;
+        }
+        const fbData = (request.stream && fbResponse.body
+          ? await this.readStreamedResponse(fbResponse, fbController, idleTimeoutMs)
+          : await fbResponse.json()) as Record<string, unknown>;
+        const fbContent = this.extractContentFromResponseData(fbData);
+        if (!fbContent) {
+          log.warn(`Fallback model ${fallback} returned empty content (done_reason=${String(fbData['done_reason'] ?? '?')}) — trying next`);
+          continue;
+        }
+        if (persistRemap) {
+          this.retiredModelRemap.set(originalModel, fallback);
+          this.retiredModelRemap.set(failedModel, fallback);
+          log.warn(`⚠️ Ollama model ${originalModel} unavailable (${reasonLabel}) — auto-switched to ${fallback}`);
+        } else {
+          log.info(`✅ Fallback model ${fallback} succeeded after ${originalModel} was overloaded`);
+        }
+        this.recordSuccess();
+        const fbAny = fbData as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+        return {
+          content: fbContent,
+          model: (fbAny.model as string) ?? fallback,
+          usage: fbAny.prompt_eval_count != null
+            ? {
+                promptTokens: fbAny.prompt_eval_count as number,
+                completionTokens: (fbAny.eval_count as number) ?? 0,
+                totalTokens: (fbAny.prompt_eval_count as number) + ((fbAny.eval_count as number) ?? 0),
+              }
+            : undefined,
+          latencyMs: Math.round(performance.now() - startTime),
+        };
+      } catch (fbErr) {
+        clearTimeout(fbTimeout);
+        log.warn(`Fallback model ${fallback} failed: ${fbErr instanceof Error ? fbErr.message : String(fbErr)}`);
+      }
+    }
+    return null;
+  }
+
   async chat(request: LLMRequest): Promise<LLMResponse> {
     // Circuit breaker: fail fast when Ollama is in a known-bad state.
     // This prevents every agent from waiting the full 120s timeout during
@@ -384,13 +523,17 @@ export class OllamaProvider implements LLMProvider {
     }
 
     const startTime = performance.now();
-    let model = request.model ?? this.defaultModel;
-    const originalModel = model;
+    const rawModel = (request.model ?? this.getDefaultModel()).trim() || DEFAULT_OLLAMA_MODEL;
+    const cachedRemap = this.retiredModelRemap.get(rawModel);
+    const resolved = cachedRemap ? { model: cachedRemap } : resolveActiveOllamaModel(rawModel);
+    if (resolved.migratedFrom && !this.warnedMigrations.has(resolved.migratedFrom)) {
+      this.warnedMigrations.add(resolved.migratedFrom);
+      log.warn(`⚠️ Retired Ollama model "${resolved.migratedFrom}" auto-migrated to "${resolved.model}"`);
+    }
+    const model = resolved.model;
+    const originalModel = rawModel;
     const maxRetries = 2;
-    // v2.0.79: Fallback models for 503 (model overloaded)
-  // v2.0.870-P18-attack2 (G2): glm-5:cloud 已於 2026-07-15 退役(實測 HTTP error
-  // "retired")——鏈尾必死。改用 glm-5.2:cloud(已實測支援 format:'json')。
-    const FALLBACK_MODELS = ['deepseek-v4-flash:0731-cloud', 'kimi-k2.6:cloud', 'glm-5.2:cloud'];
+    const FALLBACK_MODELS = ['glm-5.3-flash:cloud', 'kimi-k2.6:cloud', 'glm-5.2:cloud', 'gemma4:31b-cloud'];
 
     // Acquire concurrency slot to avoid ephemeral port exhaustion.
     const slotToken = await this.acquireSlot();
@@ -414,154 +557,108 @@ export class OllamaProvider implements LLMProvider {
             await new Promise(r => setTimeout(r, 1000 * attempt + jitter));
           }
 
-        const response = await fetch(`${this.baseUrl}/api/chat`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(body),
-          signal: controller.signal,
-        });
+          const response = await fetch(`${this.baseUrl}/api/chat`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(body),
+            signal: controller.signal,
+          });
 
-        clearTimeout(timeout);
+          clearTimeout(timeout);
 
-        if (!response.ok) {
-          const errorText = await response.text().catch(() => 'unknown');
-          throw new Error(`Ollama API error ${response.status}: ${errorText}`);
-        }
-
-        const data = (request.stream && response.body
-          ? await this.readStreamedResponse(response, controller, idleTimeoutMs)
-          : await response.json()) as Record<string, unknown>;
-        const latencyMs = Math.round(performance.now() - startTime);
-
-        // ── Content extraction ──
-        // With think:false, cloud models output JSON directly in message.content.
-        // Fallback to thinking/reasoning only if content is empty.
-        const d = data as any; // eslint-disable-line @typescript-eslint/no-explicit-any
-        const msg = d.message as Record<string, unknown> | undefined;
-        const m = msg as any; // eslint-disable-line @typescript-eslint/no-explicit-any
-
-        let content: string = (m?.content as string) ?? '';
-
-        if (!content) {
-          content = (m?.response as string) ?? '';
-        }
-
-        if (!content) {
-          content = (data as any).response as string ?? '';
-        }
-
-        if (!content) {
-          const thinking = (m?.thinking as string) ?? (m?.reasoning as string) ?? '';
-          if (thinking) {
-            const jsonStart = thinking.lastIndexOf('{');
-            const jsonEnd = thinking.lastIndexOf('}');
-            if (jsonStart !== -1 && jsonEnd > jsonStart) {
-              content = thinking.slice(jsonStart, jsonEnd + 1);
-            } else {
-              const mdJsonMatch = thinking.match(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/);
-              if (mdJsonMatch?.[1]) {
-                content = mdJsonMatch[1];
-              } else {
-                content = thinking;
-              }
-            }
-            log.warn(`Ollama content empty; extracted from thinking (${content.length} chars)`);
+          if (!response.ok) {
+            const errorText = await response.text().catch(() => 'unknown');
+            throw new OllamaHttpError(response.status, errorText);
           }
-        }
 
-        if (!content) {
-          log.warn('Ollama returned empty content; raw keys: ' + Object.keys(data).join(', '));
-          log.warn('  Message keys: ' + Object.keys(msg ?? {}).join(', '));
-        }
+          const data = (request.stream && response.body
+            ? await this.readStreamedResponse(response, controller, idleTimeoutMs)
+            : await response.json()) as Record<string, unknown>;
+          const latencyMs = Math.round(performance.now() - startTime);
 
-        // Check for truncation
-        const doneReason = (data as any).done_reason ?? (data as any).done ?? true;
-        if (content && (doneReason === 'length' || doneReason === 'max_tokens')) {
-          log.warn(`Ollama response truncated (done_reason=${doneReason}). Consider increasing maxTokens.`);
-        }
+          // ── Content extraction ──
+          // With think:false, cloud models output JSON directly in message.content.
+          // Fallback to thinking/reasoning only if content is empty.
+          const d = data as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+          const msg = d.message as Record<string, unknown> | undefined;
+          const content = this.extractContentFromResponseData(data);
 
-        if (!content && attempt < maxRetries) {
-          log.warn('Empty response, will retry...');
-          continue;
-        }
+          if (!content) {
+            log.warn('Ollama returned empty content; raw keys: ' + Object.keys(data).join(', '));
+            log.warn('  Message keys: ' + Object.keys(msg ?? {}).join(', '));
+          }
 
-        if (!content) {
-          throw new Error('Empty response from Ollama');
-        }
+          // Check for truncation
+          const doneReason = d.done_reason ?? d.done ?? true;
+          if (content && (doneReason === 'length' || doneReason === 'max_tokens')) {
+            log.warn(`Ollama response truncated (done_reason=${doneReason}). Consider increasing maxTokens.`);
+          }
 
-        // Successful response — reset the circuit breaker.
-        this.recordSuccess();
-        return {
-          content,
-          model: (data as any).model as string ?? 'unknown',
-          usage: (data as any).prompt_eval_count != null
-            ? {
-                promptTokens: (data as any).prompt_eval_count as number,
-                completionTokens: (data as any).eval_count as number ?? 0,
-                totalTokens: ((data as any).prompt_eval_count as number ?? 0) + ((data as any).eval_count as number ?? 0),
-              }
-            : undefined,
-          latencyMs,
-        };
+          if (!content && attempt < maxRetries) {
+            log.warn('Empty response, will retry...');
+            continue;
+          }
+
+          if (!content) {
+            throw new Error('Empty response from Ollama');
+          }
+
+          // Successful response — reset the circuit breaker.
+          this.recordSuccess();
+          return {
+            content,
+            model: (d.model as string) ?? 'unknown',
+            usage: d.prompt_eval_count != null
+              ? {
+                  promptTokens: d.prompt_eval_count as number,
+                  completionTokens: (d.eval_count as number) ?? 0,
+                  totalTokens: (d.prompt_eval_count as number) + ((d.eval_count as number) ?? 0),
+                }
+              : undefined,
+            latencyMs,
+          };
         } catch (err) {
           clearTimeout(timeout);
           if (err instanceof DOMException && err.name === 'AbortError') {
-            // Timeout — record as a circuit-breaker failure so repeated timeouts
-            // trip the breaker and stop further 120s waits.
             this.recordFailure();
             throw new Error(`Ollama request timed out after ${timeoutMs}ms`);
           }
+          // Fail fast on permanent client/auth errors (never retry)
+          if (err instanceof OllamaHttpError && (err.status === 400 || err.status === 401 || err.status === 403)) {
+            throw err;
+          }
+          // Retired (410) or missing (404) model: do NOT retry the dead model — try fallbacks once
+          if (err instanceof OllamaHttpError && (err.status === 410 || err.status === 404)) {
+            const suggested = parseSuggestedReplacementModel(err.body);
+            const candidates = suggested ? [suggested, ...FALLBACK_MODELS] : [...FALLBACK_MODELS];
+            const fbResult = await this.tryFallbackModels(
+              request,
+              model,
+              originalModel,
+              candidates,
+              startTime,
+              `HTTP ${err.status}`,
+              true,
+            );
+            if (fbResult) return fbResult;
+            this.recordFailure();
+            throw err;
+          }
           if (attempt >= maxRetries) {
-            // v2.0.79: On 503 (model overloaded), try fallback models before giving up
             const is503 = err instanceof Error && err.message.includes('503');
             if (is503) {
-              for (const fallback of FALLBACK_MODELS) {
-                if (fallback === model) continue;
-                log.warn(`Model ${model} overloaded (503) — falling back to ${fallback}`);
-                model = fallback;
-                // Retry with fallback model (single attempt, no more retries)
-                try {
-                  // G3: 與主路徑同一份 body 構造(num_predict/think/format 永不偏差)
-                const fallbackBody = this.buildChatRequestBody(request, model);
-                  const fbController = new AbortController();
-                  const fbTimeout = setTimeout(() => fbController.abort(), request.timeoutMs ?? 30_000);
-                  const fbResponse = await fetch(`${this.baseUrl}/api/chat`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(fallbackBody),
-                    signal: fbController.signal,
-                  });
-                  clearTimeout(fbTimeout);
-                  if (!fbResponse.ok) {
-                    const fbError = await fbResponse.text().catch(() => 'unknown');
-                    log.warn(`Fallback model ${fallback} also failed: ${fbResponse.status} ${fbError.slice(0, 100)}`);
-                    continue;
-                  }
-                  const fbData = await fbResponse.json() as any;
-                  const fbContent = typeof fbData.message?.content === 'string' ? fbData.message.content : '';
-                  // G5: thinking/小預算模型可回吐空 content——明確記錄,試下一個 fallback
-                  if (!fbContent) {
-                    log.warn(`Fallback model ${fallback} returned empty content (done_reason=${fbData.done_reason ?? '?'}) — trying next`);
-                    continue;
-                  }
-                  if (fbContent) {
-                    this.recordSuccess();
-                    log.info(`✅ Fallback model ${fallback} succeeded after ${originalModel} was overloaded`);
-                    return {
-                      content: fbContent,
-                      model: (fbData as any).model as string ?? fallback,
-                      usage: (fbData as any).prompt_eval_count != null
-                        ? { promptTokens: (fbData as any).prompt_eval_count as number, completionTokens: (fbData as any).eval_count as number ?? 0, totalTokens: ((fbData as any).prompt_eval_count as number ?? 0) + ((fbData as any).eval_count as number ?? 0) }
-                        : undefined,
-                      latencyMs: Math.round(performance.now() - startTime),
-                    };
-                  }
-                } catch (fbErr) {
-                  log.warn(`Fallback model ${fallback} failed: ${fbErr instanceof Error ? fbErr.message : String(fbErr)}`);
-                }
-              }
+              const fbResult = await this.tryFallbackModels(
+                request,
+                model,
+                originalModel,
+                FALLBACK_MODELS,
+                startTime,
+                'overloaded (503)',
+                false,
+              );
+              if (fbResult) return fbResult;
             }
             this.recordFailure();
             throw err;
