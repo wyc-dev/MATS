@@ -1,8 +1,6 @@
-// ─── The figures the agents' instructions refer to ───
-// Every agent is told to decide by ATR, shockRatio, RangePos, ema20Dist, the
-// 24-hour momentum and funding, and to stay out when they are missing. The
-// simulator supplied them; the running app did not, so each look ended with
-// "critical data is missing, hold". Same formulas as the simulator, measured now.
+// ─── The market in figures ───
+// What every agent needs to know about a market before it says anything: how far the price usually moves in an hour,
+// where it stands, which way it has gone, and what a trade costs. Measured now, in words that explain themselves.
 
 import { computeAtrPct, computeEma } from '../backtest/hl-mainnet-sim.ts';
 import type { Candle } from '../data/candle-cache.ts';
@@ -87,19 +85,19 @@ export function measureMarket(hours: readonly Candle[], price: number, now: numb
 const pct = (fraction: number, digits = 2) => `${(fraction * 100).toFixed(digits)}%`;
 const signed = (fraction: number, digits = 2) => `${fraction >= 0 ? '+' : ''}${pct(fraction, digits)}`;
 
-/** One market in the words the instructions use. What is not known is named, never guessed. */
+/** One market in one line. What is not known is named, never guessed. */
 export function describeMarket(symbol: string, facts: MarketFacts | null, exchange: ExchangeFacts): string {
   const parts = facts
     ? [
         `ATR(1h)=${pct(facts.atrPct)}`,
-        `shockRatio=${facts.shockRatio.toFixed(2)}`,
+        `widest range of the last 2 hours=${facts.shockRatio.toFixed(2)}x the usual hour`,
         `momentum 24h=${signed(facts.momentum24hPct)}`,
-        `RangePos=${pct(facts.rangePosition, 0)} (0% = 24h low ${facts.low24h}, 100% = 24h high ${facts.high24h})`,
-        `ema20Dist=${signed(facts.ema20DistPct)}`,
+        `place in the 24h range=${pct(facts.rangePosition, 0)} (0% = low ${facts.low24h}, 100% = high ${facts.high24h})`,
+        `price vs EMA20=${signed(facts.ema20DistPct)}`,
         `EMA20 vs EMA50=${signed(facts.ema20VsEma50Pct)}`,
         facts.volumeRatio === null ? null : `last full hour volume=${facts.volumeRatio.toFixed(2)}x its 24h average`,
       ]
-    : ['ATR, shockRatio, 24h momentum, RangePos and ema20Dist are NOT AVAILABLE for this market now'];
+    : ['ATR, 24h momentum, the 24h range and the EMAs are NOT AVAILABLE for this market now'];
   parts.push(
     exchange.fundingPerHour === null ? 'funding NOT AVAILABLE' : `funding=${signed(exchange.fundingPerHour, 4)} per hour (buyers pay when positive)`,
     exchange.spreadPct === null ? 'spread NOT AVAILABLE' : `spread=${pct(exchange.spreadPct, 3)}`,
@@ -108,7 +106,7 @@ export function describeMarket(symbol: string, facts: MarketFacts | null, exchan
   return `${symbol}: ${parts.filter((p) => p !== null).join(' | ')}`;
 }
 
-const TITLE = '=== MARKET FACTS (measured now from Hyperliquid prices; these are the figures your rules refer to) ===';
+const TITLE = '=== MARKET FACTS (measured now from Hyperliquid prices) ===';
 const END = '\n---\n';
 
 /** The facts of every market, to be put in front of the rest of the context. */

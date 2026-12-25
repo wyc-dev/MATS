@@ -1,15 +1,12 @@
-import { Check, Play } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { api } from '../api';
-import { fullName, mondayOf, pct, sameMarket, ticker, usd } from '../format';
+import { fullName, pct, ticker } from '../format';
 import { howToStart } from '../plain';
 import { useI18n, type TextKey } from '../i18n';
 import { useApp, useNow } from '../state';
-import type { LiveData, Way } from '../types';
-import { Badge, Button, useBusy } from './ui';
-import { SLOW_MARKETS, WayCards } from './WayPanel';
-
-const QUICK_MARKETS = ['BTC', 'ETH', 'xyz:SP500', 'xyz:NVDA'];
+import type { LiveData } from '../types';
+import { Setup } from './Setup';
+import { Badge, Button } from './ui';
 
 /** "Bitcoin, Nvidia and gold" is easier than BTC, NVDA, GOLD. */
 function useNames() {
@@ -19,123 +16,6 @@ function useNames() {
     const rest = symbols.length - names.length;
     return names.join(lang === 'zh' ? '、' : ', ') + (rest > 0 ? ` +${rest}` : '');
   };
-}
-
-interface StepProps {
-  n: number;
-  title: string;
-  text: string;
-  done: boolean;
-  now: boolean;
-  children: ReactNode;
-}
-
-function Step({ n, title, text, done, now, children }: StepProps) {
-  return (
-    <li className={`step ${done ? 'step-done' : ''} ${now ? 'step-now' : ''}`} aria-current={now ? 'step' : undefined}>
-      <span className="step-n" aria-hidden>
-        {done ? <Check size={16} /> : n}
-      </span>
-      <div className="step-words">
-        <h3>{title}</h3>
-        <p className="muted">{text}</p>
-      </div>
-      <div className="step-action">{children}</div>
-    </li>
-  );
-}
-
-/** One question first; only then the steps that belong to the answer. */
-function Setup({ onPickMarket }: { onPickMarket: () => void }) {
-  const { t, why } = useI18n();
-  const { chosen, setChosen, live, notify } = useApp();
-  const [busy, run] = useBusy();
-  const way = live?.marketAgent?.config?.way;
-  const pick = (next: Way) =>
-    run(async () => {
-      try {
-        await api.setWay(next);
-        if (next === 'trend' && chosen.length === 0) setChosen(SLOW_MARKETS);
-      } catch (err) {
-        notify(why(err), true);
-      }
-    });
-  return (
-    <>
-      <div className="hero-words">
-        <h1>{t('setupTitle')}</h1>
-        <p>{t('setupText', { money: usd(live?.portfolio?.initialBalance ?? 1_000).replace('.00', '') })}</p>
-      </div>
-      <div className="question">
-        <h2>{t('wayQuestion')}</h2>
-        <WayCards value={way} onPick={(next) => void pick(next)} disabled={busy !== null} />
-      </div>
-      {way && <Steps way={way} onPickMarket={onPickMarket} />}
-    </>
-  );
-}
-
-function Steps({ way, onPickMarket }: { way: Way; onPickMarket: () => void }) {
-  const { t, lang } = useI18n();
-  const { ai, provider, chosen, setChosen, live, market, open, start, starting } = useApp();
-  const names = useNames();
-  const slow = way === 'trend';
-  const aiReady = slow || provider?.state === 'ready';
-  const aiChecking = !ai || provider?.state === 'checking';
-  const marketReady = chosen.length > 0;
-  const aiName = provider ? t(`ai_${provider.id}` as TextKey) : '';
-  return (
-    <>
-      <ol className="steps">
-        {!slow && (
-          <Step
-            n={1}
-            title={aiReady ? t('stepAiDone', { name: aiName }) : t('stepAi')}
-            text={aiChecking && !aiReady ? t('stepAiChecking') : t('stepAiText')}
-            done={aiReady}
-            now={!aiReady}
-          >
-            <Button kind={aiReady ? 'secondary' : 'primary'} busy={aiChecking && !aiReady} onClick={() => open('ai')}>
-              {aiReady ? t('change') : t('stepAi')}
-            </Button>
-          </Step>
-        )}
-        <Step
-          n={slow ? 1 : 2}
-          title={marketReady ? names(chosen) : t('stepMarket')}
-          text={t(slow ? 'stepMarketSlow' : 'stepMarketText')}
-          done={marketReady}
-          now={aiReady && !marketReady}
-        >
-          {marketReady ? (
-            <Button onClick={onPickMarket}>{t('change')}</Button>
-          ) : (
-            <>
-              {QUICK_MARKETS.filter((symbol) => market(symbol)).map((symbol) => (
-                <Button key={symbol} small onClick={() => setChosen([symbol])}>
-                  {fullName(symbol, lang)}
-                </Button>
-              ))}
-              <Button small kind="quiet" onClick={onPickMarket}>
-                {t('moreMarkets')}
-              </Button>
-            </>
-          )}
-        </Step>
-        <Step
-          n={slow ? 2 : 3}
-          title={t('stepStart')}
-          text={slow ? t('stepStartSlow') : t('stepStartText', { n: live?.marketAgent?.config?.cyclePeriodMinutes ?? 5 })}
-          done={false}
-          now={aiReady && marketReady}
-        >
-          <Button kind="primary" icon={Play} busy={starting} disabled={!aiReady || !marketReady} onClick={start}>
-            {t('start')}
-          </Button>
-        </Step>
-      </ol>
-    </>
-  );
 }
 
 /** One look goes: the analysts study, the doubter questions them, the leader decides, the safety checks. */
@@ -206,20 +86,6 @@ function Waiting() {
   );
 }
 
-/** The slow way acts once a week; what the user wants to know is when. */
-function Slowly() {
-  const { t, lang } = useI18n();
-  const { live, chosen } = useApp();
-  const looked = live?.trend?.filter((m) => chosen.some((c) => sameMarket(c, m.symbol))) ?? [];
-  const next = new Intl.DateTimeFormat(lang === 'zh' ? 'zh-TW' : 'en-GB', { weekday: 'long', month: 'long', day: 'numeric' });
-  const WEEK = 7 * 86_400_000;
-  return (
-    <Said title={t(looked.length < chosen.length ? 'slowFirst' : 'slowTitle')}>
-      <p>{t('slowText', { date: next.format((looked[0]?.week ?? mondayOf(Date.now())) + WEEK) })}</p>
-    </Said>
-  );
-}
-
 function Said({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) {
   return (
     <>
@@ -234,7 +100,7 @@ function Said({ title, children, action }: { title: string; children?: ReactNode
 
 export function StatusHero({ onPickMarket }: { onPickMarket: () => void }) {
   const { t } = useI18n();
-  const { stage, mode, way, ai, provider, positions, open, live } = useApp();
+  const { stage, mode, ai, provider, positions, open, live } = useApp();
   const limit = live?.lossLimit;
   const fell = stage === 'paused' && limit?.stop === 'fall';
 
@@ -259,7 +125,7 @@ export function StatusHero({ onPickMarket }: { onPickMarket: () => void }) {
           <p>{t('offlineText', { how: howToStart(t) })}</p>
         </Said>
       )}
-      {stage === 'setup' && <Setup onPickMarket={onPickMarket} />}
+      {stage === 'setup' && <Setup />}
       {stage === 'account_lost' && (
         <Said
           title={t('accountLostTitle')}
@@ -305,7 +171,7 @@ export function StatusHero({ onPickMarket }: { onPickMarket: () => void }) {
         </Said>
       )}
       {stage === 'thinking' && <Thinking since={live?.status?.cycleStartedAt} />}
-      {stage === 'waiting' && (way === 'trend' ? <Slowly /> : <Waiting key={live?.nextCycleAt ?? 0} />)}
+      {stage === 'waiting' && <Waiting key={live?.nextCycleAt ?? 0} />}
       {(stage === 'waiting' || stage === 'thinking') && (limit?.stop === 'daily_loss' || limit?.stop === 'unknown') && (
         <p className="note note-warn hero-note">
           {limit.stop === 'unknown' ? t('limitUnknown') : t('limitDaily', { pct: pct(limit.dailyPct) })}

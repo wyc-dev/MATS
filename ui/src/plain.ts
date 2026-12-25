@@ -44,8 +44,7 @@ const CLOSE_REASONS: Array<[RegExp, TextKey]> = [
   [/^manual$/, 'cr_you'],
   [/reconciliation|exchange_closed/, 'cr_exchange'],
   [/thesis/, 'cr_reason'],
-  [/^trend_turned$/, 'cr_trend'],
-  [/reversal/, 'cr_turn'],
+  [/reversal|trend_turned/, 'cr_turn'],
   [/lock/, 'cr_lock'],
 ];
 
@@ -59,14 +58,7 @@ export function closeReason({ closeReason: reason, pnl }: Pick<TradeRecord, 'clo
  * MATS writes some notes itself, always in the same form. They are put into the
  * reader's language here; only what an AI wrote needs an AI to explain it.
  */
-export function ownNote(words: string, { t, list }: Pick<I18n, 't' | 'list'>): string | undefined {
-  if (words.startsWith('Slow trend:')) {
-    // "Slow trend: month up, quarter down, year unknown."
-    const answers = [...words.matchAll(/\b(month|quarter|year) (up|down)\b/g)].map(([, span, way]) =>
-      t(way === 'up' ? 'trendHigher' : 'trendLower', { then: t(`trend_${span as 'month' | 'quarter' | 'year'}`) }),
-    );
-    return answers.length ? t('trendWhy', { parts: list(answers) }) : t('trendTurned');
-  }
+export function ownNote(words: string, t: I18n['t']): string | undefined {
   const most = /^Majority: ([A-Z]+) \(/.exec(words)?.[1];
   if (most) return t('noteMajority', { action: t(`short_${toAction(most.toLowerCase())}`) });
   const checked = /^Reviewed (\d+) agents .*No logical inconsistencies detected\.$/s.exec(words)?.[1];

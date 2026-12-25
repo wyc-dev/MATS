@@ -234,8 +234,6 @@ export interface TradingDecision {
    *  Position.entryThesis when the position opens. Re-validated by Skeptics
    *  each cycle. Format: "[1h: <reason>] [1d: <reason>]" */
   entryThesis?: string;
-  /** Opened by a fixed rule: size, stop and target are used exactly as given. */
-  exact?: boolean;
 }
 
 // ─── Order & Position ───
@@ -614,7 +612,7 @@ export interface TradeRecord {
   /** 'open' = position opened; 'closed' = position closed */
   status: 'open' | 'closed';
   /** v2.0.30: How the position was closed — lets agents know if it was system or manual */
-  closeReason?: 'sl_tp' | 'tp_hit' | 'consensus' | 'consensus_reversal' | 'manual' | 'reconciliation' | 'exchange_closed' | 'thesis_invalidation' | 'exit_price_lock' | 'regime_reversal_lock' | 'reversal_point' | 'reversal_point_exit' | 'profit_lock' | 'trend_turned';
+  closeReason?: 'sl_tp' | 'tp_hit' | 'consensus' | 'consensus_reversal' | 'manual' | 'reconciliation' | 'exchange_closed' | 'thesis_invalidation' | 'exit_price_lock' | 'regime_reversal_lock' | 'reversal_point' | 'reversal_point_exit' | 'profit_lock';
   /** v2.0.138: Frozen entryThesis captured from the position at close time,
    *  fed to the EXP thesis-experience memory so Skeptics can match rationale
    *  combinations against historical win/loss outcomes. Source: pos.entryThesis
@@ -1162,15 +1160,11 @@ export type TradeMode = 'paper' | 'real';
 export type ExchangeType = 'binance' | 'hyperliquid';
 export type HyperliquidAssetType = 'crypto_perps' | 'tradfi' | 'indices' | 'stocks' | 'commodities' | 'fx';
 
-/** Who decides: the AI team (short trades), or the weekly rule that goes with the long trend and asks no AI. */
-export type TradingWay = 'ai' | 'trend';
 export type RiskLevel = 'calm' | 'balanced' | 'bold';
 
 export interface MarketAgentConfig {
   /** Paper trading vs real exchange trading */
   tradeMode: TradeMode;
-  /** Missing until the user has chosen. */
-  way?: TradingWay;
   /** Missing once the user has set the amounts by hand. */
   risk?: RiskLevel;
   /** Which exchange to trade on */

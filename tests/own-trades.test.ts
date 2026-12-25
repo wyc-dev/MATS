@@ -133,16 +133,18 @@ describe("the user's own trades", () => {
 
   it('are told apart by a new installation, which also keeps the stop that is already there', async () => {
     const first = await desk();
-    await first.manager.executeDecision({ action: 'buy', symbol: 'btc', positionSizePct: 0.3, leverage: 3, entryPrice: 50_000, stopLossPct: 0.1, takeProfitPct: 0.25, exact: true, rationale: 't', urgency: 'soon' });
+    await first.manager.executeDecision({ action: 'buy', symbol: 'btc', positionSizePct: 0.3, leverage: 3, entryPrice: 50_000, stopLossPct: 0.05, takeProfitPct: 0.1, rationale: 't', urgency: 'soon' });
+    const placed = () => [...hl.stops('BTC'), ...hl.targets('BTC')].map((o) => o.triggerPx);
+    const before = placed();
+    expect(before).toHaveLength(2);
     hl.byHand('ETH', true, 0.1);
     vi.resetModules();
     const second = await desk(); // the data folder is gone
-    hl.price('BTC', 47_000);
-    await second.round(47_000);
+    hl.price('BTC', 49_000);
+    await second.round(49_000);
     expect(second.portfolio.hasPosition('btc')).toBe(true);
     expect(second.portfolio.hasPosition('eth')).toBe(false);
-    expect(hl.stops('BTC').map((o) => o.triggerPx)).toEqual(['45000']);
-    expect(hl.targets('BTC').map((o) => o.triggerPx)).toEqual(['62500']);
+    expect(placed()).toEqual(before);
     expect(hl.positions.size).toBe(2);
   });
 

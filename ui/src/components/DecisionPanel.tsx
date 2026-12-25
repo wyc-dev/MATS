@@ -8,14 +8,14 @@ import { Badge, Empty, ExplainLook, Fold, Panel, type Tone } from './ui';
 const TONES: Record<Action, Tone> = { buy: 'accent', sell: 'accent', close: 'warn', hold: 'neutral' };
 
 function Verdict({ symbol }: { symbol: string }) {
-  const { t, lang, list } = useI18n();
+  const { t, lang } = useI18n();
   const { live, plain } = useApp();
   const consensus = live?.consensus;
   const verdict = consensus?.perSymbolConsensus?.find((v) => sameMarket(v.symbol, symbol));
   const action = toAction(verdict?.action);
   const reason = verdict?.rationale?.trim() ?? '';
   // A note of MATS itself is already in the reader's language; there is no original to show.
-  const fixed = ownNote(reason, { t, list }) !== undefined;
+  const fixed = ownNote(reason, t) !== undefined;
   // The audit of this look only: an older one belongs to an older decision.
   const audit = live?.decisionAudit?.findLast(
     (a) => sameMarket(a.symbol, symbol) && consensus && Math.abs(a.timestamp - consensus.timestamp) < 180_000,

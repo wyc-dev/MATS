@@ -127,7 +127,6 @@ export const VALID_CLOSE_REASONS = new Set([
   'manual',
   'reconciliation',
   'exchange_closed',
-  'trend_turned', // the weekly long-trend rule changed its mind
   'thesis_invalidation',
   // v2.0.862: data-driven lock-profit close — PAEL MFE extension check reached
   // the asset's typical favourable-extension zone (TP side one-vote exit).

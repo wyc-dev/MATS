@@ -85,21 +85,19 @@ export function currentHourOfDay(): number {
 }
 
 /**
- * Two rules that close a trade before its stop, its target or the AI team's own decision. Both are off unless switched
- * on, since v2.1.0.
+ * Two rules that close a trade before its stop, its target or the AI team's own decision. They traded in the public
+ * record of August and September 2026 (docs/track-record.md) and are on unless switched off.
  *
- * For a market without a history of its own the first one took any gain once a trade had been 0.5 % of its margin ahead
- * (0.17 % of the price at 3×), and the second one closed whatever stood near its worst price after 15 minutes. Over 200
- * days of nine markets (hourly prices up to 2026-12-26, the same kind of entry each time) they made 7,213 trades out of
- * 331, and the fees alone went from 32 % to 677 % of one stake. Neither way of closing showed a reliable gain before
- * fees, so what is left of the two rules is their cost.
+ * The first one secures a gain where trades in this market usually stop running, and lets it run on while the trend
+ * goes along. The second one closes a trade that has given its gain back, or that stands near its worst price after
+ * 15 minutes. Neither closes for a gain that the fees would eat (`worthSecuring`).
  */
 export const exitPriceLockConfig = {
-  enabled: parseLockBoolEnv(process.env['EXIT_PRICE_CLOSE_ENABLED'], false),
+  enabled: parseLockBoolEnv(process.env['EXIT_PRICE_CLOSE_ENABLED'], true),
   minHoldMinutes: Math.max(1, Math.floor(parseLockNumEnv(process.env['EXIT_PRICE_LOCK_MIN_HOLD_MIN'], 15))),
 } as const;
 
-export const REVERSAL_POINT_EXIT = parseLockBoolEnv(process.env['REVERSAL_POINT_EXIT'], false);
+export const REVERSAL_POINT_EXIT = parseLockBoolEnv(process.env['REVERSAL_POINT_EXIT'], true);
 
 export const P9_SOFTGATE_DISABLE = new Set(
   (process.env['P9_SOFTGATE_DISABLE'] ?? 'success-pattern,reversal-point,convexity,mae-pattern,cal-trust,causal,chart-aware,eq-ev')

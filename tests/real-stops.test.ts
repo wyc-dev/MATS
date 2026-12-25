@@ -139,20 +139,6 @@ describe('the stop of a real trade', () => {
     expect(hl.stops('BTC')).toHaveLength(1);
   });
 
-  it('of a fixed rule keeps its size, its wide stop and its target, whatever the limits for the AI team are', async () => {
-    const { manager, buy, round } = await desk();
-    manager.setMaxPortionPct(0.05);
-    const answer = await manager.executeDecision({
-      action: 'sell', symbol: 'btc', positionSizePct: 0.5, leverage: 3, entryPrice: 50_000, stopLossPct: 0.1, takeProfitPct: 0.25, exact: true, rationale: 't', urgency: 'soon',
-    });
-    expect(answer).toMatchObject({ success: true });
-    expect(hl.positions.get('BTC')).toEqual({ size: -0.01, entry: 50_000, leverage: 3 });
-    for (let i = 0; i < 2; i++) await round();
-    expect(hl.stops('BTC').map((o) => o.triggerPx)).toEqual(['55000']);
-    expect(hl.targets('BTC').map((o) => o.triggerPx)).toEqual(['37500']);
-    expect((await buy('doge', 0.1)).success).toBe(false); // the AI team's own limit still holds
-  });
-
   it('nothing new is opened after a loss limit, and what is open can still be closed', async () => {
     const { manager, buy } = await desk();
     await buy('btc', 50_000);

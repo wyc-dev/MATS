@@ -16,7 +16,6 @@ import type {
   TestReply,
   TradeMode,
   VersionState,
-  Way,
 } from './types';
 
 const TOKEN_KEY = 'mats_api_token';
@@ -121,8 +120,7 @@ export const api = {
   removeAccount: () => post('/account/remove'),
   setMode: (mode: TradeMode) => post('/market-agent/trade-mode', { mode }),
 
-  setWay: (way: Way) => post('/way', { way }),
-  setRisk: (risk: Risk) => post('/way', { risk }),
+  setRisk: (risk: Risk) => post('/risk', { risk }),
 
   start: () => post('/resume'),
   pause: () => post('/pause'),

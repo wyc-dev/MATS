@@ -17,7 +17,6 @@
     "engineer": "bash scripts/engineer-loop.sh",
     "build": "npm run typecheck && npm run build:ui",
     "build:ui": "npm --prefix ui run build",
-    "history": "tsx scripts/slow-trend-history.ts",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
     "test": "vitest run --maxWorkers=1",

@@ -126,7 +126,7 @@ export function Empty({ title, children }: { title: string; children?: ReactNode
 
 interface SegmentedProps<T extends string> {
   label: string;
-  value: T;
+  value: T | undefined;
   options: ReadonlyArray<{ value: T; label: string }>;
   onChange: (value: T) => void;
   disabled?: boolean;
@@ -236,9 +236,9 @@ export function Dialog({ title, onClose, children, footer }: { title: string; on
 
 /** What the AI wrote: in everyday words when it has been explained, with its own words one tap away. */
 export function AiWords({ words }: { words: string }) {
-  const { t, list } = useI18n();
+  const { t } = useI18n();
   const simple = useApp().plain(words);
-  if (!simple || ownNote(words, { t, list })) return <p className="said">{simple ?? readable(words)}</p>;
+  if (!simple || ownNote(words, t)) return <p className="said">{simple ?? readable(words)}</p>;
   return (
     <>
       <p className="said">{simple}</p>

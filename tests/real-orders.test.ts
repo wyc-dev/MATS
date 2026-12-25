@@ -29,7 +29,7 @@ async function desk() {
   const open = (symbol: string, price: number, more: { share?: number; leverage?: number; action?: 'buy' | 'sell' } = {}) =>
     manager.executeDecision({
       action: more.action ?? 'buy', symbol, positionSizePct: more.share ?? 0.2, leverage: more.leverage ?? 2, entryPrice: price,
-      stopLossPct: 0.03, takeProfitPct: 0.06, exact: undefined, rationale: 't', urgency: 'soon',
+      stopLossPct: 0.03, takeProfitPct: 0.06, rationale: 't', urgency: 'soon',
     });
   const later = (seconds = 60) => {
     vi.setSystemTime(Date.now() + seconds * 1_000);

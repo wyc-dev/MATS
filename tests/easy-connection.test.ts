@@ -236,9 +236,9 @@ describe('the loss limit for real money', () => {
   });
 });
 
-describe('how MATS trades', () => {
-  it('remembers the way and the level, and forgets the level when an amount is set by hand', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'way-'));
+describe('how careful MATS is', () => {
+  it('remembers the level, and forgets it when an amount is set by hand', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'risk-'));
     vi.stubEnv('MATS_DATA_DIR', dir);
     const fresh = async () => {
       vi.resetModules();
@@ -248,12 +248,9 @@ describe('how MATS trades', () => {
     try {
       const first = await fresh();
       expect(first.getConfig()).toMatchObject({ risk: 'balanced', leverage: 3 });
-      first.setWay('trend');
       first.setRisk('calm');
       const second = await fresh();
-      expect(second.getWay()).toBe('trend');
       expect(second.getConfig()).toMatchObject({ risk: 'calm', positionSizePct: 0.05, leverage: 2, maxPortionPct: 0.2 });
-      expect(second.getTrendBoldness()).toBe(0.5);
       second.setLeverage(4);
       expect((await fresh()).getConfig()).toMatchObject({ risk: undefined, leverage: 4, positionSizePct: 0.05 });
     } finally {

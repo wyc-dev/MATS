@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { MIN_GAIN_PER_RISK, computeSmartSLTP } from '../src/analysis/smart-sltp.ts';
 import { REVERSAL_POINT_EXIT, exitPriceLockConfig } from '../src/runtime/config-helpers.ts';
+import { rememberFeeRates, worthSecuring } from '../src/trading/cost-model.ts';
 
 const base = {
   entryPrice: 100, srSupport: 99, srResistance: 100.5, srSupportStrength: 'strong', srResistanceStrength: 'strong',
@@ -31,10 +32,21 @@ describe('a target', () => {
 });
 
 describe('an open trade', () => {
-  it('is not closed early by a rule unless the user has switched that rule on', () => {
+  it('may be closed early to secure a gain, or when the market turns, unless that is switched off', () => {
     expect(process.env['EXIT_PRICE_CLOSE_ENABLED']).toBeUndefined();
     expect(process.env['REVERSAL_POINT_EXIT']).toBeUndefined();
-    expect(exitPriceLockConfig.enabled).toBe(false);
-    expect(REVERSAL_POINT_EXIT).toBe(false);
+    expect(exitPriceLockConfig.enabled).toBe(true);
+    expect(REVERSAL_POINT_EXIT).toBe(true);
+  });
+
+  it('is not closed for a gain that the exchange would eat', () => {
+    // Getting in and out of $1,000 costs $0.90 on Bitcoin and $0.18 on a market of trade.xyz in growth mode.
+    rememberFeeRates([{ symbol: 'BTC', feeRate: 0.00045 }, { symbol: 'xyz:SILVER', feeRate: 0.00009 }]);
+    expect(worthSecuring(1.79, 1_000, 'BTC')).toBe(false);
+    expect(worthSecuring(1.81, 1_000, 'BTC')).toBe(true);
+    expect(worthSecuring(0.35, 1_000, 'xyz:SILVER')).toBe(false);
+    expect(worthSecuring(0.37, 1_000, 'xyz:SILVER')).toBe(true);
+    expect(worthSecuring(-5, 1_000, 'BTC')).toBe(false);
+    expect(worthSecuring(null, 1_000, 'BTC')).toBe(false);
   });
 });

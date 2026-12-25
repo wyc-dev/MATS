@@ -19,7 +19,6 @@ import type {
   HyperliquidAssetType,
   RiskLevel,
   RiskProfile,
-  TradingWay,
 } from '../types/index.ts';
 
 const log = createLogger({ phase: 'market-agent' });
@@ -41,10 +40,10 @@ const DEFAULT_CONFIG: MarketAgentConfig = {
 };
 
 /** One choice for the amounts: money per trade, how much of it is borrowed, and how much may be in use at once. */
-export const RISK_LEVELS: Record<RiskLevel, { positionSizePct: number; leverage: number; maxPortionPct: number; trend: number }> = {
-  calm: { positionSizePct: 0.05, leverage: 2, maxPortionPct: 0.2, trend: 0.5 },
-  balanced: { positionSizePct: 0.1, leverage: 3, maxPortionPct: 0.3, trend: 1 },
-  bold: { positionSizePct: 0.2, leverage: 5, maxPortionPct: 0.5, trend: 1.5 },
+export const RISK_LEVELS: Record<RiskLevel, { positionSizePct: number; leverage: number; maxPortionPct: number }> = {
+  calm: { positionSizePct: 0.05, leverage: 2, maxPortionPct: 0.2 },
+  balanced: { positionSizePct: 0.1, leverage: 3, maxPortionPct: 0.3 },
+  bold: { positionSizePct: 0.2, leverage: 5, maxPortionPct: 0.5 },
 };
 
 // ─── The markets a user can pick ───
@@ -350,26 +349,11 @@ export class MarketAgent {
     log.info(`Position size changed: ${(clamped * 100).toFixed(1)}%`);
   }
 
-  getWay(): TradingWay {
-    return this.config.way ?? 'ai';
-  }
-
-  setWay(way: TradingWay): void {
-    this.config = { ...this.config, way, updatedAt: Date.now() };
-    this.persistConfig();
-    log.info(`Way of trading: ${way === 'trend' ? 'with the long trend' : 'the AI team'}`);
-  }
-
   setRisk(risk: RiskLevel): void {
     const { positionSizePct, leverage, maxPortionPct } = RISK_LEVELS[risk];
     this.config = { ...this.config, risk, positionSizePct, leverage, maxPortionPct, updatedAt: Date.now() };
     this.persistConfig();
     log.info(`Amounts: ${risk}`);
-  }
-
-  /** How boldly the long-trend rule sizes its trades. Amounts set by hand do not reach it. */
-  getTrendBoldness(): number {
-    return RISK_LEVELS[this.config.risk ?? 'balanced'].trend;
   }
 
   /** v2.0.XX: Set max portion of balance for all positions combined (10%-50%). */

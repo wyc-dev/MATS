@@ -96,8 +96,6 @@ export interface Candle {
 }
 
 export type TradeMode = 'paper' | 'real';
-/** The AI team's short trades, or the slow rule that follows the long trend. */
-export type Way = 'ai' | 'trend';
 export type Risk = 'calm' | 'balanced' | 'bold';
 export type Side = 'buy' | 'sell';
 
@@ -170,27 +168,11 @@ export interface AuditEntry {
   timestamp: number;
 }
 
-/** Higher than then (1), lower (-1), the same (0), or not that old (null). */
-export type Sign = 1 | 0 | -1 | null;
-
-export interface TrendMarket {
-  symbol: string;
-  month: Sign;
-  quarter: Sign;
-  year: Sign;
-  side: Side | null;
-  swing: number;
-  week: number;
-  /** Why the trade could not be opened. MATS tries again by itself. */
-  refused?: string;
-}
-
 export interface LiveData {
   /** Why nothing new is opened now, and at which losses that happens. */
   lossLimit?: { stop: 'daily_loss' | 'fall' | 'unknown' | null; dailyPct: number; fallPct: number };
   /** Trades the user opened on Hyperliquid. MATS leaves them alone and stays out of those markets. */
   ownTrades?: Array<{ symbol: string; side: 'buy' | 'sell' }>;
-  trend?: TrendMarket[];
   systemPaused?: boolean;
   everStarted?: boolean;
   nextCycleAt?: number | null;
@@ -224,8 +206,6 @@ export interface LiveData {
       maxPortionPct: number;
       leverage: number;
       cyclePeriodMinutes: number;
-      /** Missing until the user has chosen. */
-      way?: Way;
       /** Missing when the amounts were set by hand. */
       risk?: Risk;
     };

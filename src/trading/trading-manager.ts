@@ -621,7 +621,7 @@ export class TradingManager {
 
       // The deposit must last beyond the stop, or Hyperliquid would close the trade first. That, and the
       // market's own limit, can mean less leverage than asked for, and so a larger deposit.
-      const stopLossBps = Math.round(Math.max(decision.stopLossPct ?? 0, decision.exact ? 0 : WIDEST_STOP) * 10_000);
+      const stopLossBps = Math.round(Math.max(decision.stopLossPct ?? 0, WIDEST_STOP) * 10_000);
       const leverage = (await engine.leverageFor(decision.symbol, decision.leverage ?? 10, stopLossBps).catch(() => null)) ?? decision.leverage ?? 10;
 
       // v2.0.XX: Cumulative margin check BEFORE sending the order to HL.
@@ -647,7 +647,7 @@ export class TradingManager {
       const checkBalance = equity;
       const maxMargin = checkBalance * this.maxPortionPct;
 
-      if (totalMarginAfter > maxMargin && !decision.exact) {
+      if (totalMarginAfter > maxMargin) {
         const allowedNewMargin = Math.max(0, maxMargin - totalMarginExposure);
         if (allowedNewMargin > 0) {
           // Scale down to fit within limit
@@ -707,9 +707,6 @@ export class TradingManager {
           Date.now(),
           entryData,
         );
-        // A fixed rule knows its stop already; the AI team's is worked out from the price below.
-        const mirror = this.portfolio.getPosition(sym);
-        if (mirror && decision.exact) setFirstStops(mirror, computeSLTP(filledPrice, decision.action, decision.stopLossPct, decision.takeProfitPct));
 
         // v2.0.136: Tag is already set by importExchangePosition (agentId='hyperliquid-real').
         // No need to re-tag here.
@@ -769,9 +766,7 @@ export class TradingManager {
         }
 
         // Step 2: Calculate SL/TP from the ACTUAL fill price
-        const { sl: slPrice, tp: tpPrice } = decision.exact
-          ? computeSLTP(actualEntryPrice, decision.action, decision.stopLossPct, decision.takeProfitPct)
-          : await this.smartStops(decision, actualEntryPrice, actualLeverage, entryData);
+        const { sl: slPrice, tp: tpPrice } = await this.smartStops(decision, actualEntryPrice, actualLeverage, entryData);
         const slPctActual = Math.abs(slPrice - actualEntryPrice) / actualEntryPrice;
         const tpPctActual = Math.abs(tpPrice - actualEntryPrice) / actualEntryPrice;
         log.info(`🎯 SL/TP: ${decision.symbol} entry=$${actualEntryPrice.toFixed(2)} SL=$${slPrice.toFixed(2)} (${(slPctActual*100).toFixed(2)}%) TP=$${tpPrice.toFixed(2)} (${(tpPctActual*100).toFixed(2)}%)`);

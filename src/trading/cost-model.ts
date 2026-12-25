@@ -45,6 +45,14 @@ export function calculateTakerFee(notionalUsd: number, feeRate: number = HL_TAKE
   return Math.abs(notionalUsd) * rate;
 }
 
+/**
+ * Whether closing now secures a gain, and not only the fees of the exchange: it must be at least twice what getting in
+ * and out costs. On the cheap markets of trade.xyz that is 0.04 % of the price, on Bitcoin 0.18 %.
+ */
+export function worthSecuring(gainUsd: number | null, notionalUsd: number, symbol: string): boolean {
+  return gainUsd !== null && gainUsd > 0 && gainUsd >= 2 * 2 * calculateTakerFee(notionalUsd, takerFeeRate(symbol));
+}
+
 /** One execution as the exchange reports it. */
 export interface ExchangeFill {
   price: number;

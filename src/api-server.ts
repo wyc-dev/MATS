@@ -23,7 +23,6 @@ import { getLLMRouter, isValidProviderType, type LLMProviderType } from './llm/i
 import { handleProviderRoute } from './llm/provider-routes.ts';
 import type { TypedData } from './trading/hyperliquid-approval.ts';
 import type { RealMoneyView, RealStop } from './trading/real-money-guard.ts';
-import type { TrendMarket } from './strategy/slow-trend.ts';
 import { HL_TAKER_FEE_RATE, FUNDING_SETTLEMENT_HOURS } from './trading/cost-model.ts';
 import { RESEARCH_GATES } from './edge/research-gates.ts';
 import { assertBootstrappedSource, selfModEnabled } from './evolution/se-bootstrap-guard.ts';
@@ -31,7 +30,7 @@ import { getCliConcurrencyStats } from './llm/cli-providers.ts';
 import { openBrowserUrl, shouldAutoOpenBrowser } from './utils/open-browser.ts';
 import { ALLOWED_PREFIXES, FORBIDDEN_PREFIXES } from './evolution/system-engineer.ts';
 import type { EvolutionGovernanceState, RollbackResult } from './evolution/index.ts';
-import type { AgentThought, ConsensusResult, DebateRound, Portfolio, MarketState, AgentStatus, CycleProgress, MarketAgentConfig, TopVolumePair, AllSymbolEntry, TradeMode, ExchangeType, HyperliquidAssetType, RiskLevel, RiskProfile, TradingWay } from './types/index.ts';
+import type { AgentThought, ConsensusResult, DebateRound, Portfolio, MarketState, AgentStatus, CycleProgress, MarketAgentConfig, TopVolumePair, AllSymbolEntry, TradeMode, ExchangeType, HyperliquidAssetType, RiskLevel, RiskProfile } from './types/index.ts';
 import type { BacktestResult, BacktestProgress } from './backtest/index.ts';
 
 const log = createLogger({ phase: 'api' });
@@ -234,8 +233,6 @@ export interface APIData {
   lossLimit?: { stop: RealStop | null; dailyPct: number; fallPct: number } & Partial<RealMoneyView>;
   /** Open trades on the account that the user opened: MATS leaves them alone. */
   ownTrades?: ReadonlyArray<{ symbol: string; side: 'buy' | 'sell' }>;
-  /** What the long-trend rule decided this week. */
-  trend?: TrendMarket[];
   /** v2.0.128: Decision audit log — tracks every Meta-Agent BUY/SELL decision
    *  and which gate blocked or allowed it. For periodic review of whether
    *  Meta-Agent's decisions are being executed. */
@@ -402,7 +399,6 @@ export class APIServer {
   private onBacktestStop: (() => void) | null = null;
   private onMarketAgentSetTradeMode: ((mode: TradeMode) => Promise<ActionResult>) | null = null;
   private accountHandlers: AccountHandlers | null = null;
-  private onSetWay: ((way: TradingWay) => Promise<ActionResult>) | null = null;
   private onSetRisk: ((risk: RiskLevel) => void) | null = null;
   private onMarketAgentSetExchange: ((exchange: ExchangeType) => void) | null = null;
   private onMarketAgentSetAssetType: ((assetType: HyperliquidAssetType) => void) | null = null;
@@ -581,8 +577,7 @@ export class APIServer {
   }
 
   /** Connect, show and remove the Hyperliquid account used for real trading */
-  setWayHandlers(way: (way: TradingWay) => Promise<ActionResult>, risk: (risk: RiskLevel) => void): void {
-    this.onSetWay = way;
+  setRiskHandler(risk: (risk: RiskLevel) => void): void {
     this.onSetRisk = risk;
   }
 
@@ -1008,19 +1003,17 @@ export class APIServer {
         return;
       }
 
-      // ── How MATS trades: the AI team or the long trend, and with how much ──
-      if (pathname === '/api/way' && req.method === 'POST') {
+      // ── Careful, balanced or bold ──
+      if (pathname === '/api/risk' && req.method === 'POST') {
         const body = await this.readJsonBody<Record<string, unknown>>(req, res);
         if (body === null) return;
-        const { way, risk } = body;
-        const known = (way === undefined || way === 'ai' || way === 'trend') && (risk === undefined || risk === 'calm' || risk === 'balanced' || risk === 'bold');
-        if (!known || !this.onSetWay || !this.onSetRisk) {
+        const { risk } = body;
+        if (!this.onSetRisk || (risk !== 'calm' && risk !== 'balanced' && risk !== 'bold')) {
           sendJson(res, 400, { success: false, code: 'bad_value' });
           return;
         }
-        if (risk) this.onSetRisk(risk);
-        const result = way ? await this.onSetWay(way) : { success: true };
-        sendJson(res, result.success ? 200 : 409, { ...result });
+        this.onSetRisk(risk);
+        sendJson(res, 200, { success: true });
         return;
       }
 

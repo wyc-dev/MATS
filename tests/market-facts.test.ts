@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { describeMarket, describeMarkets, factsOf, measureMarket, shorten } from '../src/analysis/market-facts.ts';
 import { evaluateDataQuality } from '../src/analysis/data-quality.ts';
@@ -12,7 +11,7 @@ const START = NOW - 20 * 60_000;
 const hours = (change: (i: number) => Partial<{ h: number; l: number; c: number; v: number }> = () => ({})) =>
   Array.from({ length: 61 }, (_, i) => ({ t: START - (60 - i) * HOUR, o: 100, h: 100.5, l: 99.5, c: 100, v: 10, ...change(i) }));
 
-describe('the figures the instructions refer to', () => {
+describe('the market in figures', () => {
   it('measures a quiet market', () => {
     const facts = measureMarket(hours(), 100, NOW)!;
     expect(facts.atrPct).toBeCloseTo(0.01, 6);
@@ -40,15 +39,14 @@ describe('the figures the instructions refer to', () => {
     expect(words).not.toMatch(/\d%/);
   });
 
-  it('uses the very words of the instructions', () => {
-    const words = describeMarket('btc', measureMarket(hours(), 100, NOW), { fundingPerHour: 0.0000125, spreadPct: 0.00002 });
-    const instructions = readFileSync(new URL('../src/agents/agents.ts', import.meta.url), 'utf8');
-    for (const name of ['ATR', 'shockRatio', 'RangePos', 'ema20Dist', 'funding']) {
-      expect(instructions).toContain(name);
-      expect(words).toContain(name);
-    }
-    expect(words).toContain('funding=+0.0013% per hour');
-    expect(words).toContain('spread=0.002%');
+  it('is told in words that explain themselves, costs included', () => {
+    const words = describeMarket('btc', measureMarket(hours(), 100, NOW), { fundingPerHour: 0.0000125, spreadPct: 0.00002, feeRate: 0.00045 });
+    expect(words).toBe(
+      'btc: ATR(1h)=1.00% | widest range of the last 2 hours=1.00x the usual hour | momentum 24h=+0.00% | ' +
+        'place in the 24h range=50% (0% = low 99.5, 100% = high 100.5) | price vs EMA20=+0.00% | EMA20 vs EMA50=+0.00% | ' +
+        'last full hour volume=1.00x its 24h average | funding=+0.0013% per hour (buyers pay when positive) | spread=0.002% | ' +
+        "fees for opening and closing=0.090% of the trade's size",
+    );
   });
 
   it('stays whole when the rest of the context is cut', () => {

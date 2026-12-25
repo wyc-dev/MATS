@@ -741,7 +741,6 @@ interface MarketAgentConfigSnapshot {
   tradingMarkets?: string[];
   /** v2.0.822+: Risk profile (aggressive|moderate|conservative). */
   riskProfile?: string;
-  way?: string;
   risk?: string;
   updatedAt: number;
 }
@@ -777,7 +776,6 @@ export function saveMarketAgentConfig(cfg: MarketAgentConfig): boolean {
       maxPortionPct: cfg.maxPortionPct ?? 0.20,
       leverage: cfg.leverage,
       ...(cfg.cyclePeriodMinutes ? { cyclePeriodMinutes: cfg.cyclePeriodMinutes } : {}),
-      ...(cfg.way ? { way: cfg.way } : {}),
       ...(cfg.risk ? { risk: cfg.risk } : {}),
       ...(cfg.directionRestrictions ? { directionRestrictions: cfg.directionRestrictions } : {}),
       ...(cfg.directionRestrictionsSetCycle !== undefined ? { directionRestrictionsSetCycle: cfg.directionRestrictionsSetCycle } : {}),
@@ -831,7 +829,6 @@ export function loadMarketAgentConfig(): Partial<MarketAgentConfig> | null {
       ? rawTradingMarkets.filter(s => typeof s === 'string' && s.length > 0 && s.length <= 50).slice(0, 10)
       : undefined;
     return {
-      way: snapshot.way === 'ai' || snapshot.way === 'trend' ? snapshot.way : undefined,
       risk: snapshot.risk === 'calm' || snapshot.risk === 'balanced' || snapshot.risk === 'bold' ? snapshot.risk : undefined,
       tradeMode: snapshot.tradeMode as MarketAgentConfig['tradeMode'],
       exchange: snapshot.exchange as MarketAgentConfig['exchange'],

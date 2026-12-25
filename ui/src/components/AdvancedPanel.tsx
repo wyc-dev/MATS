@@ -21,7 +21,7 @@ function learned(live: LiveData | null) {
 
 export function AdvancedPanel() {
   const { t } = useI18n();
-  const { live, way, notify } = useApp();
+  const { live, notify } = useApp();
   const [version, setVersion] = useState<VersionState | null>(null);
   const [asking, setAsking] = useState(false);
 
@@ -31,36 +31,20 @@ export function AdvancedPanel() {
 
   const genome = version?.activeGenome;
   const limit = live?.lossLimit;
-  const rules = (
-    <ul className="rules">
-      {limit && (
-        <li>
-          <ShieldCheck size={16} aria-hidden /> {t('rule4', { a: pct(limit.dailyPct), b: pct(limit.fallPct) })}
-        </li>
-      )}
-      {(way === 'ai' ? (['rule1', 'rule2', 'rule3'] as const) : (['rule1', 'rule2'] as const)).map((key) => (
-        <li key={key}>
-          <ShieldCheck size={16} aria-hidden /> {t(key)}
-        </li>
-      ))}
-    </ul>
-  );
   return (
-    <Panel title={t(way === 'ai' ? 'advancedTitle' : 'rulesTitle')} text={way === 'ai' ? t('advancedText') : undefined}>
+    <Panel title={t('advancedTitle')} text={t('advancedText')}>
       <div className="folds">
-        {way === 'ai' && (
-          <Fold title={t('learnTitle')}>
-            <dl className="lines">
-              {learned(live).map(([key, n]) => (
-                <div key={key}>
-                  <dt>{t(key)}</dt>
-                  <dd className="figure">{n.toLocaleString('en-US')}</dd>
-                </div>
-              ))}
-            </dl>
-          </Fold>
-        )}
-        {way === 'ai' && genome && (
+        <Fold title={t('learnTitle')}>
+          <dl className="lines">
+            {learned(live).map(([key, n]) => (
+              <div key={key}>
+                <dt>{t(key)}</dt>
+                <dd className="figure">{n.toLocaleString('en-US')}</dd>
+              </div>
+            ))}
+          </dl>
+        </Fold>
+        {genome && (
           <Fold title={`${t('versionTitle')} · ${t('versionNow', { n: genome.version })}`}>
             <p>{t('versionTrades', { n: version.liveMonitor.trades })}</p>
             {genome.parentVersion === null ? (
@@ -77,7 +61,20 @@ export function AdvancedPanel() {
             )}
           </Fold>
         )}
-        {way === 'ai' ? <Fold title={t('rulesTitle')}>{rules}</Fold> : rules}
+        <Fold title={t('rulesTitle')}>
+          <ul className="rules">
+            {limit && (
+              <li>
+                <ShieldCheck size={16} aria-hidden /> {t('rule4', { a: pct(limit.dailyPct), b: pct(limit.fallPct) })}
+              </li>
+            )}
+            {(['rule1', 'rule2', 'rule3'] as const).map((key) => (
+              <li key={key}>
+                <ShieldCheck size={16} aria-hidden /> {t(key)}
+              </li>
+            ))}
+          </ul>
+        </Fold>
       </div>
       {asking && (
         <Confirm

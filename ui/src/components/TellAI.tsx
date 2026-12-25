@@ -55,7 +55,7 @@ export function TellAI() {
         </div>
         <div className="row">
           <span className="muted" aria-live="polite">
-            {busy !== null ? <Elapsed since={busy}>{(time) => t('tellBusy', { time })}</Elapsed> : !ready && provider ? t('tellNeedsAi') : ''}
+            {busy !== null ? <Elapsed since={busy}>{(time) => t('tellBusy', { time })}</Elapsed> : !ready && provider ? t('needsAi') : ''}
           </span>
           <Button type="submit" kind="primary" icon={Send} busy={busy !== null} disabled={!text.trim()}>
             {t('tellSend')}

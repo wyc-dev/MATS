@@ -6,8 +6,8 @@ import { useI18n, type TextKey } from '../i18n';
 import { useApp } from '../state';
 import type { AccountView, TradeMode, TradeRecord } from '../types';
 import { connectWallet, useWallets, type Wallet, type WalletStep } from '../wallet';
+import { worstLoss } from './RiskPanel';
 import { Button, Confirm, Dialog, Elapsed, Fold, OutLink, useBusy } from './ui';
-import { worstLoss } from './WayPanel';
 
 const HYPERLIQUID = 'https://app.hyperliquid.xyz';
 
@@ -282,21 +282,18 @@ export function AccountDialog() {
   );
 }
 
-/** Fewer finished trades than this say nothing about a way of trading. */
+/** As many practice trades as show how MATS trades. */
 const ENOUGH = 30;
 
-/** What practice says about the way of trading that is about to get real money. */
-function Proof({ trades }: { trades: readonly TradeRecord[] }) {
+/** The user's own practice, before real money is used. */
+function Practice({ trades }: { trades: readonly TradeRecord[] }) {
   const { t } = useI18n();
-  const { way } = useApp();
   const result = trades.reduce((sum, trade) => sum + trade.pnl, 0);
-  const vars = { n: trades.length, money: usdChange(result), need: ENOUGH };
-  const text = trades.length === 0 ? 'proofNone' : trades.length < ENOUGH ? 'proofFew' : result > 0 ? 'proofGain' : 'proofLoss';
+  const text = trades.length === 0 ? 'practiceNone' : trades.length < ENOUGH ? 'practiceFew' : 'practiceDone';
   return (
-    <div className={text === 'proofGain' ? 'note note-good' : 'note note-warn'}>
-      <h3>{t('proofTitle')}</h3>
-      <p>{t(text, vars)}</p>
-      <p>{t(`wayProof_${way}`)}</p>
+    <div className={text === 'practiceDone' && result > 0 ? 'note note-good' : 'note note-plain'}>
+      <h3>{t('practiceSoFar')}</h3>
+      <p>{t(text, { n: trades.length, money: usdChange(result), need: ENOUGH })}</p>
     </div>
   );
 }
@@ -304,7 +301,7 @@ function Proof({ trades }: { trades: readonly TradeRecord[] }) {
 /** Between practice and real money. Open trades are closed first; if one stays open, nothing is switched. */
 export function ModeDialog({ to, onClose }: { to: TradeMode; onClose: () => void }) {
   const { t } = useI18n();
-  const { live, way, chosen, account, positions, trades, notify } = useApp();
+  const { live, account, positions, trades, notify } = useApp();
   const [understood, setUnderstood] = useState(false);
   const real = to === 'real';
   const config = live?.marketAgent?.config;
@@ -326,15 +323,15 @@ export function ModeDialog({ to, onClose }: { to: TradeMode; onClose: () => void
       onConfirm={go}
       onClose={onClose}
     >
-      {real && <Proof trades={trades} />}
+      {real && <Practice trades={trades} />}
       <ul className="points">
         {positions.length > 0 && <li>{t(real ? 'realConfirmClose' : 'practiceConfirmClose', { n: positions.length })}</li>}
         {real ? (
           <>
             <li>{t('realConfirm1')}</li>
             <li>{t('realConfirmOwn')}</li>
-            {way === 'ai' && <li>{t('realConfirm2', { size: roundUsd(size), deposit: roundUsd(size / (config?.leverage ?? 1)) })}</li>}
-            {equity > 0 && <li>{t('riskLoss', { money: roundUsd(equity * worstLoss(live, chosen.length)) })}</li>}
+            <li>{t('realConfirm2', { size: roundUsd(size), deposit: roundUsd(size / (config?.leverage ?? 1)) })}</li>
+            {equity > 0 && <li>{t('riskLoss', { money: roundUsd(equity * worstLoss(live)) })}</li>}
           </>
         ) : (
           <li>{t('practiceConfirmText')}</li>
@@ -343,7 +340,7 @@ export function ModeDialog({ to, onClose }: { to: TradeMode; onClose: () => void
       {real && (
         <label className="tick">
           <input type="checkbox" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} />
-          <span>{t('proofTick')}</span>
+          <span>{t('realTick')}</span>
         </label>
       )}
     </Confirm>

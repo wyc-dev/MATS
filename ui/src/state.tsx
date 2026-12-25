@@ -5,7 +5,7 @@ import { api, listen, TOKEN_NEEDED } from './api';
 import { useI18n } from './i18n';
 import { sameMarket } from './format';
 import { isLost, ofMode, ownNote, TEAM } from './plain';
-import type { AccountView, LiveData, Market, Position, ProvidersReply, ProviderStatus, TradeMode, TradeRecord, Way } from './types';
+import type { AccountView, LiveData, Market, Position, ProvidersReply, ProviderStatus, TradeMode, TradeRecord } from './types';
 
 export type DialogName = 'ai' | 'account' | 'settings' | 'off' | 'token';
 
@@ -32,7 +32,6 @@ export interface AppState {
   live: LiveData | null;
   stage: Stage;
   mode: TradeMode;
-  way: Way;
   chosen: string[];
   /** Saves the chosen markets. The screen follows at once and goes back if the server refuses. */
   setChosen: (markets: string[]) => void;
@@ -106,24 +105,22 @@ function usePolling(run: () => void, ms: number, active: boolean): void {
 }
 
 interface Known {
-  way: Way;
   provider: ProviderStatus | undefined;
   chosen: string[];
   /** Real money, but Hyperliquid no longer accepts the permission MATS holds. */
   accountLost: boolean;
 }
 
-function stageOf(online: boolean | null, live: LiveData | null, { way, provider, chosen, accountLost }: Known): Stage {
+function stageOf(online: boolean | null, live: LiveData | null, { provider, chosen, accountLost }: Known): Stage {
   if (online === false) return 'offline';
   if (!live?.status) return 'loading';
-  // The slow way needs no AI, and its look takes a second.
-  const busy = way === 'ai' && live.status.cycleInProgress;
+  const busy = live.status.cycleInProgress;
   if (live.systemPaused) {
     if (!live.everStarted) return 'setup';
     return busy ? 'finishing' : 'paused';
   }
   if (accountLost) return 'account_lost';
-  if (way === 'ai' && isLost(provider)) return 'ai_lost';
+  if (isLost(provider)) return 'ai_lost';
   if (chosen.length === 0) return 'no_market';
   return busy ? 'thinking' : 'waiting';
 }
@@ -139,7 +136,7 @@ function wordsOfLook(live: LiveData | null, chosen: readonly string[]): string[]
 const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 export function AppProvider({ children }: { children: ReactNode }) {
-  const { t, list, why, lang } = useI18n();
+  const { t, why, lang } = useI18n();
   const [online, setOnline] = useState<boolean | null>(null);
   const [live, setLive] = useState<LiveData | null>(null);
   const [ai, setAi] = useState<ProvidersReply | null>(null);
@@ -225,10 +222,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const provider = ai?.providers.find((p) => p.id === ai.defaultProvider);
-  const way = live?.marketAgent?.config?.way ?? 'ai';
   const mode = live?.marketAgent?.config?.tradeMode ?? 'paper';
   const accountLost = mode === 'real' && account?.state === 'refused';
-  const stage = stageOf(online, live, { way, provider, chosen, accountLost });
+  const stage = stageOf(online, live, { provider, chosen, accountLost });
 
   // The server tells the new state within a second; until then the button shows that it was pressed.
   const running = live ? !live.systemPaused : undefined;
@@ -260,8 +256,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [plainWords, setPlainWords] = useState<ReadonlyMap<string, string>>(new Map());
   const [explaining, setExplaining] = useState<number | null>(null);
   const plain = useCallback(
-    (words: string) => ownNote(words, { t, list }) ?? plainWords.get(`${lang}|${words}`),
-    [plainWords, lang, t, list],
+    (words: string) => ownNote(words, t) ?? plainWords.get(`${lang}|${words}`),
+    [plainWords, lang, t],
   );
   const explain = useCallback(
     async (words: string[]) => {
@@ -294,7 +290,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
   // By itself only while MATS runs: Pause promises that no quota is used.
   const looked = live?.consensus?.timestamp;
-  const mayAsk = way === 'ai' && stage === 'waiting' && provider?.state === 'ready';
+  const mayAsk = stage === 'waiting' && provider?.state === 'ready';
   const asked = useRef('');
   useEffect(() => {
     const look = `${lang}|${looked}`;
@@ -309,7 +305,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     live,
     stage,
     mode,
-    way,
     chosen,
     setChosen,
     positions,

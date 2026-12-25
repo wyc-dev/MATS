@@ -4,7 +4,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { createLogger } from '../observability/logger.ts';
 import { PortfolioTracker } from './portfolio.ts';
-import { computeSLTP, safeLeverage, setFirstStops } from './position-utils.ts';
+import { safeLeverage } from './position-utils.ts';
 import { RiskEngine } from '../risk/engine.ts';
 import type { Order, OrderSide, OrderStatus, Ticker, TradingDecision, TradeRecord, EntryFeatures } from '../types/index.ts';
 
@@ -316,7 +316,7 @@ export class PaperTradingEngine {
     // v2.0.XX: Use configurable maxPortionPct instead of hardcoded 0.20
     const maxMargin = equity * this.maxPortionPct;
 
-    if (totalMarginAfter > maxMargin && !decision.exact) {
+    if (totalMarginAfter > maxMargin) {
       // Try to scale down the new position to fit within limit
       const allowedNewMargin = Math.max(0, maxMargin - totalMarginExposure);
       if (allowedNewMargin > 0) {
@@ -459,8 +459,7 @@ export class PaperTradingEngine {
   }
 
   private openPosition(order: Order, price: number, decision: TradingDecision, entryData?: EntryFeatures): void {
-    const position = this.portfolio.openPosition(order, price, decision.leverage ?? 1, decision.entryThesis, entryData);
-    if (decision.exact) setFirstStops(position, computeSLTP(position.averageEntryPrice, order.side, decision.stopLossPct, decision.takeProfitPct));
+    this.portfolio.openPosition(order, price, decision.leverage ?? 1, decision.entryThesis, entryData);
   }
 
   private createRejectedOrder(decision: TradingDecision, reason: string): Order {

@@ -41,12 +41,6 @@ export const pct = (share: number): string => `${Math.round(share * 100)}%`;
 const priceFormat = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 6 });
 export const price = (n: number): string => priceFormat.format(n);
 
-/** The Monday 00:00 UTC that began this week: the slow way counts its weeks from there. */
-export function mondayOf(now: number): number {
-  const DAY = 86_400_000;
-  return now - ((now - Date.UTC(2024, 0, 1)) % (7 * DAY));
-}
-
 /** Two spellings of one market are the same market: `BTC` and `btc`. */
 export function sameMarket(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();

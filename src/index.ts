@@ -133,7 +133,6 @@ import { dataPath } from './config/data-dir.ts';
 import { saveEnvValues, withKeyOfItsAddress } from './config/env-file.ts';
 import { AccountDesk } from './trading/account-desk.ts';
 import { RealMoneyGuard, type RealStop } from './trading/real-money-guard.ts';
-import { SlowTrend, TREND_LEVERAGE, TREND_STOP, TREND_TARGET } from './strategy/slow-trend.ts';
 import { getAllAgentModels, getAvailableModels } from './agents/agent-models.ts';
 import { BacktestEngine, type BacktestProgress } from './backtest/index.ts';
 import { MarketAgent } from './market-agent/index.ts';
@@ -156,7 +155,7 @@ import { PlanckChaosEngine } from './analysis/planck-chaos.ts';
 import { SystemGuard } from './system-guard/index.ts';
 import { ExecutionTracker, setStopSlipEstimator } from './trading/execution-tracker.ts';
 import { CorrelationBudget } from './risk/correlation-budget.ts';
-import { calculateFundingCost, getFeeSummary, takerFeeRate } from './trading/cost-model.ts';
+import { calculateFundingCost, getFeeSummary, takerFeeRate, worthSecuring } from './trading/cost-model.ts';
 import { getSRZones } from './analysis/support-resistance.ts';
 import { setExecutionLensProvider, prepareExecutionLens, clearExecutionLens, type ExecutionLensData, getATR } from './analysis/atr.ts';
 import { summarizeKlines } from './analysis/kline-structure.ts';
@@ -222,7 +221,7 @@ import { auditTradeRecordsLLM, type AuditResult, type AuditIncident } from './ev
 import { runSystemEngineer, seRestartRequested } from './evolution/system-engineer.ts';
 import { getOptionsDataManager, formatOptionsForAgent, formatPlaybookForAgent } from './analysis/options-data.ts';
 import { fetchNewsForSymbols, formatNewsForAgentMulti, fetchGlobalBreakingNews, formatGlobalNewsForMetaAgent, computePriceNewsTiming, normalizeBaseAsset, type TimingCandle } from './analysis/news-sentiment.ts';
-import type { ConsensusResult, AgentThought, AgentStatus, DebateRound, CycleProgress, TradingDecision, MultiSymbolDecision, AgentRole, ExchangeAccountInfo, TradeRecord, CycleSummary } from './types/index.ts';
+import type { ConsensusResult, AgentThought, AgentStatus, DebateRound, CycleProgress, TradingDecision, MultiSymbolDecision, AgentRole, ExchangeAccountInfo, TradeRecord, TradeMode, CycleSummary } from './types/index.ts';
 
 // v2.0.819: entryMarketFeatures / entryOlrPWin / entryShadowWinRate / regime
 // are now declared natively on TradeRecord (src/types/index.ts) and set
@@ -412,7 +411,6 @@ class MATSSystem {
   private systemGuard!: SystemGuard;
   private accountDesk!: AccountDesk;
   private realGuard!: RealMoneyGuard;
-  private slowTrend!: SlowTrend;
   private executionTracker!: ExecutionTracker;
   private correlationBudget!: CorrelationBudget;
   /** v2.0.58: Options data layer for Stocks/Indices trading */
@@ -1618,19 +1616,6 @@ class MATSSystem {
         fallPct: config.paper.maxDrawdownPct,
       });
       this.tradingManager.setRealMoneyGuard(this.realGuard);
-      this.slowTrend = new SlowTrend(
-        {
-          closes: (symbol) => this.dailyCloses(symbol),
-          neverShort: async (symbol) => ['stocks', 'indices'].includes((await this.listingOf(symbol))?.category ?? 'stocks'),
-          sideOf: (symbol) => {
-            const position = this.portfolio.getPosition(symbol);
-            return position ? (isSellSide(position.side) ? 'sell' : 'buy') : null;
-          },
-          open: (symbol, side, size, thesis) => this.openByRule(symbol, side, size, thesis),
-          close: (symbol, thesis) => this.closeTrade(symbol, thesis, 'trend_turned'),
-        },
-        dataPath('evolution', 'slow-trend.json'),
-      );
       // P81: per-symbol MAE p95 provider（PAEL 分佈——SL floor 校準）
       this.tradingManager.setMaeMfeP95Provider((symbol) => {
         try {
@@ -2165,7 +2150,6 @@ Respond ONLY with JSON:
         });
         if (!switched) return { success: false, code: 'open_trades', error: 'Close the open trades first' };
         log.info(`Market Agent: trade mode → ${mode}`);
-        this.slowTrend.forget();
         if (mode === 'real') this.realGuard.begin();
 
         // Until the exchange has answered, the screen shows no amount at all
@@ -2186,23 +2170,13 @@ Respond ONLY with JSON:
       });
 
       this.apiServer.setAccountHandlers(this.accountDesk);
-      this.apiServer.setWayHandlers(
-        async (way) => {
-          if (way === this.marketAgent.getWay() && this.marketAgent.getConfig().way) return { success: true };
-          if (this.portfolio.getOpenSymbols().length > 0) return { success: false, code: 'open_trades', error: 'Close the open trades first' };
-          this.marketAgent.setWay(way);
-          this.slowTrend.forget();
-          this.pushToAPI();
-          return { success: true };
-        },
-        (risk) => {
-          this.marketAgent.setRisk(risk);
-          const { maxPortionPct } = this.marketAgent.getConfig();
-          this.paperEngine.setMaxPortionPct(maxPortionPct);
-          this.tradingManager.setMaxPortionPct(maxPortionPct);
-          this.pushToAPI();
-        },
-      );
+      this.apiServer.setRiskHandler((risk) => {
+        this.marketAgent.setRisk(risk);
+        const { maxPortionPct } = this.marketAgent.getConfig();
+        this.paperEngine.setMaxPortionPct(maxPortionPct);
+        this.tradingManager.setMaxPortionPct(maxPortionPct);
+        this.pushToAPI();
+      });
       this.apiServer.setMarketAgentSetExchangeHandler(async (exchange) => {
         log.info(`Market Agent: exchange → ${exchange}`);
         this.marketAgent.setExchange(exchange);
@@ -3524,65 +3498,6 @@ ${currentPrompt || '(empty — this is the first input)'}`;
     void this.runDecisionCycle();
   }
 
-  // ── With the long trend: a weekly rule, no AI ──
-
-  private async runTrendRound(): Promise<void> {
-    this.totalCycles++;
-    if (this.paused) return;
-    const markets = this.tradingMarkets.map(normalizeSymbol);
-    // A market the user has taken off the list: its trade ends by the same rule, and none follows.
-    const leaving = this.portfolio.getOpenSymbols().map(normalizeSymbol).filter((symbol) => !markets.includes(symbol));
-    await this.slowTrend.round(markets, this.marketAgent.getTrendBoldness(), Date.now(), leaving);
-    this.persistPortfolio();
-  }
-
-  private async listingOf(symbol: string): Promise<AllSymbolEntry | null> {
-    const listed = await this.marketAgent.getAllSymbols().catch(() => []);
-    return listed.find((m) => normalizeSymbol(m.symbol) === normalizeSymbol(symbol)) ?? null;
-  }
-
-  /** The last 400 finished days. */
-  private async dailyCloses(symbol: string): Promise<number[] | null> {
-    const coin = (await this.listingOf(symbol))?.symbol;
-    if (!coin) return null;
-    const now = Date.now();
-    const answer = await MarketAgent.hlFetch({
-      type: 'candleSnapshot',
-      req: { coin, interval: '1d', startTime: now - 400 * 86_400_000, endTime: now },
-    }).catch(() => null);
-    if (!Array.isArray(answer)) return null;
-    const closes = (answer as Array<{ T: number; c: string }>).filter((c) => c.T < now).map((c) => Number(c.c));
-    return closes.length > 0 && closes.every((c) => c > 0) ? closes : null;
-  }
-
-  /** A trade by a fixed rule: size, stop and target as given, without the filters made for the AI's short trades. */
-  private async openByRule(symbol: string, side: 'buy' | 'sell', size: number, thesis: string): Promise<string | null> {
-    const price = (await this.listingOf(symbol))?.price;
-    if (!price) return 'No price';
-    const decision: TradingDecision = {
-      action: side,
-      symbol,
-      positionSizePct: size,
-      entryPrice: price,
-      stopLossPct: TREND_STOP,
-      takeProfitPct: TREND_TARGET,
-      leverage: TREND_LEVERAGE,
-      exact: true,
-      rationale: thesis,
-      entryThesis: thesis,
-      urgency: 'soon',
-    };
-    return this.symbolTradeLock.run(normalizeSymbol(symbol), async () => {
-      if (!this.stillWanted()) return PAUSED_BEFORE_ORDER;
-      if (this.tradingManager.getTradeMode() === 'real') {
-        const done = await this.tradingManager.executeDecision(decision, undefined, this.stillWanted);
-        return done.success ? null : (done.error ?? 'No answer');
-      }
-      const reports = await this.paperEngine.executeDecision(decision);
-      return reports.length > 0 ? (reports.find((r) => r.error)?.error ?? null) : 'No trade was opened';
-    });
-  }
-
   // ── The loss limits ──
 
   /** Why nothing new may be opened now, or null. */
@@ -3620,6 +3535,15 @@ ${currentPrompt || '(empty — this is the first input)'}`;
     // MATS_START_RUNNING=true is for running without the dashboard.
     if (process.env['MATS_START_RUNNING'] === 'true') {
       this.everStarted = true;
+      return;
+    }
+    // The weekly rule of v2.1.0 is gone. Whoever used it starts anew: connect an AI, choose the markets, press Start.
+    const weeklyRule = dataPath('evolution', 'slow-trend.json');
+    if (fs.existsSync(weeklyRule)) {
+      fs.rmSync(weeklyRule);
+      this.paused = true;
+      this.everStarted = false;
+      this.saveRunState();
       return;
     }
     try {
@@ -3981,7 +3905,7 @@ ${currentPrompt || '(empty — this is the first input)'}`;
             Number.isFinite(curP) && curP > 0 && Number.isFinite(pos.averageEntryPrice) && pos.averageEntryPrice > 0 && Number.isFinite(pos.quantity)
               ? computeFreshUnrealizedPnl(isSellSide(pos.side) ? 'sell' : 'buy', pos.averageEntryPrice, curP, pos.quantity, 0)
               : null;
-          if (shouldColdStartLock(liveMfeP, freshPnl, pos.leverage)) {
+          if (shouldColdStartLock(liveMfeP, freshPnl, pos.leverage) && worthSecuring(freshPnl, pos.averageEntryPrice * pos.quantity, pos.symbol)) {
             await this.closeTrade(sym, `[PAEL-FALLBACK LOCK] ${sym}: cold-start profile, live MFE ${liveMfeP!.toFixed(2)}%(price) × ${safeLeverage(pos.leverage)}x ≥ 0.5% margin → 鎖利`, 'exit_price_lock');
             log.info(`🔒 [pael-fallback] CLOSED ${sym} @ live MFE ${liveMfeP!.toFixed(2)}% (no profile)`);
           }
@@ -4060,7 +3984,7 @@ ${currentPrompt || '(empty — this is the first input)'}`;
           pos.quantity,
           pos.unrealizedPnl ?? 0,
         );
-        if (!Number.isFinite(pnlNow) || pnlNow <= 0) continue;
+        if (!worthSecuring(pnlNow, pos.averageEntryPrice * pos.quantity, pos.symbol)) continue;
 
         const holdMin = (Date.now() - (pos.openedAt ?? 0)) / 60000;
         if (holdMin < exitPriceLockConfig.minHoldMinutes) continue;
@@ -4627,11 +4551,6 @@ ${currentPrompt || '(empty — this is the first input)'}`;
   }
 
   private onPositionClosedLearning(trade: TradeRecord): void {
-    // A trade by the weekly rule teaches the short-term AI team nothing, and costs none of its quota.
-    if (this.marketAgent?.getWay() === 'trend') {
-      this.pushCloseSignal(trade, trade.closeReason ?? 'exchange_closed');
-      return;
-    }
     try {
       // v2.0.875-CYCLE-REVIEW: close 檢討(賺/蝕原因)→ investigation.md(dev/engineer 都行, 零決策影響)
       const closeReview = buildCloseReview(trade);
@@ -7428,11 +7347,10 @@ ${recentExamples}
     }
   }
 
-  /** The money and the way that were in use when the present look began. */
-  private lookedUnder = '';
-  private readonly inUse = (): string => `${this.tradingManager.getTradeMode()} ${this.marketAgent.getWay()}`;
+  /** Practice or real money: what was in use when the present look began. */
+  private lookedUnder: TradeMode = 'paper';
   /** A look takes minutes. What the user pauses, turns off or changes in the middle of it counts for the order too. */
-  private readonly stillWanted = (): boolean => !this.paused && !isShuttingDown() && this.inUse() === this.lookedUnder;
+  private readonly stillWanted = (): boolean => !this.paused && !isShuttingDown() && this.tradingManager.getTradeMode() === this.lookedUnder;
 
   /** Every trade the AI team opens goes through here. */
   private async openAutomaticTrade(
@@ -8999,12 +8917,11 @@ ${recentExamples}
       this.cycleInProgress = true;
       // Without the AI there is nothing the user should wait for.
       this.cycleStartedAt = this.paused || !ask ? null : Date.now();
-      this.lookedUnder = this.inUse();
+      this.lookedUnder = this.tradingManager.getTradeMode();
       try {
         await this.watchRealTrades();
         await this.checkLossLimit();
-        if (this.marketAgent.getWay() === 'trend') await this.runTrendRound();
-        else await this.runDecisionCycleBody(ask);
+        await this.runDecisionCycleBody(ask);
       } finally {
         this.cycleInProgress = false;
         this.cycleStartedAt = null;
@@ -12786,7 +12703,7 @@ const pscAdjustedThreshold = Number.isFinite(pscThresholdRaw)
         // 主神洞察: MAE/MFE 係「呢筆交易實際行咗幾遠」——per-symbol 即時結果。
         // 主神裁決: 收窄版（s1 0.9/s2 2.0/連續確認）冇好處——避免少 17% 誤傷一樣 0 → 回滾原版。
         // 驗證: 200 筆 realTrades——SL 避免 228.1% / 誤傷 0% + TP 改善 25.4% / 錯過 0%
-        // v2.1.0：預設關閉，REVERSAL_POINT_EXIT=true 先啟用（原因見 runtime/config-helpers.ts）
+        // REVERSAL_POINT_EXIT=false 關閉
         if (REVERSAL_POINT_EXIT) {
           try {
             const unrealizedPnlPct = safeNum(pos.unrealizedPnlPct, 0);
@@ -12830,7 +12747,10 @@ const pscAdjustedThreshold = Number.isFinite(pscThresholdRaw)
 
               // E1-TP: 提早鎖利（MFE 已達實質水平 + 回吐 ≥ 30%——「賺咗又返轉頭」）
               // E2: per-symbol MFE 鎖利閾值——高波動 symbol 鎖利目標遠啲（唔會太早鎖利）
-              if (shouldLockProfitOnMaeMfe({ unrealizedPnlPct, maePct, mfePct, holdMin, perSymbolMfeP50 })) {
+              if (
+                shouldLockProfitOnMaeMfe({ unrealizedPnlPct, maePct, mfePct, holdMin, perSymbolMfeP50 }) &&
+                worthSecuring(unrealizedPnlPct * margin, pos.averageEntryPrice * pos.quantity, pos.symbol)
+              ) {
                 log.info(`🟢 [reversal-point-lock] ${psc.symbol}: MFE ${(mfePct * 100).toFixed(1)}% 回吐至 ${(unrealizedPnlPct * 100).toFixed(1)}% — 提早鎖利`);
                 await this.closeTrade(psc.symbol, `Reversal-point lock: MFE ${(mfePct * 100).toFixed(1)}% retraced to ${(unrealizedPnlPct * 100).toFixed(1)}% (≥30% giveback)`, 'exit_price_lock');
                 continue; // 倉位已 close,skip 成個 loop
@@ -13186,7 +13106,7 @@ const pscAdjustedThreshold = Number.isFinite(pscThresholdRaw)
           //   只攔「盈利倉 + trend 對齊 + liveMfe 可用」——虧損/震盪/反向 100% 原邏輯
           //   (v2.0.870 實證: 盲 hold 震盪倉 = 送錢俾回吐——so 必須 trend 條件化)。
           //   位置: 喺 holdCloseIfCalibrated 之前(早一層安全網), skipSkeptics 照行。
-          // v2.1.0：L3 預設關閉——冇人跟進回吐，AI 團隊嘅平倉決定就唔再拖。
+          // 鎖利關咗就冇人跟進回吐，AI 團隊嘅平倉決定就唔會拖。
           if (exitPriceLockConfig.enabled && !closeStructureConfirmed && !mfeLock && pos) {
             try {
               const sideDef = isSellSide(pos.side) ? 'sell' : 'buy';
@@ -16891,7 +16811,6 @@ const adjustedThreshold = Number.isFinite(effectiveThreshold)
           ...(isRealMode ? this.realGuard.view() : {}),
         },
         ownTrades: isRealMode ? this.tradingManager.getUsersTrades() : [],
-        trend: this.slowTrend.view(this.tradingMarkets.map(normalizeSymbol)),
         nextCycleAt: this.paused ? null : this.clock.nextLookAt,
         decisionAudit: this.decisionAudit.slice(-20),
         // v2.0.870-P19': conviction calibration 觀測(bins/ECE/讀圖一致率)
