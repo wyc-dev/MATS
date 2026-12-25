@@ -3,7 +3,7 @@
 
 import { config } from './config/index.ts';
 import { rootLogger, createLogger } from './observability/logger.ts';
-import { setupShutdownHandlers, registerShutdownHandler, isShuttingDown } from './utils/shutdown.ts';
+import { registerShutdownHandler, isShuttingDown } from './utils/shutdown.ts';
 import { hlRateLimitedFetch } from './utils/hl-global-limiter.ts';
 import { AsyncKeyedLock, AsyncMutex, atomicWriteFileSafe } from './utils/concurrency.ts';
 import { withTimeout } from './utils/with-timeout.ts';
@@ -11,23 +11,50 @@ import { SupabaseAnalysisWriter } from './services/supabase-writer.ts';
 import { buildAssetAnalysis } from './services/analysis-matrix.ts';
 import { attachExecutionToAnalyses, attachAuditExecutionToAnalyses } from './services/execution-metadata.ts';
 import { GateOutcomeTracker } from './analysis/gate-outcome-tracker.ts';
-import { decideLocalSltp, hasHlTriggerForSymbol } from './analysis/real-sltp-watcher.ts';
 import { shouldHoldForTrend, prefilterTrend, type TrendHoldResult } from './analysis/trend-hold-gate.ts';
-import { resolveClosePipelineReason } from './analysis/close-pipeline-reason.ts';
-import { judgeCloseTrend, shouldHoldCloseFromSentinel, CLOSE_TREND_SENTINEL_ENABLED } from './analysis/close-trend-sentinel.ts';
-import type { AssetAnalysis, EdgeReport, ExecutionReport as AnalysisExecutionReport, RiskProfile } from './types/index.ts';
 import {
-  computeEdgeReport, skipEdgeReport, realizedStats,
+  resolveClosePipelineReason,
+  evaluateDeadweightGates,
+  sanitizeGateName,
+  shouldGivebackCut,
+  computeMaeMfeSLTP,
+  regimeSLWidth,
+  shouldExitOnReversal,
+  isOpposedDirection,
+  normalizePositionSide,
+} from './analysis/exit-gates.ts';
+import { judgeCloseTrend, shouldHoldCloseFromSentinel, CLOSE_TREND_SENTINEL_ENABLED } from './analysis/close-trend-sentinel.ts';
+import type { AssetAnalysis, EdgeReport, ExecutionReport as AnalysisExecutionReport } from './types/index.ts';
+import {
+  computeEdgeReport, realizedStats,
   ExecutionTracker as EdgeExecutionTracker, StabilityMonitor,
   type EdgeCalcInput,
 } from './edge/index.ts';
-import { QRLTable, qrlDirectionConfig, qrlExpectancyMultiplier, type AlphaDiscovery, type QRLExpectancy } from './evolution/q-rl-table.ts';
+import { QRLTable, qrlDirectionConfig, qrlExpectancyMultiplier, type QRLExpectancy } from './evolution/q-rl-table.ts';
 import { MetaCalibrator } from './evolution/meta-calibrator.ts';
 import { SelfImprover } from './evolution/self-improver.ts';
 import { ExitPriceLearner, convertToPriceExtremes } from './analysis/exit-price-learner.ts';
-import { applyPositionSizeFloor, isTrendFollowingSell, shouldBetDouble, applyBetDoubleSize, type PrevTradeRef } from './analysis/position-size.ts';
+import {
+  applyPositionSizeFloor,
+  isTrendFollowingSell,
+  shouldBetDouble,
+  applyBetDoubleSize,
+  type PrevTradeRef,
+  frequencyLeakMultiplier,
+  trendAlignmentMultiplier,
+  momentumOlrConflictMultiplier,
+  shouldDeferToBoundary,
+  computeSrDistancePct,
+  shouldShrinkSrSize,
+  analyzeSideBalance,
+  shouldForceSellOnImbalance,
+  findE3PlusSide,
+  shouldCooldown,
+  E3_WINDOW_MS,
+  shouldSkipBreakoutEntry,
+} from './analysis/entry-gates.ts';
 import { buildCloseReview, buildMarketReview, buildMissedEdge, appendInvestigation, writeCurrentInvestigationSection, appendOrMergeInvestigation } from './analysis/cycle-reviewer.ts';
-import { loadTimingEdgeCache, queryTimingEdge, shouldTriggerBuyDip, shouldTriggerSellRip, formatTimingEdgeLine, refreshTimingEdgeCache, TIMING_EDGE_ENV } from './analysis/timing-edge.ts'; // v2.0.886-timing-edge: 時機條件 edge voice
+import { loadTimingEdgeCache, queryTimingEdge, shouldTriggerBuyDip, formatTimingEdgeLine, refreshTimingEdgeCache, TIMING_EDGE_ENV } from './analysis/timing-edge.ts'; // v2.0.886-timing-edge: 時機條件 edge voice
 import { detectPathwayBreak, formatPathwayBreak, type PathwayBreakState } from './analysis/pathway-break.ts'; // v2.0.890-C1: 決策電路斷線監察
 import { computeReadoutRho, shouldAlertReadoutReversal, formatReadoutReversalAlert } from './analysis/readout-reversal-monitor.ts'; // v2.0.891: readout 反轉優先監察(P11)
 import { CausalReasoner } from './evolution/causal-reasoner.ts';
@@ -40,7 +67,7 @@ import { getAgentModel } from './agents/agent-models.ts';
 // BinanceWebSocketManager 冇用(HL-only mode)
 import { MarketStateAggregator, type AggregatedMarketState } from './data/market-state.ts';
 import { HyperliquidWebSocketManager } from './data/hyperliquid-websocket.ts';
-import { MultiExchangeWebSocketManager, detectExchange, type UnifiedPrice, type UnifiedOrderBook } from './data/multi-exchange-ws.ts';
+import { MultiExchangeWebSocketManager, type UnifiedPrice } from './data/multi-exchange-ws.ts';
 import { HACPEngine } from './cognition/hacp.ts';
 import { RiskEngine } from './risk/engine.ts';
 import { PortfolioTracker, normalizeSymbol, isThesisPlaceholder } from './trading/portfolio.ts';
@@ -95,7 +122,7 @@ import { encodeEpisodeFeatures } from './evolution/episode-vector-memory.ts';
 import { savePortfolio, saveDebateHistory, loadDebateHistory, saveEMState, loadEMState } from './evolution/persistence.ts';
 import fs from 'node:fs';
 import path from 'node:path';
-import { FractalMomentumSentinel, OnChainWhisperer, OLRSentimentAnalyst, IndependentRiskAuditor, NewsReporter, SkepticsAgent, getLastFearGreedValue } from './agents/agents.ts';
+import { FractalMomentumSentinel, OnChainWhisperer, OLRSentimentAnalyst, IndependentRiskAuditor, NewsReporter, SkepticsAgent } from './agents/agents.ts';
 import { MetaAgent } from './agents/meta-agent.ts';
 import { APIServer } from './api-server.ts';
 import { getAllAgentModels, getAvailableModels } from './agents/agent-models.ts';
@@ -113,14 +140,14 @@ import {
 import { AttnResTradeEmbedder } from './evolution/attnres-trade-embedder.ts';
 import { TransformersEmbedProvider, getSharedEmbedProvider } from './evolution/embeddings.ts';
 import { SentimentEngine } from './analysis/sentiment-engine.ts';
-import { AdaptiveNoiseFilter, AssetFilterRegistry, type MarketContext as FilterMarketContext, type FilterProfileType } from './analysis/adaptive-filter.ts';
-import { DynamicThresholdCalculator, type DynamicThresholdInput, type DynamicThresholdResult } from './analysis/dynamic-threshold.ts';
+import { AdaptiveNoiseFilter, AssetFilterRegistry } from './analysis/adaptive-filter.ts';
+import { DynamicThresholdCalculator, type DynamicThresholdInput } from './analysis/dynamic-threshold.ts';
 import { HybridPenaltyDecayTracker, hybridDecayConfigFromEnv } from './analysis/hybrid-penalty-decay.ts';
 import { PlanckChaosEngine } from './analysis/planck-chaos.ts';
 import { SystemGuard } from './system-guard/index.ts';
 import { ExecutionTracker, setStopSlipEstimator } from './trading/execution-tracker.ts';
 import { CorrelationBudget } from './risk/correlation-budget.ts';
-import { calculateTakerFee, calculateFundingCost, getFeeSummary } from './trading/cost-model.ts';
+import { calculateFundingCost, getFeeSummary } from './trading/cost-model.ts';
 import { getSRZones } from './analysis/support-resistance.ts';
 import { setExecutionLensProvider, prepareExecutionLens, clearExecutionLens, type ExecutionLensData, getATR } from './analysis/atr.ts';
 import { summarizeKlines } from './analysis/kline-structure.ts';
@@ -128,38 +155,27 @@ import { candleCache } from './data/candle-cache.ts';
 import { computeLiveMfePricePct as computeLiveMfePricePctFn, shouldColdStartLock, decideTrailingLockAction, computeFreshUnrealizedPnl, PROFIT_LOCK_MARGIN_THRESHOLD_PCT, type PendingTrailingLock } from './lib/live-mfe.ts';
 import { shouldDeferTrendLock, shouldDeferTrendLockGate, computeTrendPeakPrice } from './lib/trend-defer.ts';
 import { shouldApplyBreakeven } from './lib/breakeven-protection.ts';
-import { shouldBlockChurn } from './lib/churn-guard.ts';
-import { shouldOlrHardBlock } from './lib/olr-hard-gate.ts';
+import {
+  shouldBlockChurn,
+  shouldOlrHardBlock,
+  isLockProfitCloseReason,
+  resolveReconcileFill,
+} from './lib/trade-guards.ts';
 import { shouldExploreSell, shouldSuppressExploreBuy, resolveExplorationDirection } from './lib/exploration-direction.ts';
 import { buildCooldownEntry, shouldBlockReentry, updateCooldownOnClose, shouldBlockChaseCooldown, emptyCooldownStreakState, type CooldownStreakState, type ReentryCooldownState } from './lib/reentry-cooldown.ts';
-import { frequencyLeakMultiplier } from './analysis/trade-frequency-leak.ts';
-import { shouldGivebackCut } from './analysis/giveback-cut.ts';
-import { isLockProfitCloseReason } from './lib/close-reason-utils.ts';
-import { resolveReconcileFill } from './lib/reconcile-fill.ts';
 import { formatMomentumPromptBlock, momentumFeaturesFromSnapshot } from './analysis/momentum-trend.ts';
-import { trendAlignmentMultiplier } from './analysis/trend-alignment-gate.ts';
 import { buildBaseConviction } from './analysis/base-split.ts';
-import { computeReversalRiskScore, reversalRiskMultiplier, formatReversalEvidence, shouldExitOnMaeMfeReversal, shouldLockProfitOnMaeMfe, checkFourWindowAlignment, type ReversalCandle } from './analysis/reversal-point.ts';
-import { momentumOlrConflictMultiplier } from './analysis/momentum-olr-conflict.ts';
-import { momentumDirectionalBias, robustMomentumPct, shadowBoostSize } from './analysis/momentum-directional-bias.ts';
+import { computeReversalRiskScore, reversalRiskMultiplier, shouldExitOnMaeMfeReversal, shouldLockProfitOnMaeMfe, checkFourWindowAlignment, type ReversalCandle } from './analysis/reversal-point.ts';
+import { robustMomentumPct, shadowBoostSize } from './analysis/momentum-directional-bias.ts';
 import { computeMom24PctFromCandles, mom24EnvThresholds, shouldBlockMom24, shouldBlockChaseTail } from './analysis/mom24-guard.ts';
-import { shouldDeferToBoundary } from './analysis/boundary-align.ts';
-import { computeSrDistancePct, shouldShrinkSrSize } from './analysis/sr-size-gate.ts';
-import { evaluateDeadweightGates, sanitizeGateName } from './analysis/gate-deadweight.ts';
 import { ClosePathRecorder } from './evolution/close-path-recorder.ts';
-import { computePersistenceScore, computePersistenceDual, classifyPersistenceDual, isStaleCache, classifyPersistence, momentumDirectionalBiasPersistence, regimeSwitchDirectionalBias, shouldSeedSell, type Persistence } from './analysis/momentum-persistence.ts';
-import { analyzeSideBalance, shouldForceSellOnImbalance } from './analysis/side-balance-monitor.ts';
+import { computePersistenceDual, classifyPersistenceDual, isStaleCache, classifyPersistence, regimeSwitchDirectionalBias, shouldSeedSell, type Persistence } from './analysis/momentum-persistence.ts';
 import { dipReversionSignal, dipAmplifyMultiplier } from './lib/exploration-direction.ts';
-import { findE3PlusSide, shouldCooldown, buildE3Thesis, E3_WINDOW_MS } from './analysis/e3-edge-explore.ts';
-import { shouldSkipBreakoutEntry } from './analysis/breakout-confirmation.ts';
-import { decideLightLossProtection, createLLPPConfig, computeLLPPMaxDefer } from './analysis/light-loss-protection.ts';
+import { decideLightLossProtection, computeLLPPMaxDefer } from './analysis/light-loss-protection.ts';
 import { shouldBlock5mDirection, DEFAULT_GATE_5M_KSIGMA, DEFAULT_GATE_5M_FLOOR_BPS, DEFAULT_GATE_5M_CAP_BPS, DEFAULT_GATE_5M_CANDLES } from './analysis/momentum-5m-gate.ts';
 import { classifySuccessPattern } from './analysis/success-pattern.ts';
 import { SuccessPatternTracker } from './evolution/success-pattern-tracker.ts';
-import { computeMaeMfeSLTP } from './analysis/mae-mfe-sltp.ts';
 import { computePrematureClosePenalty } from './evolution/premature-close-guard.ts';
-import { regimeSLWidth } from './analysis/regime-sl-width.ts';
-import { shouldExitOnReversal, isOpposedDirection, normalizePositionSide } from './analysis/consensus-reversal-exit.ts';
 import { evaluateDataQuality } from './analysis/data-quality.ts';
 import { computeChartConvictionMultiplier } from './analysis/chart-conviction.ts';
 import { LLMConvictionCalibrator } from './analysis/llm-conviction-calibrator.ts';
@@ -181,7 +197,7 @@ import { CycleSummaryManager } from './evolution/cycle-summary.ts';
 import { AntiPatternTracker } from './evolution/anti-pattern-tracker.ts';
 import { TradePatternClassifier } from './evolution/trade-pattern-classifier.ts';
 import { PatternTagTracker } from './evolution/pattern-tag-tracker.ts';
-import { OLREngine, type OLRQueryResult, regimeToOrdinal, FEATURE_NAMES, pickOlrPwin } from './evolution/olr-engine.ts';
+import { OLREngine, type OLRQueryResult, regimeToOrdinal, pickOlrPwin } from './evolution/olr-engine.ts';
 import { NumericAutoencoder } from './evolution/numeric-autoencoder.ts';
 import { ENTRY_CONDITION_FEATURES, computeVectorConditionalWinRate, entryDecisionCondWROptions, safeNum } from './evolution/evolution-utils.ts';
 import { selectExplorationTargetPure, toHLSymbol } from './evolution/emr-select.ts';
@@ -193,12 +209,12 @@ import { ActiveExploration } from './evolution/active-exploration.ts';
 import { calculateFirstPassage, estimateDrift, estimateVolatility, sanitizeDriftForRegime, computeMomentum, fpEdgeMultiplier, type FirstPassageResult } from './evolution/first-passage.ts';
 import { backfillOLRFromCandles, type HLCandle, type CandleFetcher } from './evolution/olr-backfill.ts';
 import { wilsonScore } from './evolution/evolution-utils.ts';
-import { ComboWinRateTracker, type ComboGateResult } from './evolution/combo-win-rate-tracker.ts';
+import { ComboWinRateTracker } from './evolution/combo-win-rate-tracker.ts';
 import { auditTradeRecordsLLM, type AuditResult, type AuditIncident } from './evolution/direction-audit.ts';
 import { runSystemEngineer, seRestartRequested } from './evolution/system-engineer.ts';
 import { getOptionsDataManager, formatOptionsForAgent, formatPlaybookForAgent } from './analysis/options-data.ts';
-import { fetchNewsSentiment, formatNewsForAgent, fetchNewsForSymbols, formatNewsForAgentMulti, fetchGlobalBreakingNews, formatGlobalNewsForMetaAgent, computePriceNewsTiming, normalizeBaseAsset, type TimingCandle } from './analysis/news-sentiment.ts';
-import type { ConsensusResult, Ticker, AgentThought, AgentStatus, DebateRound, CycleProgress, TradingDecision, MarketAgentConfig, TopVolumePair, MultiSymbolDecision, AgentRole, ExchangeAccountInfo, TradeRecord, CycleSummary } from './types/index.ts';
+import { fetchNewsForSymbols, formatNewsForAgentMulti, fetchGlobalBreakingNews, formatGlobalNewsForMetaAgent, computePriceNewsTiming, normalizeBaseAsset, type TimingCandle } from './analysis/news-sentiment.ts';
+import type { ConsensusResult, AgentThought, AgentStatus, DebateRound, CycleProgress, TradingDecision, MultiSymbolDecision, AgentRole, ExchangeAccountInfo, TradeRecord, CycleSummary } from './types/index.ts';
 
 // v2.0.819: entryMarketFeatures / entryOlrPWin / entryShadowWinRate / regime
 // are now declared natively on TradeRecord (src/types/index.ts) and set
@@ -219,10 +235,10 @@ import { computeLearningWeight } from './evolution/learning-weight.ts';
 import { EventArchive } from './research/event-archive.ts';
 import { TailWatchdog } from './risk/tail-watchdog.ts';
 import { canOpenWithReserve } from './risk/correlation-budget.ts';
-import { shouldBlockStrongUpSell, shouldDiscountAntiTrend, momentumBiasOf, strongTrendConfig } from './risk/strong-trend-guard.ts';
+import { shouldDiscountAntiTrend } from './risk/strong-trend-guard.ts';
 import { CalibrationWatchdog } from './risk/calibration-watchdog.ts';
 import { checkPendingValidations, defaultPendingRules } from './research/pending-scheduler.ts';
-import { evaluateShadowCandidate, shadowCandidateConfig } from './research/shadow-candidate.ts';
+import { evaluateShadowCandidate } from './research/shadow-candidate.ts';
 
 class MATSSystem {
   private marketState!: MarketStateAggregator;
