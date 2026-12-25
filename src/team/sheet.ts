@@ -3,18 +3,20 @@
 // gets the part that is his job, the leader and the sceptic can see all of it.
 
 import type { Candle } from '../data/candle-cache.ts';
-import type { NewsSentimentResult } from '../analysis/news-sentiment.ts';
+import type { Market } from '../data/markets.ts';
+import type { Headline } from '../data/news.ts';
 import { HOUR, conditionAt, expectedMove, hoursOfCondition, oddsAfter, turningLevels, usualHour, type Level, type Odds } from './conditions.ts';
 import type { OpenChange } from './flow.ts';
 import type { Bar, Payment } from './history.ts';
-import type { Condition } from './types.ts';
+import type { Barriers } from './rules.ts';
+import type { Condition, Side } from './types.ts';
 
 /** Views are about the next four hours. */
 export const AHEAD = 4;
 
 export interface OpenTrade {
   symbol: string;
-  side: 'buy' | 'sell';
+  side: Side;
   entry: number;
   openedAt: number;
   /** In dollars, after the fees. */
@@ -27,7 +29,7 @@ export interface OpenTrade {
 
 export interface PastTrade {
   symbol: string;
-  side: 'buy' | 'sell';
+  side: Side;
   openedAt: number;
   closedAt: number;
   /** In dollars, after the fees. */
@@ -35,22 +37,6 @@ export interface PastTrade {
   /** How it ended, and what the review afterwards said. */
   how: string;
   review: string;
-}
-
-/** What Hyperliquid says about a market right now. */
-export interface Listing {
-  symbol: string;
-  name: string;
-  category: string;
-  price: number;
-  funding: number | null;
-  premium: number | null;
-  /** Everything open in this market, in its own units. */
-  openInterest: number | null;
-  spreadPct: number | null;
-  /** Of one order. */
-  feeRate: number;
-  volume24h: number;
 }
 
 export interface Book {
@@ -61,7 +47,8 @@ export interface Book {
   sellers: number;
 }
 
-export interface Sheet {
+/** What was measured about a market. */
+export interface Measured {
   symbol: string;
   name: string;
   category: string;
@@ -80,19 +67,26 @@ export interface Sheet {
   /** Five-minute bars. */
   minutes: readonly Candle[];
   levels: { above: Level[]; below: Level[] };
-  listing: Listing;
+  /** What Hyperliquid says about the market right now. */
+  listing: Market;
   payments: readonly Payment[];
   changes: OpenChange[];
   book: Book | null;
   oddsHere: Odds | null;
   oddsAlways: Odds | null;
   open: OpenTrade | null;
+  /** Closed trades in this market. */
   past: readonly PastTrade[];
-  news: NewsSentimentResult | null;
+  news: readonly Headline[];
+}
+
+export interface Sheet extends Measured {
+  /** Which side may be opened here now, and if not, why. */
+  barriers: Barriers;
 }
 
 export interface SheetInput {
-  listing: Listing;
+  listing: Market;
   hours: readonly Bar[];
   days: readonly Bar[];
   minutes: readonly Candle[];
@@ -101,10 +95,10 @@ export interface SheetInput {
   book: Book | null;
   open: OpenTrade | null;
   past: readonly PastTrade[];
-  news: NewsSentimentResult | null;
+  news: readonly Headline[];
 }
 
-export function makeSheet(input: SheetInput): Sheet {
+export function measure(input: SheetInput): Measured {
   const { listing, hours } = input;
   const usual = usualHour(hours);
   const condition = conditionAt(hours);

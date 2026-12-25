@@ -3,6 +3,7 @@
 // belongs to that member's job, so that four members bring four different views
 // instead of four times the same.
 
+import type { Headline } from '../data/news.ts';
 import { HOUR, turns, type Turn } from './conditions.ts';
 import { meaningOf } from './flow.ts';
 import type { Bar } from './history.ts';
@@ -162,19 +163,19 @@ export function oddsBrief(sheet: Sheet, now: number): string {
 }
 
 export function newsBrief(sheet: Sheet, now: number, priceAt: (at: number) => number | null): string {
-  const headlines = sheet.news?.headlines ?? [];
-  if (headlines.length === 0) return 'no headlines found';
-  return headlines
-    .slice(0, 8)
-    .map((h) => {
-      const at = h.pubDate instanceof Date ? h.pubDate.getTime() : NaN;
-      const then = Number.isFinite(at) ? priceAt(at) : null;
-      const before = Number.isFinite(at) ? priceAt(at - AHEAD * HOUR) : null;
+  if (sheet.news.length === 0) return 'no headlines found';
+  return sheet.news
+    .map(({ title, publisher, at }) => {
+      const then = at === null ? null : priceAt(at);
+      const before = at === null ? null : priceAt(at - AHEAD * HOUR);
       const moves = then && before ? `; price ${signed(then / before - 1)} in the ${AHEAD} hours before it, ${signed(sheet.price / then - 1)} since` : '';
-      return `- ${h.title.slice(0, 160)} (${h.publisher}, ${Number.isFinite(at) ? `${hoursOf(now - at)} ago` : 'no date'}${moves})`;
+      return `- ${title.slice(0, 160)} (${publisher}, ${at === null ? 'no date' : `${hoursOf(now - at)} ago`}${moves})`;
     })
     .join('\n');
 }
+
+export const worldBrief = (headlines: readonly Headline[], now: number): string =>
+  headlines.map(({ title, publisher, at }) => `- ${title.slice(0, 160)} (${publisher}${at === null ? '' : `, ${hoursOf(now - at)} ago`})`).join('\n');
 
 /** For the member who watches the money: the open trades, and which of them are really the same bet. */
 export function riskBrief(sheets: readonly Sheet[], equity: number): string {

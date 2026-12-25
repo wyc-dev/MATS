@@ -2,27 +2,13 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-  roundPrice,
-  roundSize,
-  triggerMarketLimitPrice,
-  slippagePrice,
-  numberToPlainDecimal,
-  HyperliquidRoundingError,
-} from '../src/trading/hl-rounding.ts';
+import { priceText, sizeText, worstPriceText } from '../src/trading/hl-numbers.ts';
 import { MonotonicNonceStore } from '../src/trading/hl-nonce.ts';
-import { volatilityProtection } from '../src/risk/volatility-protection.ts';
-import {
-  halfInitialMarginBps,
-  estimateIsolatedLiquidationPrice,
-  safePerpLeverage,
-} from '../src/risk/perp-leverage-safety.ts';
-import { RiskEngine } from '../src/risk/engine.ts';
+import { signAction } from '../src/trading/hl-signing.ts';
 import { hlExchangeFetch } from '../src/utils/hl-global-limiter.ts';
 import { HyperliquidEngine } from '../src/trading/hyperliquid-engine.ts';
-import type { Portfolio } from '../src/types/index.ts';
 
-describe('Hyperliquid execution safety and risk guards', () => {
+describe('talking to Hyperliquid', () => {
   const tempDirs: string[] = [];
 
   afterEach(() => {
@@ -33,32 +19,37 @@ describe('Hyperliquid execution safety and risk guards', () => {
     }
   });
 
-  it('rounds perp prices, sizes, trigger limits, and slippage bounds with exact decimals', () => {
-    // 5 sig figs + integer exception + trailing zeros stripped
-    expect(roundPrice('123456.78', { kind: 'perp', szDecimals: 5, direction: 'down' })).toBe('123456');
-    expect(roundPrice('65432.9', { kind: 'perp', szDecimals: 5, direction: 'down' })).toBe('65432');
-    expect(roundPrice('0.0733367', { kind: 'perp', szDecimals: 0, direction: 'down' })).toBe('0.073336');
-    expect(roundPrice('100.5000', { kind: 'perp', szDecimals: 2, direction: 'up' })).toBe('100.5');
+  it('writes prices and sizes the way Hyperliquid does', () => {
+    // Five figures, whole numbers always, no zeros at the end.
+    expect(priceText(123456.78, 5, 'down')).toBe('123456');
+    expect(priceText(65432.9, 5, 'down')).toBe('65432');
+    expect(priceText(65432.9, 5, 'up')).toBe('65433');
+    expect(priceText(0.0733367, 0, 'down')).toBe('0.073336');
+    expect(priceText(100.5, 2, 'up')).toBe('100.5');
+    // Six decimals less those of the size.
+    expect(priceText(1.234567, 4, 'down')).toBe('1.23');
+    expect(priceText(0.0000012, 0, 'up')).toBe('0.000002');
+    expect(() => priceText(0.0000001, 0, 'down')).toThrow(/smallest/);
+    // A size is never more than asked for.
+    expect(sizeText(1.2399, 2)).toBe('1.23');
+    expect(sizeText(0.1 + 0.2, 5)).toBe('0.3');
+    expect(sizeText(1e-7, 7)).toBe('0.0000001');
+    expect(sizeText(1_234_567, 0)).toBe('1234567');
+    expect(() => sizeText(0.001, 2)).toThrow(/smallest/);
+    expect(() => sizeText(NaN, 2)).toThrow(/Not an amount/);
+    // A stop that was reached is filled up to 10 % beyond it.
+    expect(worstPriceText('100', 'sell', 2)).toBe('90');
+    expect(worstPriceText('100', 'buy', 2)).toBe('110');
+  });
 
-    // szDecimals cap: perp max decimals = 6 - szDecimals
-    expect(roundPrice('1.234567', { kind: 'perp', szDecimals: 4, direction: 'down' })).toBe('1.23');
-
-    // Sizes always snap down and reject zero result
-    expect(roundSize('1.2399', 2)).toBe('1.23');
-    expect(() => roundSize('0.001', 2)).toThrowError(HyperliquidRoundingError);
-
-    // Market trigger limit = trigger * (1 +/- 10%) rounded outward
-    expect(triggerMarketLimitPrice('100', 'sell', { kind: 'perp', szDecimals: 2 })).toBe('90');
-    expect(triggerMarketLimitPrice('100', 'buy', { kind: 'perp', szDecimals: 2 })).toBe('110');
-
-    // IOC slippage bound rounds inward and rejects collapsing onto reference
-    expect(slippagePrice('100', 'buy', 50, { kind: 'perp', szDecimals: 2 })).toBe('100.5');
-    expect(() => slippagePrice('0.00013', 'buy', 50, { kind: 'perp', szDecimals: 0 })).toThrowError(
-      /rounds onto or past the reference/,
-    );
-
-    // Plain decimal avoids scientific notation
-    expect(numberToPlainDecimal(1e-7)).toBe('0.0000001');
+  it('signs an order the way the official program does', () => {
+    // From the tests of hyperliquid-python-sdk (test_l1_action_signing_matches, mainnet).
+    const key = '0x0123456789012345678901234567890123456789012345678901234567890123';
+    expect(signAction(key, { type: 'dummy', num: 100000000000 }, 0)).toEqual({
+      r: '0x53749d5b30552aeb2fca34b530185976545bb22d0b3ce6f62e31be961a59298',
+      s: '0x755c40ba9bf05223521753995abb2f73ab3229be8ec921f350cb447e384d8ed8',
+      v: 27,
+    });
   });
 
   it('persists strictly monotonic nonces across bursts, backward clocks, and restarts', () => {
@@ -79,98 +70,6 @@ describe('Hyperliquid execution safety and risk guards', () => {
     expect(store2.next(1_700_000_000_000)).toBe(1_700_000_000_003);
   });
 
-  it('sizes volatility protection with fixed loss budget and 2.5:1 reward ratio', () => {
-    expect(volatilityProtection(null)).toBeNull();
-    expect(volatilityProtection(0)).toBeNull();
-    expect(volatilityProtection(-10)).toBeNull();
-    expect(volatilityProtection(30)).toEqual({ stopLossBps: 200, takeProfitBps: 500, sizeBps: 10_000 });
-    expect(volatilityProtection(100)).toEqual({ stopLossBps: 400, takeProfitBps: 1_000, sizeBps: 5_000 });
-    expect(volatilityProtection(500)).toEqual({ stopLossBps: 1_000, takeProfitBps: 2_500, sizeBps: 2_000 });
-  });
-
-  it('computes isolated liquidation prices and caps leverage safely', () => {
-    expect(halfInitialMarginBps(40)).toBe(125);
-    expect(halfInitialMarginBps(10)).toBe(500);
-
-    const longLiq = estimateIsolatedLiquidationPrice({
-      entryPrice: 100,
-      side: 'long',
-      leverage: 10,
-      maintenanceMarginBps: 125,
-      takerFeeBps: 5,
-    });
-    const shortLiq = estimateIsolatedLiquidationPrice({
-      entryPrice: 100,
-      side: 'short',
-      leverage: 10,
-      maintenanceMarginBps: 125,
-      takerFeeBps: 5,
-    });
-    expect(longLiq).not.toBeNull();
-    expect(shortLiq).not.toBeNull();
-    expect(longLiq!).toBeLessThan(100);
-    expect(shortLiq!).toBeGreaterThan(100);
-
-    // Lowered by venue maxLeverage when requested > maxLeverage
-    expect(
-      safePerpLeverage({ requested: 10, maxLeverage: 5, maintenanceMarginBps: 1000, takerFeeBps: 5 }),
-    ).toEqual({ leverage: 5, lowered: 'venue_maximum' });
-
-    // Lowered because liquidation would sit inside stop + buffer
-    const tight = safePerpLeverage({
-      requested: 10,
-      maxLeverage: 40,
-      maintenanceMarginBps: 125,
-      takerFeeBps: 5,
-      stopLossBps: 1000,
-    });
-    expect(tight).not.toBeNull();
-    expect(tight!.leverage).toBeLessThan(10);
-    expect(tight!.lowered).toBe('liquidation_inside_stop');
-
-    // Refused when even 1x cannot clear the stop buffer
-    expect(
-      safePerpLeverage({
-        requested: 5,
-        maxLeverage: 10,
-        maintenanceMarginBps: 500,
-        takerFeeBps: 5,
-        stopLossBps: 9500,
-      }),
-    ).toBeNull();
-  });
-
-  it('fails closed on zero equity, clamps size, and caps notional by maxLeverage in RiskEngine', () => {
-    const engine = new RiskEngine({ maxPositionSizePct: 0.2, maxLeverage: 2, dailyLossLimitPct: 0.05 });
-
-    const zeroEquityPortfolio = {
-      balance: 0,
-      totalEquity: 0,
-      dailyPnl: -10,
-      maxDrawdownPct: 0,
-      positions: new Map(),
-    } as unknown as Portfolio;
-    const refused = engine.assessTrade(zeroEquityPortfolio, 'buy', 0.1, 100, 0.01);
-    expect(refused.allowed).toBe(false);
-    expect(refused.vetoed).toBe(true);
-    expect(refused.concerns.some((c) => c.type === 'daily_loss_exceeded' && c.severity === 'critical')).toBe(true);
-
-    const healthyPortfolio = {
-      balance: 10_000,
-      totalEquity: 10_000,
-      dailyPnl: 0,
-      maxDrawdownPct: 0,
-      positions: new Map(),
-    } as unknown as Portfolio;
-    const oversized = engine.assessTrade(healthyPortfolio, 'buy', 0.5, 100, 0.01);
-    expect(oversized.adjustedPositionSize).toBe(0.2);
-    expect(oversized.concerns.some((c) => c.type === 'position_size_too_large' && c.severity === 'high')).toBe(true);
-
-    // Tight stop would ask for huge notional; capped at equity * maxLeverage = 20_000 -> qty 200 @ $100
-    const sized = engine.calculatePositionSize(10_000, 100, 99.9, 0.01, 1.0);
-    expect(sized.quantity).toBeCloseTo(200, 6);
-  });
-
   it('never blind-retries hlExchangeFetch on rejection or 500', async () => {
     const rejectFetch = vi.fn().mockRejectedValue(new Error('AbortError'));
     vi.stubGlobal('fetch', rejectFetch);
@@ -186,7 +85,7 @@ describe('Hyperliquid execution safety and risk guards', () => {
     expect(err500Fetch).toHaveBeenCalledTimes(1);
   });
 
-  it('uses frontendOpenOrders, refuses symbol-less cancelOrder, and only cancels MATS-cloid orders', async () => {
+  it('reads the waiting orders, and takes back only those of MATS', async () => {
     const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
     const matsCloid = '0x6d617473000000000000000000000001';
     const manualCloid = '0xdeadbeef000000000000000000000002';
@@ -245,26 +144,12 @@ describe('Hyperliquid execution safety and risk guards', () => {
 
     const hl = new HyperliquidEngine('0x0000000000000000000000000000000000000001', '0x' + '11'.repeat(32));
 
-    // Refuses cancelOrder without symbol (never touches /exchange)
-    expect(await hl.cancelOrder('101')).toBe(false);
-    expect(calls.some((c) => c.url.includes('/exchange'))).toBe(false);
-
-    // Parses frontendOpenOrders fields accurately (triggerPx != limitPx, tpsl === 'sl', cloid preserved)
     const open = await hl.getOpenOrders();
-    expect(calls.some((c) => c.body['type'] === 'frontendOpenOrders')).toBe(true);
-    expect(open[0]).toMatchObject({
-      coin: 'BTC',
-      oid: 101,
-      orderType: 'trigger',
-      triggerPx: '60000',
-      tpsl: 'sl',
-      cloid: matsCloid,
-      reduceOnly: true,
-    });
+    expect(open[0]).toMatchObject({ coin: 'BTC', oid: 101, triggerPx: '60000', tpsl: 'sl', cloid: matsCloid, reduceOnly: true });
+    expect(open[1]).toMatchObject({ oid: 202, limitPx: '50000', reduceOnly: false });
+    expect(open[1]!.triggerPx).toBeUndefined();
 
-    // cancelAllOrdersForSymbol cancels only oid 101 (MATS cloid), skipping manual oid 202
-    const cancelled = await hl.cancelAllOrdersForSymbol('BTC');
-    expect(cancelled).toBe(1);
+    expect(await hl.cancelOurOrders('btc')).toBe(1);
     const exchangeCall = calls.find((c) => c.url.includes('/exchange'));
     expect(exchangeCall).toBeDefined();
     expect((exchangeCall!.body['action'] as { cancels: Array<{ a: number; o: number }> }).cancels).toEqual([

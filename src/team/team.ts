@@ -4,7 +4,7 @@
 //      the risk member examines whether their reasons still hold. All at once.
 //   2. The leader reads every opinion in full, with the record of its author,
 //      and decides.
-//   3. Arithmetic takes out what cannot pay (risk.ts).
+//   3. Arithmetic takes out what cannot pay (rules.ts).
 //   4. The sceptic examines what is left, with all the data, and can stop it.
 //
 // Four to seven questions for all markets together. A step that has nothing to
@@ -14,7 +14,7 @@ import { failureOf } from '../llm/provider-health.ts';
 import { readChecks, readOpinions, readWishes, type Wish } from './answers.ts';
 import { chartBrief, flowBrief, headline, lessons, newsBrief, oddsBrief, riskBrief, trackWords } from './briefs.ts';
 import { instructionsFor } from './instructions.ts';
-import { forbidden, teamView, type Rule, type Voice } from './risk.ts';
+import { forbidden, teamView, tooEarlyToClose, type Barrier, type Rule, type Voice } from './rules.ts';
 import { blockOf, type Call, type Scoreboard } from './scoreboard.ts';
 import type { PastTrade, Sheet } from './sheet.ts';
 import { ANALYSTS, type Analyst, type Heard, type Member, type Opinion } from './types.ts';
@@ -56,7 +56,7 @@ export interface Decision {
   /** From -1, everybody expects a fall, to +1, everybody expects a rise. */
   team: number;
   /** The leader wanted to act, but may not. */
-  stopped: { by: Rule | 'sceptic'; why: string } | null;
+  stopped: { by: Rule | 'sceptic'; why: string; figures?: Barrier['figures'] } | null;
 }
 
 /** What a member said in this look, for the page. */
@@ -194,7 +194,8 @@ export class Team {
       const watch = money?.find((w) => w.symbol === sheet.symbol);
       if (watch) lines.push(`- ${TITLES.independent_risk_auditor}: ${watch.action} ${watch.strength.toFixed(2)} ${watch.why}`);
       const reason = sheet.open?.thesis && `reason of the open trade: ${sheet.open.thesis}`;
-      return [`### ${headline(sheet, now)}`, reason, ...lines, `the team: ${views.get(sheet.symbol)!.toFixed(2)}`].filter(Boolean).join('\n');
+      const barred = sheet.open ? [] : (['buy', 'sell'] as const).map((side) => sheet.barriers[side] && `${side} is not possible now: ${sheet.barriers[side].why}`);
+      return [`### ${headline(sheet, now)}`, reason, ...barred, ...lines, `the team: ${views.get(sheet.symbol)!.toFixed(2)}`].filter(Boolean).join('\n');
     };
     const records = ANALYSTS.map((a) => `- ${TITLES[a]}: ${trackWords(this.scoreboard.recordOf(a, now))}`);
     const rules = input.rules && `The owner's own rules:\n${input.rules}`;
@@ -210,12 +211,17 @@ export class Team {
     // A leader who has clearly been wrong for a long time goes on deciding and being measured, but not with money.
     const own = this.scoreboard.recordOf('meta_agent', now);
     const learning = this.scoreboard.isResting('meta_agent', now)
-      ? { rule: 'record' as const, why: `the leader was right in only ${own.right} of the last ${own.judged} decisions; nothing is opened until that is better` }
+      ? {
+          rule: 'record' as const,
+          why: `the leader was right in only ${own.right} of the last ${own.judged} decisions; nothing is opened until that is better`,
+          figures: { right: own.right, judged: own.judged },
+        }
       : null;
     const decisions = wishes.map((w): Decision => {
       const sheet = sheets.find((s) => s.symbol === w.symbol)!;
       const action = w.action === 'wait' || w.action === 'keep' ? 'hold' : w.action;
-      const barred = action === 'buy' || action === 'sell' ? (learning ?? forbidden(sheet, action, voicesOf(sheet))) : null;
+      const barred =
+        action === 'buy' || action === 'sell' ? (learning ?? forbidden(sheet, action, voicesOf(sheet))) : action === 'close' ? tooEarlyToClose(sheet, now) : null;
       return {
         symbol: w.symbol,
         action,
@@ -223,7 +229,7 @@ export class Team {
         why: w.why,
         wrongIf: w.wrongIf,
         team: views.get(w.symbol)!,
-        stopped: barred && { by: barred.rule, why: barred.why },
+        stopped: barred && { by: barred.rule, why: barred.why, ...(barred.figures && { figures: barred.figures }) },
       };
     });
     this.scoreboard.note(

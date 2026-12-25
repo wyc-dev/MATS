@@ -1,160 +1,126 @@
-// ─── Global HL Rate Limiter ───
-// Single shared rate limiter for ALL Hyperliquid REST API calls.
-// Prevents 429 errors by enforcing a minimum gap between requests
-// across every module that hits api.hyperliquid.xyz/info or /exchange.
-//
-// Usage:
-//   import { hlRateLimitedFetch } from './hl-global-limiter.ts';
-//   const res = await hlRateLimitedFetch(url, options);
-//
-// This replaces the scattered per-module rate limiters (MarketAgent.hlLimiter,
-// the candle-proxy's lastHLCall gap, the bgLimiters in fetchTopPairs, etc.)
-// with ONE global queue. No module can exceed the global budget.
+// ─── Hyperliquid counts what we ask ───
+// It allows 1200 points a minute for one internet address, whoever asks: this
+// program, a second copy of it, another tool in the same house. Every request
+// of MATS passes here. Data may use three quarters of the points, so that an
+// order, a stop or the balance never has to wait behind prices.
 
 import { createLogger } from '../observability/logger.ts';
 
 const log = createLogger({ phase: 'hl-limiter' });
 
-// HL's REST API allows ~20 req/s per IP, but sustained bursts trigger 429.
-// v2.0.79: Increased from 200ms to 400ms gap (2.5 req/s) — 200ms was too
-// aggressive when multiple modules fire simultaneously (S/R candles, balance,
-// positions, fills, options data, market agent). The 429 retry storm was
-// caused by too many requests in too short a window.
-const MIN_GAP_MS = 400;
-const MAX_RETRIES = 5;
+const MINUTE = 60_000;
+const DATA_POINTS = 900;
+const ALL_POINTS = 1150;
+const GAP_MS = 100;
+const MAX_TRIES = 5;
 
-let lastCallTime = 0;
-let queue: Array<() => void> = [];
-let processing = false;
-// v2.0.79: Global cooldown after 429 — pauses ALL new requests for a
-// short period so HL has time to recover. Without this, 429 retries
-// compete with new requests, causing a cascade of 429s.
-let cooldownUntil = 0;
+const LIGHT = new Set(['l2Book', 'allMids', 'clearinghouseState', 'orderStatus', 'spotClearinghouseState', 'exchangeStatus']);
+const BAR_MS: Record<string, number> = { '1m': 60_000, '5m': 300_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000, '1d': 86_400_000 };
 
-/** Acquire a slot — resolves when it's this caller's turn. */
-async function acquire(): Promise<void> {
-  // If in cooldown, wait until it expires
-  const cooldownRemaining = cooldownUntil - Date.now();
-  if (cooldownRemaining > 0) {
-    await new Promise(r => setTimeout(r, cooldownRemaining));
+/** The points of one question, from Hyperliquid's published table; long answers cost more. */
+export function pointsOf(body: unknown): number {
+  const ask = (body ?? {}) as { type?: string; startTime?: number; req?: { interval?: string; startTime?: number; endTime?: number } };
+  if (LIGHT.has(ask.type ?? '')) return 2;
+  if (ask.type === 'userRole') return 60;
+  if (ask.type === 'candleSnapshot') {
+    const { interval = '', startTime = 0, endTime = Date.now() } = ask.req ?? {};
+    return 20 + Math.ceil(Math.min(5000, Math.max(0, endTime - startTime) / (BAR_MS[interval] ?? 60_000)) / 60);
   }
-
-  const now = Date.now();
-  const wait = Math.max(0, lastCallTime + MIN_GAP_MS - now);
-  if (wait === 0 && !processing && queue.length === 0) {
-    // Fast path — no queue, gap already elapsed
-    lastCallTime = now;
-    return;
-  }
-  // Slow path — queue up
-  return new Promise<void>((resolve) => {
-    queue.push(resolve);
-    void processQueue();
-  });
+  if (ask.type === 'fundingHistory') return 20 + Math.ceil(Math.min(500, Math.max(0, Date.now() - (ask.startTime ?? 0)) / 3_600_000) / 20);
+  // Up to 2000 closed trades come back.
+  if (ask.type === 'userFills' || ask.type === 'userFillsByTime' || ask.type === 'historicalOrders') return 120;
+  return 20;
 }
 
-async function processQueue(): Promise<void> {
-  if (processing) return;
-  processing = true;
-  while (queue.length > 0) {
+let spent: Array<{ at: number; points: number }> = [];
+let lastAt = 0;
+/** After "too many requests" everybody waits. */
+let restUntil = 0;
+let line: Promise<void> = Promise.resolve();
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** How long until `points` fit under `limit`. */
+function untilRoom(points: number, limit: number, now: number): number {
+  spent = spent.filter((s) => now - s.at < MINUTE);
+  let used = spent.reduce((sum, s) => sum + s.points, 0);
+  if (used + points <= limit) return 0;
+  for (const s of spent) {
+    used -= s.points;
+    if (used + points <= limit) return s.at + MINUTE - now;
+  }
+  return 0;
+}
+
+async function take(points: number, limit: number): Promise<void> {
+  for (;;) {
     const now = Date.now();
-    const wait = Math.max(0, lastCallTime + MIN_GAP_MS - now);
-    if (wait > 0) await new Promise(r => setTimeout(r, wait));
-    lastCallTime = Date.now();
-    const resolve = queue.shift()!;
-    resolve();
-  }
-  processing = false;
-}
-
-/**
- * Rate-limited fetch for Hyperliquid API.
- * Enforces a global minimum gap between all HL requests across all modules.
- * Retries on 429 with exponential backoff.
- */
-export async function hlRateLimitedFetch(
-  url: string,
-  options?: RequestInit,
-  /** Per-attempt timeout (ms). Bounds each fetch so a hung TCP connection
-   *  (connected but no response) fails fast instead of hanging forever.
-   *  Default 15s — generous for HL orders (typically <2s) yet bounds the
-   *  worst case. The retry loop (MAX_RETRIES) then re-attempts with a fresh
-   *  connection. Pass a larger value for deliberately slow endpoints. */
-  timeoutMs: number = 15000,
-): Promise<Response> {
-  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
-    await acquire();
-    let res: Response;
-    try {
-      // v2.0.820: Per-attempt AbortController timeout. A hung connection
-      // (TCP alive, no HTTP response) never throws on its own — without this
-      // guard a single stuck fetch would block the entire decision cycle.
-      // The abort fires an AbortError which the catch below treats as a
-      // transient network error and retries with backoff + a fresh socket.
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-      try {
-        res = await fetch(url, { ...options, signal: controller.signal });
-      } finally {
-        clearTimeout(timer);
-      }
-    } catch (err) {
-      // Network-level error (DNS failure, connection refused, timeout).
-      // Retry with backoff — the network may recover.
-      const isDns = err instanceof Error && (err.message.includes('ENOTFOUND') || err.message.includes('getaddrinfo'));
-      const delay = Math.min(1000 * 2 ** attempt, 8000);
-      if (isDns && attempt < 2) {
-        // First couple DNS failures — short backoff, might be transient
-        log.warn(`HL fetch network error (DNS), retry ${attempt + 1}/${MAX_RETRIES} in ${delay}ms`);
-      } else if (isDns) {
-        // Sustained DNS failure — network is down. Don't spam logs.
-        // Throw immediately so callers can handle it (REST polling backs off).
-        throw err;
-      } else {
-        const isAbort = err instanceof Error && (err.name === 'AbortError' || err.message.includes('aborted'));
-        log.warn(`HL fetch ${isAbort ? 'timeout' : 'error'}: ${err instanceof Error ? err.message : String(err)}, retry ${attempt + 1}/${MAX_RETRIES} in ${delay}ms`);
-      }
-      await new Promise(r => setTimeout(r, delay));
-      continue;
+    const wait = Math.max(restUntil - now, lastAt + GAP_MS - now, untilRoom(points, limit, now));
+    if (wait <= 0) {
+      spent.push({ at: now, points });
+      lastAt = now;
+      return;
     }
-    if (res.status !== 429) return res;
-
-    // v2.0.79: Set global cooldown so all queued requests pause too
-    const cooldownMs = Math.min(1000 * 2 ** attempt, 8000);
-    cooldownUntil = Date.now() + cooldownMs;
-    log.warn(`HL 429 for ${url.split('/').pop() ?? url}, retry ${attempt + 1}/${MAX_RETRIES} in ${cooldownMs}ms (global cooldown activated)`);
-    await new Promise(r => setTimeout(r, cooldownMs));
+    await sleep(wait);
   }
-  throw new Error(`Hyperliquid API 429 after ${MAX_RETRIES} retries`);
 }
 
-/**
- * Rate-limited fetch for NON-IDEMPOTENT Hyperliquid /exchange mutations.
- * Acquires the global rate-limit slot and enforces an AbortController timeout,
- * but NEVER blind-retries on timeout, network error, or non-429 status — so
- * callers reconcile exchange state instead of risking duplicate orders.
- */
-export async function hlExchangeFetch(
-  url: string,
-  options?: RequestInit,
-  timeoutMs: number = 15000,
-): Promise<Response> {
-  await acquire();
+/** Heavy questions stand in line, light ones pass them. */
+function turn(points: number): Promise<void> {
+  if (points <= 2) return take(points, ALL_POINTS);
+  const mine = line.then(() => take(points, DATA_POINTS));
+  line = mine.catch(() => undefined);
+  return mine;
+}
+
+async function once(url: string, options: RequestInit | undefined, timeoutMs: number): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { ...options, signal: controller.signal });
-    if (res.status === 429) {
-      cooldownUntil = Date.now() + 2000;
-      log.warn(`HL exchange 429 for ${url.split('/').pop() ?? url} — global cooldown 2000ms (no blind retry)`);
-    }
-    return res;
+    return await fetch(url, { ...options, signal: controller.signal });
   } finally {
     clearTimeout(timer);
   }
 }
 
-/**
- * Rate-limited fetch that returns parsed JSON.
- * Convenience wrapper for the common pattern: fetch → json.
- */
+const bodyOf = (options: RequestInit | undefined): unknown => {
+  try {
+    return JSON.parse(String(options?.body ?? '{}'));
+  } catch {
+    return {};
+  }
+};
+
+/** For questions: tried again when the line breaks, no answer comes or Hyperliquid is busy. */
+export async function hlRateLimitedFetch(url: string, options?: RequestInit, timeoutMs = 15_000): Promise<Response> {
+  const points = pointsOf(bodyOf(options));
+  for (let attempt = 0; attempt < MAX_TRIES; attempt++) {
+    await turn(points);
+    const wait = Math.min(1000 * 2 ** attempt, 8000);
+    try {
+      const res = await once(url, options, timeoutMs);
+      if (res.status !== 429) return res;
+      restUntil = Date.now() + wait;
+      log.warn(`Hyperliquid is busy (429), asking again in ${wait} ms`);
+    } catch (err) {
+      const said = err instanceof Error ? err.message : String(err);
+      const cause = err instanceof Error && err.cause instanceof Error ? err.cause.message : '';
+      // Without a name server there is no internet: do not try for a minute, tell the caller.
+      if (attempt >= 2 && /ENOTFOUND|EAI_AGAIN|getaddrinfo/.test(said + cause)) throw err;
+      log.warn(`Hyperliquid did not answer (${said}), asking again in ${wait} ms`);
+    }
+    await sleep(wait);
+  }
+  throw new Error(`Hyperliquid did not answer after ${MAX_TRIES} tries`);
+}
+
+/** For orders: sent exactly once. Who does not know what became of an order must look, never send it again. */
+export async function hlExchangeFetch(url: string, options?: RequestInit, timeoutMs = 15_000): Promise<Response> {
+  await take(1, Infinity);
+  const res = await once(url, options, timeoutMs);
+  if (res.status === 429) {
+    restUntil = Date.now() + 2000;
+    log.warn('Hyperliquid is busy (429); the order was not sent again');
+  }
+  return res;
+}

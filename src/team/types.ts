@@ -5,6 +5,8 @@ import type { AiFailure } from '../llm/provider-health.ts';
 /** What a market is doing now, measured from its hourly prices. */
 export type Condition = 'rising' | 'falling' | 'sideways' | 'stormy';
 
+export type Side = 'buy' | 'sell';
+
 /** Where somebody expects the price to be four hours later. */
 export type View = 'up' | 'down' | 'none';
 
