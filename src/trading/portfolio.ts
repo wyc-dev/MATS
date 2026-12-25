@@ -53,58 +53,13 @@ export function normalizeSymbol(symbol: string): string {
   return symbol.toLowerCase();
 }
 
-/**
- * v2.0.137: Detect placeholder entry-thesis strings that must NEVER be stored
- * on a position. The perSymbolConsensus sync (index.ts) forwards Meta-Agent's
- * per-cycle thesis, which can be 'N/A', 'Not applicable', 'none', or whitespace
- * when Meta-Agent didn't produce a real rationale for that symbol this cycle.
- * Storing such a placeholder would (a) wipe a frozen real thesis if the setter
- * ever allowed overwrite, and (b) make Skeptics Phase 0.5 auto-invalidate
- * ("entry thesis empty, no reasoning to evaluate") → premature force-close.
- */
+/** Words that stand where a reason should be. */
+const NO_REASON = /\b(?:n\/?a|none|null|not applicable|tbd|todo|thesis|test|momentum|hold(?:ing)?|skip|(?:no )?(?:trade|position|entry)|open(?:ing)?|clos(?:e|ing))\b/g;
+
+/** Whether a trade has no real reason. Reasons come in the owner's language, so letters count, not English words. */
 export function isThesisPlaceholder(thesis: string | undefined | null): boolean {
-  if (!thesis) return true;
-  const t = thesis.trim().toLowerCase();
-  if (t.length === 0) return true;
-  if (t === 'n/a' || t === 'na' || t === 'not applicable' || t === 'none' || t === 'null' || t === '-') return true;
-  // v2.0.221 (Fix #7): Catch LLM-generated placeholder theses that pass the old
-  // check because "thesis", "market", "win", "loss", "noise", "invalidation",
-  // "profitable" are real words with 3+ letters. These are the exact patterns
-  // the audit found in 81% of records. Match the full thesis string (after
-  // stripping timeframe labels + punctuation) against known placeholder patterns.
-  const strippedForPattern = t
-    .replace(/\[(1h|1d|4h|1w|1m|5m|15m)\s*:/g, ' ')
-    .replace(/[\[\]():,.\-—_/\\]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const PLACEHOLDER_PATTERNS = [
-    'thesis', 'market win', 'market loss', 'market win 1', 'market win 2',
-    'noise invalidation', 'profitable invalidation', 'market win 3',
-    'market loss 1', 'market loss 2', 'test', 'momentum',
-  ];
-  if (PLACEHOLDER_PATTERNS.includes(strippedForPattern)) return true;
-  // v2.0.221 (Fix #7b): Single-word theses with no numbers/edge are placeholders.
-  // A real thesis must contain at least one numeric/quantitative element (price
-  // level, percentage, edge magnitude, bps, etc.) or be multi-word. "[1h: test]"
-  // or "[1h: momentum]" are single words with no edge — not a real thesis.
-  const wordCount = strippedForPattern.split(/\s+/).filter((w) => w.length > 0).length;
-  const hasNumber = /\d/.test(strippedForPattern);
-  if (wordCount <= 2 && !hasNumber) return true;
-  // v2.0.139: catch placeholder-filled theses in the [1h: ...] [1d: ...] format
-  // (e.g. "[1h: N/A — hold] [1d: N/A — hold]"). The Meta-Agent sometimes emits
-  // this for a trade entry when it has no real timeframe rationale — it is NOT
-  // a real entry reason. Strip timeframe labels, structural punctuation, and
-  // placeholder words; if no real content (3+ letter word) remains, it's a
-  // placeholder.
-  const stripped = t
-    .replace(/\[(1h|1d|4h|1w|1m|5m|15m)\s*:/g, ' ')
-    .replace(/[\[\]():,.\-—_/\\]/g, ' ')
-    .replace(/\b(n\/a|na|hold|none|null|not applicable|tbd|todo|closing|close|position|no trade|no position|no entry|entry|open|opening|skip)\b/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (stripped.length === 0) return true;
-  if (!/[a-z]{3,}/.test(stripped)) return true;
-  return false;
+  const said = (thesis ?? '').toLowerCase().replace(/\[(?:1m|5m|15m|1h|4h|1d|1w)\s*:/g, ' ').replace(NO_REASON, ' ');
+  return (said.match(/\p{L}/gu) ?? []).length < 6;
 }
 
 /** Callback fired when a position is closed (SL/TP, reconciliation, or explicit close) */

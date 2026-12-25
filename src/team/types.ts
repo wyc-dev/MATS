@@ -1,0 +1,33 @@
+// ─── Words the team shares ───
+
+import type { AiFailure } from '../llm/provider-health.ts';
+
+/** What a market is doing now, measured from its hourly prices. */
+export type Condition = 'rising' | 'falling' | 'sideways' | 'stormy';
+
+/** Where somebody expects the price to be four hours later. */
+export type View = 'up' | 'down' | 'none';
+
+export const ANALYSTS = ['fractal_momentum_sentinel', 'onchain_whisperer', 'rbc_sentiment_analyst', 'news_reporter'] as const;
+export type Analyst = (typeof ANALYSTS)[number];
+/** Everybody whose views are measured against the price. */
+export type Judged = Analyst | 'meta_agent' | 'skeptics' | 'independent_risk_auditor';
+export type Member = Judged;
+
+export interface Opinion {
+  symbol: string;
+  view: View;
+  /** 0 to 1. */
+  strength: number;
+  why: string;
+  wrongIf: string;
+}
+
+/** What came of one question. */
+export interface Heard {
+  failure?: AiFailure;
+  /** The provider's own words about it. */
+  detail?: string;
+  model: string | null;
+  latencyMs: number;
+}
