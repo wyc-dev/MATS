@@ -1,8 +1,18 @@
 // ─── Hyper-Accelerated Cognition Protocol (HACP) ───
 // The core intelligence engine — parallel thinking, structured debate, fast consensus
 
+import { factsOf } from '../analysis/market-facts.ts';
 import { v4 as uuidv4 } from 'uuid';
 import { createLogger } from '../observability/logger.ts';
+import {
+  formatAdversarialBriefing,
+  formatCycleHeader,
+  formatDebateRoundBriefing,
+  formatFinalVerdictBriefing,
+  formatPhase1Briefing,
+  formatRiskStanceBriefing,
+  formatSkepticsBriefing,
+} from '../observability/agent-transcript.ts';
 import { getActiveProvider } from '../llm/index.ts';
 import { config } from '../config/index.ts';
 import { parseA2ASignal, formatA2ASignal } from './a2a-utils.ts';
@@ -41,6 +51,7 @@ import type { ThesisExperience } from '../evolution/thesis-experience.ts';
 import { runAdversarialDebate, buildBullPrompt, buildBearPrompt, type AdversarialResult } from './adversarial-debate.ts';
 import { buildConflictNotHoldClause, mapRatingToAction } from './rating.ts';
 import { runRiskStanceDebate, buildAggressivePrompt, buildConservativePrompt, buildNeutralPrompt, type RiskStanceResult } from './risk-stance.ts';
+import { executionClaim, unsuppliedFigures } from './reply-guard.ts';
 import { SimilarTradeRetriever, SubtleDiffAnalyzer } from '../evolution/reason-analytics.ts';
 import type { NumericEmbedProvider } from '../evolution/numeric-autoencoder.ts';
 import { computeVectorConditionalWinRate, entryDecisionCondWROptions, formatVectorConditional } from '../evolution/evolution-utils.ts';
@@ -80,6 +91,37 @@ export interface ExpAction {
 }
 
 export type HACPProgressCallback = (progress: CycleProgress) => void;
+
+/**
+ * The leader decides once after hearing everybody, and is asked a second time
+ * when the team did not agree. If the AI does not answer that second question,
+ * the first decision still stands for waiting and closing: a wish to close must
+ * not get lost. Nothing new is opened without an answer.
+ */
+export function standingDecision(answer: AgentThought, thoughts: readonly AgentThought[]): AgentThought {
+  if (!answer.metadata?.['fallback']) return answer;
+  const first = [...thoughts].reverse().find((t) => t.agentRole === 'meta_agent' && !t.metadata?.['fallback']);
+  if (!first) return answer;
+  const withoutEntry = <T extends TradingDecision | PerSymbolDecision>(d: T): T =>
+    (d.action === 'buy' || d.action === 'sell') && !('closePosition' in d && d.closePosition)
+      ? { ...d, action: 'hold', positionSizePct: 0 }
+      : d;
+  const decision = first.metadata?.['decision'] as TradingDecision | undefined;
+  const perMarket = first.metadata?.['multiSymbolDecision'] as MultiSymbolDecision | undefined;
+  return {
+    ...first,
+    metadata: {
+      ...first.metadata,
+      ...(decision && { decision: withoutEntry(decision) }),
+      ...(perMarket && {
+        multiSymbolDecision: {
+          marketTicker: withoutEntry(perMarket.marketTicker),
+          positions: perMarket.positions.map(withoutEntry),
+        } satisfies MultiSymbolDecision,
+      }),
+    },
+  };
+}
 
 export class HACPEngine {
   private readonly metaAgent: BaseAgent;
@@ -123,6 +165,7 @@ export class HACPEngine {
   private adversarialResult: AdversarialResult | null = null;
   private adversarialCommit: { side: 'buy' | 'sell'; rating: string; strength: number } | null = null;
   private riskStanceResult: RiskStanceResult | null = null;
+  private lastReplyGuard: { executionClaim: string | null; unsuppliedFigures: string[] } | null = null;
   private expActions: ExpAction[] = [];
 
   /**
@@ -722,12 +765,13 @@ export class HACPEngine {
       };
     });
 
-    log.info('🚀 HACP cycle started', {
-      agents: this.subAgents.length + 2,
-      maxRounds: this.maxRounds,
-      deadline: new Date(deadline).toISOString(),
-      positions: posCtx.length,
-    });
+    log.info(
+      formatCycleHeader(
+        this.debateSymbolFrom(marketStateDesc),
+        this.subAgents.length + 2,
+        posCtx.length,
+      ),
+    );
 
     // Emit initial progress
     this.emitProgress('thinking', this.makeAgentProgressList());
@@ -1084,9 +1128,7 @@ export class HACPEngine {
     this.emitProgress('thinking', riskProg2);
     allThoughts.push(riskThought);
 
-    log.info(`Phase 1 complete — ${allThoughts.length} thoughts generated.`, {
-      confidences: allThoughts.map((t) => `${t.agentRole.slice(0, 12)}:${t.confidence.toFixed(2)}`),
-    });
+    log.info('\n' + formatPhase1Briefing(allThoughts));
 
     // ═══════════════════════════════════════════════════
     // PHASE 1.5: Skeptics Review — challenges 5 sub-agents
@@ -1216,11 +1258,7 @@ export class HACPEngine {
         }
       }
 
-      if (skepticsOverridden) {
-        log.warn(`🚩 Skeptics overrode ${skepticsReviews.filter(r => !r.approved).length} agent(s)`);
-      } else {
-        log.info('✅ All agents approved by Skeptics.');
-      }
+      log.info('\n' + formatSkepticsBriefing(skepticsReviews));
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       log.warn(`Skeptics review failed: ${msg}. Continuing without modifications.`);
@@ -1286,6 +1324,20 @@ export class HACPEngine {
     // Build enhanced market context that includes skeptics findings + EM chain + conditional WR
     const enhancedMetaContext = `${marketStateDesc}${skepticsContextStr}${emContext ? `\n${emContext}` : ''}${metaConditionalWRBlock}`;
     const metaThought = await this.metaAgent.think(enhancedMetaContext, portfolioDesc, posCtx);
+
+    // Non-blocking reply-guard audit on Meta-Agent synthesis output
+    try {
+      const claim = executionClaim(metaThought.thought ?? '');
+      const unsupplied = unsuppliedFigures(metaThought.thought ?? '', `${enhancedMetaContext}\n${portfolioDesc}`).slice(0, 12);
+      this.lastReplyGuard = { executionClaim: claim, unsuppliedFigures: unsupplied };
+      metaThought.metadata = {
+        ...metaThought.metadata,
+        replyGuard: this.lastReplyGuard,
+      };
+      if (claim || unsupplied.length > 0) {
+        log.warn(`[reply-guard] Meta-Agent flagged: claim=${JSON.stringify(claim)} unsupplied=${unsupplied.length}`);
+      }
+    } catch { /* non-blocking telemetry */ }
 
     const metaProg2 = this.makeAgentProgressList();
     const metaIdx2 = metaProg2.findIndex(p => p.agentRole === 'meta_agent');
@@ -1744,6 +1796,7 @@ export class HACPEngine {
     if (allHold && highConviction >= allThoughts.length - 1 && !metaHasTradingMarketSignal && !(adversarialRan && this.adversarialCommit)) {
       log.info('Skipping debate: unanimous HOLD with high conviction.');
       const consensus = this.buildConsensus(allThoughts, [], true, false, undefined, currentPositions);
+      if (this.lastReplyGuard) consensus.replyGuard = this.lastReplyGuard;
       const adjustments = await this.adjustPositions(constrainedMarketDesc, currentPositions);
       return {
         consensus,
@@ -1773,7 +1826,7 @@ export class HACPEngine {
       agentThoughtMap.set(t.agentId, t);
     }
 
-    let currentContext = this.buildDebateContext(allThoughts);
+    let currentContext = factsOf(marketStateDesc) + this.buildDebateContext(allThoughts);
     // v2.0.919 (P9-hacp-adversarial): append adversarial + risk-stance block
     // (bull/bear clash, conflict-not-hold discipline, risk disagreement) so
     // Phase 2 agents weigh the strongest opposing cases, not just summaries.
@@ -1854,11 +1907,12 @@ export class HACPEngine {
           if (latestThought) {
             const updatedThought: AgentThought = {
               ...latestThought,
-              thought: `[Round ${round}] ${result.content}\n---\n${latestThought.thought}`,
+              thought: result.content,
               confidence: result.confidence,
               timestamp: Date.now(),
               metadata: {
                 ...latestThought.metadata,
+                previousThought: latestThought.thought,
                 debateRound: round,
                 debatePhase: phase,
               },
@@ -1917,8 +1971,23 @@ export class HACPEngine {
       }
 
       if (a2aParsedCount > 0) {
-        log.info(`A2A: ${a2aParsedCount}/${roundStatements.length} statements parsed as structured signals`);
+        log.debug(`A2A: ${a2aParsedCount}/${roundStatements.length} statements parsed as structured signals`);
       }
+
+      log.info(
+        '\n' +
+          formatDebateRoundBriefing(
+            round,
+            this.maxRounds,
+            phase,
+            roundStatements.map((s) => ({
+              agentRole: s.agentRole,
+              content: s.content,
+              confidence: s.confidence,
+              targetAgentRole: s.targetAgentId ? agentThoughtMap.get(s.targetAgentId)?.agentRole : undefined,
+            })),
+          ),
+      );
 
       const debateRound: DebateRound = {
         roundNumber: round,
@@ -1976,7 +2045,8 @@ export class HACPEngine {
             finalConsensus = await this.metaAgentArbitration(
               Array.from(agentThoughtMap.values()),
               debateRounds,
-              voteResults
+              voteResults,
+              factsOf(marketStateDesc),
             );
             consensusReached = true;
             break;
@@ -2018,7 +2088,8 @@ export class HACPEngine {
         finalConsensus = await this.metaAgentArbitration(
           allThoughts,
           debateRounds,
-          null
+          null,
+          factsOf(marketStateDesc),
         );
       } else {
         finalConsensus = this.buildConsensus(allThoughts, debateRounds, true, false, undefined, currentPositions);
@@ -2038,7 +2109,7 @@ export class HACPEngine {
     }
     this.emitProgress('auditing', auditProg);
 
-    const riskAudit = await this.riskAuditorAudit(finalConsensus.decision);
+    const riskAudit = await this.riskAuditorAudit(finalConsensus.decision, factsOf(marketStateDesc));
 
     // Emit audit done
     const auditProg2 = this.makeAgentProgressList();
@@ -2216,14 +2287,23 @@ export class HACPEngine {
     }
 
     const durationMs = Math.round(performance.now() - startTime);
-    log.info('✅ HACP cycle complete', {
-      decision: finalConsensus.decision.action.toUpperCase(),
-      confidence: finalConsensus.confidence.toFixed(2),
-      roundsUsed: debateRounds.length,
-      durationMs,
-      vetoed: riskAudit.veto,
-      adjustments: positionAdjustments?.length ?? 0,
-    });
+    const verdictVotes = (finalConsensus.votes ?? []).map((v) => ({ action: v.decision.action }));
+    log.info(
+      '\n' +
+        formatFinalVerdictBriefing({
+          symbol: finalConsensus.decision.symbol || this.debateSymbolFrom(marketStateDesc),
+          action: finalConsensus.decision.action,
+          confidence: finalConsensus.confidence,
+          reasoning: finalConsensus.reasoning || finalConsensus.decision.rationale || '',
+          votes: verdictVotes,
+          roundsUsed: debateRounds.length,
+          durationMs,
+          riskVetoed: riskAudit.veto,
+          riskReason: riskAudit.veto ? riskAudit.reason : undefined,
+        }),
+    );
+
+    if (this.lastReplyGuard) finalConsensus.replyGuard = this.lastReplyGuard;
 
     return {
       consensus: finalConsensus,
@@ -2298,23 +2378,28 @@ export class HACPEngine {
   private async runAdversarialForCycle(marketStateDesc: string, symbol: string): Promise<void> {
     try {
       const provider = getActiveProvider();
-      const llm = async (system: string, _user: string): Promise<string> => {
+      const llm = async (system: string, user: string): Promise<string> => {
         const r = await provider.chat({
-          messages: [{ role: 'system', content: system }],
+          messages: [
+            { role: 'system', content: system },
+            { role: 'user', content: user || 'Deliver your concise, evidence-based argument.' },
+          ],
           model: process.env['HACP_ADVERSARIAL_MODEL'] || undefined,
           temperature: 0.2,
+          responseFormat: 'text',
           timeoutMs: 45_000,
         });
         return r?.content ?? '';
       };
       const input = this.buildAdversarialInput(marketStateDesc, symbol);
-      const result = await runAdversarialDebate(llm, input, this.adversarialRounds(), 30_000);
+      const result = await runAdversarialDebate(llm, input, this.adversarialRounds(), 35_000);
       this.adversarialResult = result;
-      // Commit detection: the debate's decisive side (Bull or Bear) with a rating.
+      // Symmetric commit detection: reject non-committal / hold / abstain phrasing equally for both Bull and Bear.
+      const NON_COMMIT_RE = /\b(hold|avoid\s+(?:the\s+|a\s+)?(?:trade|position|entry|buying|selling|long|short)|stay\s+out|no\s+trade|no\s+(?:bull|bear)\s+case|not\s+(?:buying|selling|shorting))\b/i;
       const bullT = result.bullRationale.toLowerCase();
       const bearT = result.bearRationale.toLowerCase();
-      const bullStrong = bullT.length > 80 && !/(hold|avoid|stay out|no trade|not buying)/i.test(bullT);
-      const bearStrong = bearT.length > 80;
+      const bullStrong = bullT.length > 80 && !NON_COMMIT_RE.test(bullT);
+      const bearStrong = bearT.length > 80 && !NON_COMMIT_RE.test(bearT);
       if (bullStrong && !bearStrong) {
         this.adversarialCommit = { side: 'buy', rating: 'Overweight', strength: 0.6 };
       } else if (bearStrong && !bullStrong) {
@@ -2325,7 +2410,9 @@ export class HACPEngine {
       } else {
         this.adversarialCommit = null;
       }
-      log.info(`[AdversarialDebate] bull=${result.bullRationale.length}c bear=${result.bearRationale.length}c commit=${this.adversarialCommit ? this.adversarialCommit.side + '(' + this.adversarialCommit.rating + ')' : 'none'}`);
+      log.info(
+        '\n' + formatAdversarialBriefing(result.bullRationale, result.bearRationale, this.adversarialCommit),
+      );
     } catch (e) {
       log.warn(`[AdversarialDebate] skipped (non-critical): ${e instanceof Error ? e.message : String(e)}`);
       this.adversarialResult = null;
@@ -2362,18 +2449,30 @@ export class HACPEngine {
   private async runRiskStanceForCycle(marketStateDesc: string, symbol: string): Promise<void> {
     try {
       const provider = getActiveProvider();
-      const llm = async (system: string, _user: string): Promise<string> => {
+      const llm = async (system: string, user: string): Promise<string> => {
         const r = await provider.chat({
-          messages: [{ role: 'system', content: system }],
+          messages: [
+            { role: 'system', content: system },
+            { role: 'user', content: user || 'Deliver your concise, evidence-based risk assessment.' },
+          ],
           model: process.env['HACP_ADVERSARIAL_MODEL'] || undefined,
           temperature: 0.2,
+          responseFormat: 'text',
           timeoutMs: 45_000,
         });
         return r?.content ?? '';
       };
       const input = { symbol, tradePlan: marketStateDesc.slice(0, 2500), analystContext: marketStateDesc.slice(0, 4000) };
-      this.riskStanceResult = await runRiskStanceDebate(llm, input, 1, 30_000);
-      log.info(`[RiskStance] disagreement=${this.riskStanceResult.disagreement} aggressive=${this.riskStanceResult.aggressive.length}c conservative=${this.riskStanceResult.conservative.length}c neutral=${this.riskStanceResult.neutral.length}c`);
+      this.riskStanceResult = await runRiskStanceDebate(llm, input, 1, 35_000);
+      log.info(
+        '\n' +
+          formatRiskStanceBriefing(
+            this.riskStanceResult.aggressive,
+            this.riskStanceResult.neutral,
+            this.riskStanceResult.conservative,
+            this.riskStanceResult.disagreement,
+          ),
+      );
     } catch (e) {
       log.warn(`[RiskStance] skipped (non-critical): ${e instanceof Error ? e.message : String(e)}`);
       this.riskStanceResult = null;
@@ -2828,16 +2927,21 @@ export class HACPEngine {
   private async metaAgentArbitration(
     thoughts: AgentThought[],
     rounds: DebateRound[],
-    votes: Vote[] | null
+    votes: Vote[] | null,
+    marketFacts: string,
   ): Promise<ConsensusResult> {
     // Meta-agent makes final decision
     log.info('Meta-Agent performing final arbitration...');
 
     const context = this.buildDebateContext(thoughts);
-    const metaDecision = await this.metaAgent.think(
-      `Meta-Agent Arbitration Required.\n\n${context}`,
+    const answer = await this.metaAgent.think(
+      `Meta-Agent Arbitration Required.\n\n${marketFacts}${context}`,
       'Final arbitration context.'
     );
+    const metaDecision = standingDecision(answer, thoughts);
+    if (metaDecision !== answer) {
+      log.warn('Meta-Agent did not answer the arbitration: its decision from earlier in this look stands, without new entries.');
+    }
 
     const decision = normalizeDecision((metaDecision.metadata?.['decision'] as TradingDecision | undefined) ?? undefined);
 
@@ -2886,7 +2990,8 @@ export class HACPEngine {
   }
 
   private async riskAuditorAudit(
-    decision: TradingDecision
+    decision: TradingDecision,
+    marketFacts: string,
   ): Promise<{ veto: boolean; reason: string; adjustedPrice?: number; adjustedStopLossPct?: number; adjustedTakeProfitPct?: number; adjustedPositionSizePct?: number }> {
     try {
       // Build recent-trade-pattern context for choppy-market detection.
@@ -2928,10 +3033,11 @@ export class HACPEngine {
           },
           {
             role: 'user',
-            content: `Audit this trading decision:\n${JSON.stringify(decision, null, 2)}\n\n${tradePattern}\n\n${cooldownPromptSection}\n\nIf the recent trade pattern shows a choppy/whipsaw market (frequent reversals + net losses), strongly consider vetoing new entries OR narrowing TP/SL to the range edges + reducing position size (choppy markets have low win rates — smaller size limits per-trade loss). If profitable/trending, you may widen TP to let profits run. Set adjusted* fields only if you want to override the decision.`,
+            content: `Audit this trading decision:\n${JSON.stringify(decision, null, 2)}\n\n${marketFacts}\n${tradePattern}\n\n${cooldownPromptSection}\n\nIf the recent trade pattern shows a choppy/whipsaw market (frequent reversals + net losses), strongly consider vetoing new entries OR narrowing TP/SL to the range edges + reducing position size (choppy markets have low win rates — smaller size limits per-trade loss). If profitable/trending, you may widen TP to let profits run. Set adjusted* fields only if you want to override the decision.`,
           },
         ],
         temperature: 0.05,
+        agentRole: 'independent_risk_auditor',
         model: this.riskAuditor.resolveModel(),
         // Risk audit is a focused veto check — cap at 30s so a stalled
         // provider cannot block the HACP cycle past its deadline.

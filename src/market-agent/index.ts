@@ -5,11 +5,11 @@
 
 import { createLogger } from '../observability/logger.ts';
 import { config } from '../config/index.ts';
-import { HLRateLimiter } from './hl-rate-limiter.ts';
 import { hlRateLimitedFetch } from '../utils/hl-global-limiter.ts';
 import { setHLFetchFn } from '../analysis/support-resistance.ts';
 import { setHLFetchFnForATR } from '../analysis/atr.ts';
 import { loadMarketAgentConfig, saveMarketAgentConfig } from '../evolution/persistence.ts';
+import { feeRateOfMarket, rememberFeeRates } from '../trading/cost-model.ts';
 import type {
   MarketAgentConfig,
   TopVolumePair,
@@ -17,7 +17,9 @@ import type {
   TradeMode,
   ExchangeType,
   HyperliquidAssetType,
+  RiskLevel,
   RiskProfile,
+  TradingWay,
 } from '../types/index.ts';
 
 const log = createLogger({ phase: 'market-agent' });
@@ -29,13 +31,85 @@ const DEFAULT_CONFIG: MarketAgentConfig = {
   exchange: 'hyperliquid',
   selectedSymbol: '',
   hyperliquidAssetType: 'crypto_perps',
+  risk: 'balanced',
   positionSizePct: 0.10,
-  maxPortionPct: 0.20,
-  leverage: 10,
+  maxPortionPct: 0.30,
+  leverage: 3,
   cyclePeriodMinutes: 5,
   riskProfile: 'moderate',
   updatedAt: Date.now(),
 };
+
+/** One choice for the amounts: money per trade, how much of it is borrowed, and how much may be in use at once. */
+export const RISK_LEVELS: Record<RiskLevel, { positionSizePct: number; leverage: number; maxPortionPct: number; trend: number }> = {
+  calm: { positionSizePct: 0.05, leverage: 2, maxPortionPct: 0.2, trend: 0.5 },
+  balanced: { positionSizePct: 0.1, leverage: 3, maxPortionPct: 0.3, trend: 1 },
+  bold: { positionSizePct: 0.2, leverage: 5, maxPortionPct: 0.5, trend: 1.5 },
+};
+
+// ─── The markets a user can pick ───
+
+type HyperliquidMarkets = [
+  { universe: Array<{ name: string; isDelisted?: boolean; deployerFeeScale?: string; growthMode?: string }> },
+  Array<{
+    markPx?: string | null;
+    prevDayPx?: string | null;
+    dayNtlVlm?: string | null;
+    funding?: string | null;
+    midPx?: string | null;
+    /** What an order of normal size would get: selling, buying. */
+    impactPxs?: string[] | null;
+  } | null>,
+];
+
+function spreadOf(market: HyperliquidMarkets[1][number] | undefined): number | null {
+  const [sell, buy] = (market?.impactPxs ?? []).map(Number);
+  const middle = Number(market?.midPx);
+  return sell && buy && middle > 0 && buy >= sell ? (buy - sell) / middle : null;
+}
+
+type MarketNote = [string, { category?: string; keywords?: string[] }];
+
+const CATEGORY_NAMES: Record<string, string> = {
+  crypto: 'crypto',
+  stocks: 'stocks',
+  stock: 'stocks',
+  preipo: 'stocks',
+  indices: 'indices',
+  commodities: 'commodities',
+  fx: 'fx',
+  rates: 'fx',
+};
+
+export function listTradableMarkets(
+  exchanges: readonly HyperliquidMarkets[],
+  notes: readonly MarketNote[],
+): AllSymbolEntry[] {
+  const noteOf = new Map(notes);
+  const entries: AllSymbolEntry[] = [];
+  exchanges.forEach(([{ universe }, contexts], dex) => {
+    universe.forEach((market, i) => {
+      const price = Number(contexts[i]?.markPx);
+      if (market.isDelisted || !(price > 0)) return;
+      const before = Number(contexts[i]?.prevDayPx);
+      const symbol = market.name;
+      entries.push({
+        symbol,
+        name: symbol.slice(symbol.indexOf(':') + 1),
+        category: dex === 0 ? 'crypto' : (CATEGORY_NAMES[noteOf.get(symbol)?.category?.toLowerCase() ?? ''] ?? 'other'),
+        keywords: noteOf.get(symbol)?.keywords ?? [],
+        dex,
+        price,
+        priceChangePercent: before > 0 ? ((price - before) / before) * 100 : 0,
+        volume24h: Number(contexts[i]?.dayNtlVlm) || 0,
+        funding: contexts[i]?.funding ? Number(contexts[i]?.funding) : null,
+        spreadPct: spreadOf(contexts[i]),
+        feeRate: feeRateOfMarket(market),
+      });
+    });
+  });
+  return entries.sort((a, b) => b.volume24h - a.volume24h || a.name.localeCompare(b.name));
+}
 
 // ─── Market Agent Class ───
 
@@ -53,8 +127,6 @@ export class MarketAgent {
    * setSelectedSymbol('') or setTradeMode() (mode change resets selection).
    */
   private manualSymbolLock = false;
-  /** HL rate limiter (8 tokens, 3s refill) shared across all calls */
-  private static hlLimiter = new HLRateLimiter(8, 3_000);
   /** Cache for allPerpMetas + perpCategories (rarely changes) */
   private static metaCache: { metas: unknown; categories: unknown; ts: number } | null = null;
   private static readonly META_CACHE_TTL = 300_000; // 5 min
@@ -100,6 +172,9 @@ export class MarketAgent {
 
   // Callbacks for when the selected symbol changes
   private onSymbolChange: ((symbol: string) => void) | null = null;
+  private static marketListCache: { entries: AllSymbolEntry[]; ts: number } | null = null;
+  private static readonly MARKET_LIST_TTL = 10_000;
+
   // Callback for when topPairs are updated (e.g. background scan completed)
   private onPairsUpdated: (() => void) | null = null;
 
@@ -107,7 +182,7 @@ export class MarketAgent {
     // v2.0.78: Load saved config from disk so user settings survive restarts.
     const saved = loadMarketAgentConfig();
     if (saved) {
-      this.config = { ...this.config, ...saved };
+      this.config = { ...this.config, risk: undefined, ...saved };
       log.info('Market Agent initialized (config restored from disk)', {
         tradeMode: this.config.tradeMode,
         exchange: this.config.exchange,
@@ -152,92 +227,37 @@ export class MarketAgent {
     return this.topPairs;
   }
 
-  /** FAST symbol universe — returns all selectable markets (name + category)
-   *  from cached metadata ONLY, with NO volume/price scan. This lets the admin
-   *  pick trading markets instantly without waiting for the DEX 1-8 background
-   *  volume scan that `fetchTopPairs` triggers. Uses the 5-min metaCache; on a
-   *  cache miss it fetches just `allPerpMetas` + `perpCategories` (2 REST calls,
-   *  no per-asset volume) then returns. Results are filtered by the current
-   *  `hyperliquidAssetType` so the picker only shows relevant markets. */
+  /**
+   * Every market the user can pick, busiest first, with its live price.
+   *
+   * Only the two exchanges the order code can trade and watch are listed: the
+   * main one (crypto) and `xyz` (shares, indices, commodities, currencies).
+   * Closed (delisted) markets are left out: nothing can ever be traded there.
+   */
   async getAllSymbols(): Promise<AllSymbolEntry[]> {
-    const hlFetch = async (body: object): Promise<Response> => {
-      return hlRateLimitedFetch('https://api.hyperliquid.xyz/info', {
+    const now = Date.now();
+    const cached = MarketAgent.marketListCache;
+    if (cached && now - cached.ts < MarketAgent.MARKET_LIST_TTL) return cached.entries;
+
+    const ask = async <T>(body: object): Promise<T> => {
+      const res = await hlRateLimitedFetch('https://api.hyperliquid.xyz/info', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
+      if (!res.ok) throw new Error(`Hyperliquid answered ${res.status}`);
+      return (await res.json()) as T;
     };
-
-    // ── Ensure metadata cache is fresh (5-min TTL) ──
-    let allMetas: Array<{ universe: Array<{ name: string; szDecimals: number }> }>;
-    let categories: Array<[string, string]>;
-    const now = Date.now();
-    if (MarketAgent.metaCache && now - MarketAgent.metaCache.ts < MarketAgent.META_CACHE_TTL) {
-      allMetas = MarketAgent.metaCache.metas as typeof allMetas;
-      categories = MarketAgent.metaCache.categories as typeof categories;
-    } else {
-      const [metaRes, catRes] = await Promise.all([
-        hlFetch({ type: 'allPerpMetas' }),
-        hlFetch({ type: 'perpCategories' }),
-      ]);
-      if (!metaRes.ok) throw new Error(`allPerpMetas returned ${metaRes.status}`);
-      allMetas = await metaRes.json() as typeof allMetas;
-      categories = catRes.ok ? await catRes.json() as typeof categories : [];
-      MarketAgent.metaCache = { metas: allMetas, categories, ts: now };
-    }
-
-    // ── Build category lookup: bareName → category, prefixedSymbol → category ──
-    const catMap = new Map<string, string>();      // keyed by prefixed symbol OR bare name
-    const bareCat = new Map<string, string>();     // keyed by bare name only
-    for (const [asset, cat] of categories) {
-      catMap.set(asset, cat);
-      const bare = asset.includes(':') ? asset.split(':').slice(1).join(':') : asset;
-      bareCat.set(bare, cat);
-    }
-
-    // ── Build the symbol universe across all DEXs ──
-    const entries: AllSymbolEntry[] = [];
-    const seen = new Set<string>();  // dedup by tradeable symbol
-    for (let d = 0; d < allMetas.length; d++) {
-      const dex = d;
-      for (const u of allMetas[d]!.universe) {
-        const bareName = u.name;
-        // DEX 0 = bare symbol (BTC); DEX 1-8 = prefixed (find the prefixed key in catMap)
-        let symbol = bareName;
-        if (dex > 0) {
-          for (const [catKey] of catMap) {
-            if (catKey.endsWith(':' + bareName)) { symbol = catKey; break; }
-          }
-        }
-        if (seen.has(symbol)) continue;
-        seen.add(symbol);
-        const category = catMap.get(symbol) ?? bareCat.get(bareName) ?? 'unknown';
-        entries.push({ symbol, name: bareName, category, dex });
-      }
-    }
-
-    // ── Filter by current asset type (mirrors filterHyperliquidPairs) ──
-    const assetType = this.config.hyperliquidAssetType ?? 'crypto_perps';
-    const filtered = entries.filter(e => {
-      switch (assetType) {
-        case 'crypto_perps':
-          if (!e.symbol.includes(':')) return true;  // DEX 0 bare = crypto
-          return e.category === 'crypto';
-        case 'tradfi':
-          return ['indices', 'stocks', 'commodities', 'FX', 'fx', 'preipo'].includes(e.category);
-        case 'indices':   return e.category === 'indices';
-        case 'stocks':    return e.category === 'stocks';
-        case 'commodities': return e.category === 'commodities';
-        case 'fx':        return e.category === 'FX' || e.category === 'fx';
-        default:          return true;
-      }
-    });
-
-    // Sort: DEX 0 first (real perps), then by name for stable ordering.
-    filtered.sort((a, b) =>
-      a.dex - b.dex || a.symbol.localeCompare(b.symbol)
-    );
-    return filtered;
+    const [main, xyz, notes] = await Promise.all([
+      ask<HyperliquidMarkets>({ type: 'metaAndAssetCtxs' }),
+      ask<HyperliquidMarkets>({ type: 'metaAndAssetCtxs', dex: 'xyz' }),
+      // Without the notes (category, words to search for) the markets can still be picked.
+      ask<MarketNote[]>({ type: 'perpConciseAnnotations' }).catch(() => []),
+    ]);
+    const entries = listTradableMarkets([main, xyz], notes);
+    rememberFeeRates(entries);
+    MarketAgent.marketListCache = { entries, ts: now };
+    return entries;
   }
 
   /** Returns the timestamp (ms epoch) of the last successful REST fetch */
@@ -323,16 +343,40 @@ export class MarketAgent {
     const maxPct = this.config.maxPortionPct ?? 0.20;
     const clamped = Math.max(0.01, Math.min(maxPct, pct));
     if (Math.abs(this.config.positionSizePct - clamped) < 0.001) return;
+    this.config.risk = undefined;
     this.config.positionSizePct = clamped;
     this.config.updatedAt = Date.now();
     this.persistConfig();
     log.info(`Position size changed: ${(clamped * 100).toFixed(1)}%`);
   }
 
+  getWay(): TradingWay {
+    return this.config.way ?? 'ai';
+  }
+
+  setWay(way: TradingWay): void {
+    this.config = { ...this.config, way, updatedAt: Date.now() };
+    this.persistConfig();
+    log.info(`Way of trading: ${way === 'trend' ? 'with the long trend' : 'the AI team'}`);
+  }
+
+  setRisk(risk: RiskLevel): void {
+    const { positionSizePct, leverage, maxPortionPct } = RISK_LEVELS[risk];
+    this.config = { ...this.config, risk, positionSizePct, leverage, maxPortionPct, updatedAt: Date.now() };
+    this.persistConfig();
+    log.info(`Amounts: ${risk}`);
+  }
+
+  /** How boldly the long-trend rule sizes its trades. Amounts set by hand do not reach it. */
+  getTrendBoldness(): number {
+    return RISK_LEVELS[this.config.risk ?? 'balanced'].trend;
+  }
+
   /** v2.0.XX: Set max portion of balance for all positions combined (10%-50%). */
   setMaxPortionPct(pct: number): void {
     const clamped = Math.max(0.10, Math.min(1.00, pct));
     if (Math.abs(this.config.maxPortionPct - clamped) < 0.001) return;
+    this.config.risk = undefined;
     this.config.maxPortionPct = clamped;
     this.config.updatedAt = Date.now();
     // If current position size exceeds the new max, clamp it down
@@ -347,6 +391,7 @@ export class MarketAgent {
   setLeverage(lev: number): void {
     const clamped = Math.max(1, Math.min(10, Math.round(lev)));
     if (this.config.leverage === clamped) return;
+    this.config.risk = undefined;
     this.config.leverage = clamped;
     this.config.updatedAt = Date.now();
     this.persistConfig();
@@ -354,7 +399,7 @@ export class MarketAgent {
   }
 
   setCyclePeriodMinutes(minutes: number): void {
-    const clamped = Math.max(1, Math.min(10, Math.round(minutes)));
+    const clamped = Math.max(1, Math.min(60, Math.round(minutes)));
     if (this.config.cyclePeriodMinutes === clamped) return;
     this.config.cyclePeriodMinutes = clamped;
     this.config.updatedAt = Date.now();

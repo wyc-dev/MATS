@@ -44,33 +44,33 @@ export class RiskEngine {
       });
     }
 
-    // 2. Check daily loss (v2.0.23: only on actual loss, not accumulated profit)
-    const dailyLossPct = portfolio.dailyPnl < 0 ? Math.abs(portfolio.dailyPnl) / portfolio.totalEquity : 0;
-    if (dailyLossPct >= this.limits.dailyLossLimitPct) {
+    // 2. Check daily loss (fail closed when equity <= 0 — never divide by zero)
+    if (!Number.isFinite(portfolio.totalEquity) || portfolio.totalEquity <= 0) {
       concerns.push({
         type: 'daily_loss_exceeded',
         severity: 'critical',
-        description: `Daily loss ${(dailyLossPct * 100).toFixed(1)}% exceeds limit ${(this.limits.dailyLossLimitPct * 100).toFixed(1)}%`,
-        mitigation: 'No new trades today. Reassess tomorrow.',
+        description: `Portfolio equity ${String(portfolio.totalEquity)} is non-positive — refusing new trades`,
+        mitigation: 'Restore valid positive equity before placing any new orders.',
       });
+    } else {
+      const dailyLossPct = portfolio.dailyPnl < 0 ? Math.abs(portfolio.dailyPnl) / portfolio.totalEquity : 0;
+      if (dailyLossPct >= this.limits.dailyLossLimitPct) {
+        concerns.push({
+          type: 'daily_loss_exceeded',
+          severity: 'critical',
+          description: `Daily loss ${(dailyLossPct * 100).toFixed(1)}% exceeds limit ${(this.limits.dailyLossLimitPct * 100).toFixed(1)}%`,
+          mitigation: 'No new trades today. Reassess tomorrow.',
+        });
+      }
     }
 
-    // 3. Check position size
-    // v2.0.41: Position size is controlled by Market Agent (UI slider) +
-    // HACP Phase 4.5 override. Risk Engine no longer vetoes on size —
-    // it only warns. The actual size enforcement is in HACP Phase 4.5.
-    //
-    // ⚠️ MAINTENANCE NOTE: If you re-add position size veto here, you MUST
-    // update this comment and ensure it doesn't conflict with HACP Phase 4.5
-    // (which overrides positionSizePct to Market Agent's value AFTER the
-    // Risk Auditor runs). A veto here would block trades the user explicitly
-    // configured via the Market Agent UI slider.
+    // 3. Check position size — enforce deterministic ceiling (mark high above 1.5x limit)
     if (positionSizePct > this.limits.maxPositionSizePct) {
       concerns.push({
         type: 'position_size_too_large',
-        severity: 'medium', // downgraded from 'high' — no longer blocks trade
-        description: `Position size ${(positionSizePct * 100).toFixed(1)}% exceeds recommended max ${(this.limits.maxPositionSizePct * 100).toFixed(1)}%`,
-        mitigation: `Market Agent controls size — consider reducing via UI slider`,
+        severity: positionSizePct > this.limits.maxPositionSizePct * 1.5 ? 'high' : 'medium',
+        description: `Position size ${(positionSizePct * 100).toFixed(1)}% exceeds max ${(this.limits.maxPositionSizePct * 100).toFixed(1)}%`,
+        mitigation: `Clamped to maxPositionSizePct (${(this.limits.maxPositionSizePct * 100).toFixed(1)}%).`,
       });
     }
 
@@ -84,20 +84,22 @@ export class RiskEngine {
       });
     }
 
-    // 5. Check correlation / concentration
-    const currentPositions = Array.from(portfolio.positions.values());
-    const directionalExposure = currentPositions.reduce(
-      (sum, pos) => sum + pos.quantity * pos.currentPrice * (pos.side === 'buy' ? 1 : -1),
-      0
-    );
-    const exposurePct = Math.abs(directionalExposure) / portfolio.totalEquity;
-    if (exposurePct > this.limits.maxCorrelatedExposure) {
-      concerns.push({
-        type: 'correlation_risk',
-        severity: 'medium',
-        description: `Directional exposure ${(exposurePct * 100).toFixed(1)}% exceeds ${(this.limits.maxCorrelatedExposure * 100).toFixed(1)}%`,
-        mitigation: 'Hedge or reduce existing positions before adding new ones.',
-      });
+    // 5. Check correlation / concentration (skip division when equity <= 0; already critical above)
+    if (Number.isFinite(portfolio.totalEquity) && portfolio.totalEquity > 0) {
+      const currentPositions = Array.from(portfolio.positions.values());
+      const directionalExposure = currentPositions.reduce(
+        (sum, pos) => sum + pos.quantity * pos.currentPrice * (pos.side === 'buy' ? 1 : -1),
+        0
+      );
+      const exposurePct = Math.abs(directionalExposure) / portfolio.totalEquity;
+      if (exposurePct > this.limits.maxCorrelatedExposure) {
+        concerns.push({
+          type: 'correlation_risk',
+          severity: 'medium',
+          description: `Directional exposure ${(exposurePct * 100).toFixed(1)}% exceeds ${(this.limits.maxCorrelatedExposure * 100).toFixed(1)}%`,
+          mitigation: 'Hedge or reduce existing positions before adding new ones.',
+        });
+      }
     }
 
     // Calculate risk score
@@ -108,14 +110,12 @@ export class RiskEngine {
     const highConcerns = concerns.filter((c) => c.severity === 'high');
     const allowed = criticalConcerns.length === 0 && highConcerns.length <= 1;
 
-    // Adjust position size based on concerns
-    // v2.0.41: No longer clamps to maxPositionSizePct — Market Agent controls size.
-    // Only volatility-based 50% reduction remains (Risk Auditor can also reduce).
-    let adjustedSize = positionSizePct;
+    // Adjust position size deterministically: clamp to maxPositionSizePct,
+    // then apply volatility-based 50% reduction when volatility is elevated.
+    let adjustedSize = Math.min(positionSizePct, this.limits.maxPositionSizePct);
     if (concerns.some((c) => c.type === 'volatility_risk')) {
       adjustedSize *= 0.5;
     }
-    // v2.0.41: Removed position_size_too_large clamp — Market Agent controls size
     if (adjustedSize !== positionSizePct) {
       log.info(`Position size adjusted: ${(positionSizePct * 100).toFixed(1)}% → ${(adjustedSize * 100).toFixed(1)}%`);
     }
@@ -154,11 +154,16 @@ export class RiskEngine {
     const riskPct = baseRiskPct * volAdjustment * confAdjustment;
     const riskAmount = equity * riskPct;
     const priceRisk = Math.abs(entryPrice - stopLossPrice) / entryPrice;
-    const quantity = priceRisk > 0 ? riskAmount / (entryPrice * priceRisk) : 0;
+    const rawQuantity = equity > 0 && entryPrice > 0 && priceRisk > 0
+      ? riskAmount / (entryPrice * priceRisk)
+      : 0;
+    const maxNotional = equity > 0 ? equity * Math.max(0, this.limits.maxLeverage) : 0;
+    const maxQuantityByLeverage = entryPrice > 0 ? maxNotional / entryPrice : 0;
+    const quantity = Math.min(Math.max(0, rawQuantity), maxQuantityByLeverage);
 
     return {
-      quantity: Math.max(0, quantity),
-      riskAmount,
+      quantity,
+      riskAmount: quantity * entryPrice * priceRisk,
       riskPct,
     };
   }

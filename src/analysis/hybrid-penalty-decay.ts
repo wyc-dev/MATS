@@ -46,6 +46,7 @@
 
 import { createLogger } from '../observability/logger.ts';
 import * as fs from 'node:fs';
+import { atomicWriteFileSafe } from '../utils/concurrency.ts';
 
 const log = createLogger({ phase: 'hybrid-penalty-decay' });
 
@@ -528,9 +529,7 @@ export class HybridPenaltyDecayTracker {
         };
       }
       const file: DecayStateFile = { version: 2, savedAt: Date.now(), symbols };
-      const tmp = `${this.path}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(file), 'utf-8');
-      fs.renameSync(tmp, this.path);
+      atomicWriteFileSafe(this.path, JSON.stringify(file));
     } catch (err) {
       log.warn(`[hybrid-decay] save failed: ${err instanceof Error ? err.message : String(err)}`);
     }

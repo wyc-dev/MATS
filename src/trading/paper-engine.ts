@@ -4,6 +4,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { createLogger } from '../observability/logger.ts';
 import { PortfolioTracker } from './portfolio.ts';
+import { computeSLTP, safeLeverage, setFirstStops } from './position-utils.ts';
 import { RiskEngine } from '../risk/engine.ts';
 import type { Order, OrderSide, OrderStatus, Ticker, TradingDecision, TradeRecord, EntryFeatures } from '../types/index.ts';
 
@@ -305,18 +306,21 @@ export class PaperTradingEngine {
     const portfolio = this.portfolio.getPortfolio();
     let totalMarginExposure = 0;
     for (const [, pos] of portfolio.positions) {
-      totalMarginExposure += pos.quantity * pos.averageEntryPrice; // margin, not notional
+      totalMarginExposure += (pos.quantity * pos.averageEntryPrice) / safeLeverage(pos.leverage);
     }
-    const newMargin = effectiveQuantity * price; // margin for the new position
+    // The deposit, counted the same way as for real trades (trading-manager.ts),
+    // so that practice shows what real trading would do.
+    const newLeverage = safeLeverage(decision.leverage ?? 1);
+    const newMargin = (effectiveQuantity * price) / newLeverage;
     const totalMarginAfter = totalMarginExposure + newMargin;
     // v2.0.XX: Use configurable maxPortionPct instead of hardcoded 0.20
-    const maxMargin = portfolio.balance * this.maxPortionPct;
+    const maxMargin = equity * this.maxPortionPct;
 
-    if (totalMarginAfter > maxMargin) {
+    if (totalMarginAfter > maxMargin && !decision.exact) {
       // Try to scale down the new position to fit within limit
       const allowedNewMargin = Math.max(0, maxMargin - totalMarginExposure);
       if (allowedNewMargin > 0) {
-        const scaledQuantity = allowedNewMargin / price;
+        const scaledQuantity = (allowedNewMargin * newLeverage) / price;
         // Re-apply the HL min notional floor after scaling down — if the
         // scaled-down order is below min, floor it back up (the 20% margin
         // cap is a soft guard; HL min notional is a hard exchange requirement).
@@ -324,10 +328,10 @@ export class PaperTradingEngine {
         const finalScaled = scaledNotional < HL_MIN_NOTIONAL_USD && (decision.action === 'buy' || decision.action === 'sell')
           ? HL_MIN_NOTIONAL_USD / price
           : scaledQuantity;
-        log.info(`Position scaled down: ${effectiveQuantity.toFixed(6)} → ${finalScaled.toFixed(6)} (cumulative margin ${((totalMarginAfter / portfolio.balance) * 100).toFixed(1)}% > 20%)`);
+        log.info(`Position scaled down: ${effectiveQuantity.toFixed(6)} → ${finalScaled.toFixed(6)} (cumulative margin ${((totalMarginAfter / equity) * 100).toFixed(1)}% > ${(this.maxPortionPct * 100).toFixed(0)}%)`);
         return [await this.executeOrder(decision, finalScaled, price, entryData)];
       } else {
-        const err = `Cumulative margin $${totalMarginAfter.toFixed(2)} exceeds ${(this.maxPortionPct * 100).toFixed(0)}% of balance $${portfolio.balance.toFixed(2)}. Cannot open new position.`;
+        const err = `Cumulative margin $${totalMarginAfter.toFixed(2)} exceeds ${(this.maxPortionPct * 100).toFixed(0)}% of the account $${equity.toFixed(2)}. Cannot open new position.`;
         log.warn(err);
         return [{ order: this.createRejectedOrder(decision, err), error: err }];
       }
@@ -430,14 +434,14 @@ export class PaperTradingEngine {
             this.portfolio.closePosition(safeSymbol, price);
           }
         }
-        this.portfolio.openPosition(order, price, decision.leverage ?? 1, decision.entryThesis, entryData);
+        this.openPosition(order, price, decision, entryData);
       } else if (decision.action === 'sell') {
         // Close long position
         if (this.portfolio.hasPosition(safeSymbol)) {
           this.portfolio.closePosition(safeSymbol, price);
         } else {
           // Open short position (paper)
-          this.portfolio.openPosition(order, price, decision.leverage ?? 1, decision.entryThesis, entryData);
+          this.openPosition(order, price, decision, entryData);
         }
       }
     } catch (err) {
@@ -452,6 +456,11 @@ export class PaperTradingEngine {
     const lastTrade = this.trades.length > 0 ? this.trades[this.trades.length - 1] : undefined;
 
     return { order, trade: lastTrade };
+  }
+
+  private openPosition(order: Order, price: number, decision: TradingDecision, entryData?: EntryFeatures): void {
+    const position = this.portfolio.openPosition(order, price, decision.leverage ?? 1, decision.entryThesis, entryData);
+    if (decision.exact) setFirstStops(position, computeSLTP(position.averageEntryPrice, order.side, decision.stopLossPct, decision.takeProfitPct));
   }
 
   private createRejectedOrder(decision: TradingDecision, reason: string): Order {

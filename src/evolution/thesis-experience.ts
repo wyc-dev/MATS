@@ -3,7 +3,7 @@
 // and at open time queries the memory to compute a history-weighted P(win) verdict
 // for Skeptics Phase 1.8a.
 //
-// Blueprint: /Users/y.c./Downloads/EXP_core_plan.md (556 lines, 15 confirmed decisions).
+// Blueprint: internal EXP_core_plan.md (556 lines, 15 confirmed decisions).
 // Decisions honoured:
 //   Q1  MiniLM (384-dim, transformers.js)              §4
 //   Q2  直出 = skip 1.8b; conviction/risk still run    §8.5

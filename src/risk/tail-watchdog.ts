@@ -202,6 +202,9 @@ export class TailWatchdog {
     const timeAdvanced = advanceByTime(w, safeTs);
     const next = advanceWatch(timeAdvanced, pnlPct, safeTs);
     this.watches.set(symbol, next);
+    // It is in the closed trades as well: without this the next start counted it a second time, and one loss
+    // became two, which locks the market.
+    this.seededUntil = Math.max(this.seededUntil, safeTs);
     return statusOf(symbol, next, safeTs);
   }
 

@@ -1,45 +1,23 @@
-FROM node:20-alpine AS builder
+# MATS in a container, for a computer that is always on.
+# Signing in with Google, ChatGPT or Claude is not possible in here: use an API
+# key, or Ollama on the computer around it.
 
+FROM node:22-slim AS build
 WORKDIR /app
-
-# Install dependencies
 COPY package*.json ./
-COPY ui/package*.json ./ui/
-RUN npm ci
-RUN cd ui && npm ci
-
-# Copy source
+COPY ui/package*.json ui/
+RUN npm ci --no-audit --no-fund && npm --prefix ui ci --no-audit --no-fund
 COPY . .
+RUN npm run build
 
-# Build UI
-RUN cd ui && npm run build
-
-# Verify typecheck passes
-RUN npx tsc --noEmit
-
-# Production image
-FROM node:20-alpine
-
+FROM node:22-slim
 WORKDIR /app
-
-# Install curl for healthcheck + tsx for TypeScript runtime
-RUN apk add --no-cache curl
-
-# Copy from builder
-COPY --from=builder /app/package*.json ./
-COPY --from=builder /app/node_modules ./node_modules
-COPY --from=builder /app/src ./src
-COPY --from=builder /app/tsconfig.json ./
-COPY --from=builder /app/ui/dist ./ui/dist
-COPY --from=builder /app/data ./data
-COPY --from=builder /app/.env.example ./.env
-
-# Expose API port
+ENV NODE_ENV=production
+COPY --from=build /app/package.json /app/tsconfig.json ./
+COPY --from=build /app/node_modules node_modules
+COPY --from=build /app/src src
+COPY --from=build /app/ui/dist ui/dist
 EXPOSE 3456
-
-# Healthcheck
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-  CMD curl -f http://localhost:3456/api/status || exit 1
-
-# Use tsx for TypeScript runtime (imports use .ts extensions)
-CMD ["npx", "tsx", "src/index.ts"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s \
+  CMD node -e "fetch('http://localhost:3456/api/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+CMD ["node", "--import", "tsx", "src/index.ts"]

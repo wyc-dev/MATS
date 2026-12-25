@@ -5,7 +5,7 @@
 
 import { v4 as uuidv4 } from 'uuid';
 import { createLogger } from '../observability/logger.ts';
-import type { TradingDecision, MarketRegime } from '../types/index.ts';
+import type { TradingDecision, MarketRegime, TradeRecord } from '../types/index.ts';
 import { edgeConfig } from '../edge/edge-config.ts';
 import { getSharedArchive } from './trade-history-archive.ts';
 
@@ -37,7 +37,7 @@ export interface TradeHistoryEntry {
   /** v2.0.139: How the position was closed — thesis_invalidation losses are
    *  excluded from the conviction-gate winRate so the gate only tightens on
    *  real market-risk losses (SL hit), not thesis-system force-closes. */
-  closeReason?: 'sl_tp' | 'tp_hit' | 'consensus' | 'consensus_reversal' | 'manual' | 'reconciliation' | 'exchange_closed' | 'thesis_invalidation' | 'exit_price_lock' | 'regime_reversal_lock' | 'reversal_point' | 'reversal_point_exit' | 'profit_lock';
+  closeReason?: TradeRecord['closeReason'];
 }
 
 /**

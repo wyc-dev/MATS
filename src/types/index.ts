@@ -167,6 +167,11 @@ export interface ConsensusResult {
   roundsUsed: number;
   deadlockResolved: boolean;
   metaAgentOverridden: boolean;
+  /** Non-blocking reply-guard audit on Meta-Agent synthesis output. */
+  replyGuard?: {
+    executionClaim: string | null;
+    unsuppliedFigures: string[];
+  };
   timestamp: number;
 }
 
@@ -229,6 +234,8 @@ export interface TradingDecision {
    *  Position.entryThesis when the position opens. Re-validated by Skeptics
    *  each cycle. Format: "[1h: <reason>] [1d: <reason>]" */
   entryThesis?: string;
+  /** Opened by a fixed rule: size, stop and target are used exactly as given. */
+  exact?: boolean;
 }
 
 // ─── Order & Position ───
@@ -271,6 +278,8 @@ export interface Position {
   updatedAt: number;
   agentId: UUID;
   exchange?: string;
+  /** Trades on Hyperliquid: did an order of MATS open it? Undefined when the account's history does not tell. */
+  openedByMats?: boolean;
   /** v2.0.19: entry taker fee already paid (notional-based). Included in
    *  unrealizedPnl so the UI shows the real cost from the moment the
    *  position opens, not $0.00. */
@@ -473,19 +482,48 @@ export interface RealTradingConfig {
   preferredOrderType: 'market' | 'limit';
 }
 
+export interface OrderAnswer {
+  success: boolean;
+  orderId?: string;
+  error?: string;
+  /** What was really bought or sold, and at which average price. */
+  filled?: { size: number; price: number };
+}
+
+/** The end of a real trade, all its parts as one. */
+export interface ExchangeClosing {
+  price: number;
+  size: number;
+  /** In dollars. */
+  fee: number;
+  endedAt: number;
+  /** The order that closed the last part. */
+  order: number;
+}
+
 export interface RealTradingEngine {
   readonly name: string;
   /** Check if the exchange connection is active */
   isConnected(): Promise<boolean>;
-  /** Place a real order on the exchange */
-  placeOrder(order: Order): Promise<{ success: boolean; orderId?: string; error?: string }>;
+  /** Place a real order on the exchange. `stillWanted` is asked at the last moment before it is sent. */
+  placeOrder(order: Order, stillWanted?: () => boolean): Promise<OrderAnswer>;
   /** Cancel an existing order */
   cancelOrder(orderId: string): Promise<boolean>;
   /** Get current positions from exchange */
   getPositions(): Promise<Position[]>;
+  /** What is open in one market, asked now. Throws when the exchange gives no answer. */
+  positionIn(symbol: string): Promise<Position | null>;
+  /** How a trade was closed since then, all parts as one. Undefined when nothing of it was sold. */
+  closingOf(trade: { symbol: string; side: string }, since: number): Promise<ExchangeClosing | undefined>;
+  /** What kind of order closed a trade that MATS did not close itself. Undefined when the exchange does not say. */
+  whyClosed(closing: ExchangeClosing): Promise<'sl_tp' | 'tp_hit' | 'exchange_closed' | undefined>;
+  /** The leverage an order there really gets. Null when the market is not known. */
+  leverageFor(symbol: string, requested: number, stopLossBps: number): Promise<number | null>;
   /** v2.0.873-P9-sltp-watch: Get open orders (incl. SL/TP trigger orders) —
    *   local watcher uses it to detect unprotected positions */
-  getOpenOrders(): Promise<Array<{ coin?: unknown; reduceOnly?: unknown; triggerPx?: unknown; orderType?: unknown }>>;
+  getOpenOrders(): Promise<
+    Array<{ coin?: unknown; reduceOnly?: unknown; triggerPx?: unknown; orderType?: unknown; sz?: unknown; limitPx?: unknown }>
+  >;
   /** v2.0.873-P9-sltp-watch: 批量 mid price（逐 dex allMids——xyz 資產權威價）
    *  optional——唔支援嘅 engine 可唔實作（caller 有 fallback） */
   getMidPrices?(symbols: string[]): Promise<Map<string, number>>;
@@ -493,8 +531,8 @@ export interface RealTradingEngine {
   getBalance(): Promise<ExchangeAccountInfo>;
   /** Adjust stop-loss/take-profit on an existing position */
   adjustPosition(positionId: string, sl?: number, tp?: number): Promise<boolean>;
-  /** Close all positions for a symbol */
-  closePosition(symbol: string): Promise<boolean>;
+  /** Close all positions for a symbol. `justOpened`: what the opening order said, in case the list of positions is late. */
+  closePosition(symbol: string, justOpened?: { quantity: number; side: 'buy' | 'sell'; averageEntryPrice: number }): Promise<boolean>;
 }
 
 export interface Portfolio {
@@ -576,7 +614,7 @@ export interface TradeRecord {
   /** 'open' = position opened; 'closed' = position closed */
   status: 'open' | 'closed';
   /** v2.0.30: How the position was closed — lets agents know if it was system or manual */
-  closeReason?: 'sl_tp' | 'tp_hit' | 'consensus' | 'consensus_reversal' | 'manual' | 'reconciliation' | 'exchange_closed' | 'thesis_invalidation' | 'exit_price_lock' | 'regime_reversal_lock' | 'reversal_point' | 'reversal_point_exit' | 'profit_lock';
+  closeReason?: 'sl_tp' | 'tp_hit' | 'consensus' | 'consensus_reversal' | 'manual' | 'reconciliation' | 'exchange_closed' | 'thesis_invalidation' | 'exit_price_lock' | 'regime_reversal_lock' | 'reversal_point' | 'reversal_point_exit' | 'profit_lock' | 'trend_turned';
   /** v2.0.138: Frozen entryThesis captured from the position at close time,
    *  fed to the EXP thesis-experience memory so Skeptics can match rationale
    *  combinations against historical win/loss outcomes. Source: pos.entryThesis
@@ -636,7 +674,7 @@ export interface TradeRecord {
 }
 
 // ─── EXP: Thesis Experience Vector Memory (v2.0.138) ───
-// See /Users/y.c./Downloads/EXP_core_plan.md for the full blueprint.
+// See internal EXP_core_plan.md for the full blueprint.
 // Each closed trade becomes one ThesisExperienceRecord stored in data/exp/trades.jsonl.
 
 /** A single rationale extracted (by LLM) from an entryThesis, plus its embedding vector. */
@@ -1124,9 +1162,17 @@ export type TradeMode = 'paper' | 'real';
 export type ExchangeType = 'binance' | 'hyperliquid';
 export type HyperliquidAssetType = 'crypto_perps' | 'tradfi' | 'indices' | 'stocks' | 'commodities' | 'fx';
 
+/** Who decides: the AI team (short trades), or the weekly rule that goes with the long trend and asks no AI. */
+export type TradingWay = 'ai' | 'trend';
+export type RiskLevel = 'calm' | 'balanced' | 'bold';
+
 export interface MarketAgentConfig {
   /** Paper trading vs real exchange trading */
   tradeMode: TradeMode;
+  /** Missing until the user has chosen. */
+  way?: TradingWay;
+  /** Missing once the user has set the amounts by hand. */
+  risk?: RiskLevel;
   /** Which exchange to trade on */
   exchange: ExchangeType;
   /** Hyperliquid perp category filter */
@@ -1177,14 +1223,19 @@ export interface TopVolumePair {
   exchange: ExchangeType;
 }
 
-/** A selectable market symbol with its category — NO volume/price data.
- *  Used by the fast market-picker endpoint so the admin can select markets
- *  instantly without waiting for the volume background scan. */
+/** A market the user can pick. */
 export interface AllSymbolEntry {
-  symbol: string;          // Tradeable symbol (bare 'BTC' or prefixed 'xyz:SILVER')
-  name: string;            // Bare asset name without DEX prefix ('BTC', 'SILVER')
-  category: string;        // perpCategories category ('crypto','stocks','commodities','FX','indices','preipo','unknown')
-  dex: number;             // DEX index (0 = perps, 1-8 = DEX 1-8 synthetics)
+  symbol: string;          // Tradeable symbol ('BTC' or 'xyz:SILVER')
+  name: string;            // Without the exchange prefix ('BTC', 'SILVER')
+  category: string;        // 'crypto' | 'stocks' | 'indices' | 'commodities' | 'fx' | 'other'
+  keywords: string[];      // Words to find it by ('anthropic', 'claude')
+  dex: number;             // 0 = main exchange, 1 = xyz
+  price: number;
+  priceChangePercent: number;
+  volume24h: number;       // in dollars
+  funding: number | null;   // per hour, as a fraction; buyers pay when positive
+  spreadPct: number | null; // between buying and selling an order of normal size, as a fraction
+  feeRate: number;         // what Hyperliquid takes from one order, as a fraction of its value
 }
 
 // ─── v2.0.822: Analysis Matrix — per-asset recommendation grid ──────────

@@ -221,6 +221,8 @@ export class HyperliquidWebSocketManager {
    * enabled (v2.0.16).
    */
   setWalletAddress(address: string): void {
+    // Another account than before: the messages about that one end here.
+    if (address.toLowerCase() !== this.walletAddress) this.unsubscribeUserFeeds();
     this.walletAddress = address.toLowerCase();
     log.info(`HL WS wallet address set: ${address.slice(0, 6)}...${address.slice(-4)}`);
     // If already connected, subscribe immediately
@@ -241,8 +243,10 @@ export class HyperliquidWebSocketManager {
 
   /** Get the latest user positions from the last clearinghouseState push. */
   private latestUserPositions: HLUserPosition[] = [];
-  getUserPositions(): HLUserPosition[] {
-    return [...this.latestUserPositions];
+  private userPositionsAt = 0;
+  /** What the exchange itself said about the open trades within the last `maxAgeMs`. Empty when it said nothing. */
+  getUserPositions(maxAgeMs = 15_000): HLUserPosition[] {
+    return Date.now() - this.userPositionsAt <= maxAgeMs ? [...this.latestUserPositions] : [];
   }
 
   /** Get the timestamp of the last order book update (ms epoch). 0 = never updated. */
@@ -683,6 +687,7 @@ export class HyperliquidWebSocketManager {
         });
       }
       this.latestUserPositions = positions;
+      this.userPositionsAt = Date.now();
       for (const cb of this.positionCallbacks) {
         try { cb(positions); } catch { /* callback error */ }
       }

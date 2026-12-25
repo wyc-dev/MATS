@@ -10,44 +10,31 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createLogger } from '../observability/logger.ts';
+import { AsyncKeyedLock, atomicWriteFileSafe } from '../utils/concurrency.ts';
 import type { MemoryEntry, EvolutionaryStrategy, Portfolio, ConsensusResult, AgentThought, DebateRound, MarketAgentConfig } from '../types/index.ts';
 import type { TradeHistoryEntry } from './trade-history.ts';
 import type { GAPopulation, TradeRecord, Position } from '../types/index.ts';
+import { dataPath } from '../config/data-dir.ts';
 
 const log = createLogger({ phase: 'persistence' });
 
-const DATA_DIR = path.resolve(process.cwd(), 'data/evolution');
+const DATA_DIR = dataPath('evolution');
 
-// ─── Write Lock (prevents concurrent writes that corrupt JSON) ───
-const writeQueue: Promise<void>[] = [];
+// ─── Write Lock (per-path FIFO serialization; errors never poison queue) ───
+const fileWriteLock = new AsyncKeyedLock();
 
 export function lockedWrite(filePath: string, data: string): void {
-  const prev = writeQueue.length > 0 ? writeQueue[writeQueue.length - 1]! : Promise.resolve();
-  const next = prev.then(() => atomicWriteSync(filePath, data));
-  writeQueue.push(next);
-  // Prune completed promises to avoid unbounded growth
-  if (writeQueue.length > 20) writeQueue.shift();
+  void fileWriteLock
+    .run(filePath, () => atomicWriteFileSafe(filePath, data))
+    .catch((err) => {
+      log.warn(`lockedWrite failed for ${filePath}: ${err instanceof Error ? err.message : String(err)}`);
+    });
 }
 
 // ─── Atomic File Write ───
-// Writes to .tmp first, then atomic rename to target.
-// If process crashes mid-write, .tmp is discarded and original file is intact.
-/** v2.0.870-P6-attack: 導出 atomic write——各 analysis 組件嘅 save() 曾用
- *  fs.writeFileSync(非原子),crash mid-write 會 corrupt 檔案(partial JSON)。
- *  改用 write-to-temp + renameSync(同 filesystem 原子)。
- *  v2.0.884-atomic-unify（主神「功能重複審計」）: 升級——①unique tmp(pid+ts+rand)
- *  根治舊版固定 `.tmp` 嘅併發 race ②dir ensure(mkdirSync recursive)③finally cleanup
- *  （rename 失敗都唔留垃圾 tmp）——簽名不變,9+ callers 零改動。 */
+// Writes via unique PID+timestamp+seq temp file + renameSync.
 export function atomicWriteSync(filePath: string, data: string): void {
-  const dir = path.dirname(filePath);
-  if (dir && dir !== '.') fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  try {
-    fs.writeFileSync(tmpPath, data, 'utf-8');
-    fs.renameSync(tmpPath, filePath);
-  } finally {
-    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch { /* cleanup best-effort */ }
-  }
+  atomicWriteFileSafe(filePath, data);
 }
 
 // ─── Minimal Schema Validator ───
@@ -123,6 +110,7 @@ export interface PortfolioSnapshot {
     stopLossPrice?: number;
     takeProfitPrice?: number;
     leverage: number;
+    entryFee?: number;
     openedAt: number;
     updatedAt: number;
     agentId: string;
@@ -368,9 +356,11 @@ export function savePortfolio(portfolio: Readonly<Portfolio>, trades?: readonly 
       stopLossPrice: p.stopLossPrice,
       takeProfitPrice: p.takeProfitPrice,
       leverage: p.leverage,
+      entryFee: p.entryFee,
       openedAt: p.openedAt,
       updatedAt: p.updatedAt,
-      agentId: p.agentId,      exchange: (p as any).exchange,
+      agentId: p.agentId,
+      exchange: (p as any).exchange,
       // v2.0.80: Persist entryThesis so it survives restarts
       entryThesis: (p as any).entryThesis,
       // v2.0.143: Persist MAE/MFE tracking so they survive restarts
@@ -751,6 +741,8 @@ interface MarketAgentConfigSnapshot {
   tradingMarkets?: string[];
   /** v2.0.822+: Risk profile (aggressive|moderate|conservative). */
   riskProfile?: string;
+  way?: string;
+  risk?: string;
   updatedAt: number;
 }
 
@@ -785,6 +777,8 @@ export function saveMarketAgentConfig(cfg: MarketAgentConfig): boolean {
       maxPortionPct: cfg.maxPortionPct ?? 0.20,
       leverage: cfg.leverage,
       ...(cfg.cyclePeriodMinutes ? { cyclePeriodMinutes: cfg.cyclePeriodMinutes } : {}),
+      ...(cfg.way ? { way: cfg.way } : {}),
+      ...(cfg.risk ? { risk: cfg.risk } : {}),
       ...(cfg.directionRestrictions ? { directionRestrictions: cfg.directionRestrictions } : {}),
       ...(cfg.directionRestrictionsSetCycle !== undefined ? { directionRestrictionsSetCycle: cfg.directionRestrictionsSetCycle } : {}),
       ...(cfg.tradingMarkets && cfg.tradingMarkets.length > 0 ? { tradingMarkets: cfg.tradingMarkets } : {}),
@@ -837,6 +831,8 @@ export function loadMarketAgentConfig(): Partial<MarketAgentConfig> | null {
       ? rawTradingMarkets.filter(s => typeof s === 'string' && s.length > 0 && s.length <= 50).slice(0, 10)
       : undefined;
     return {
+      way: snapshot.way === 'ai' || snapshot.way === 'trend' ? snapshot.way : undefined,
+      risk: snapshot.risk === 'calm' || snapshot.risk === 'balanced' || snapshot.risk === 'bold' ? snapshot.risk : undefined,
       tradeMode: snapshot.tradeMode as MarketAgentConfig['tradeMode'],
       exchange: snapshot.exchange as MarketAgentConfig['exchange'],
       hyperliquidAssetType: snapshot.hyperliquidAssetType as MarketAgentConfig['hyperliquidAssetType'],

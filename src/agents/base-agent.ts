@@ -6,7 +6,9 @@
 
 import { v4 as uuidv4 } from 'uuid';
 import { createLogger } from '../observability/logger.ts';
+import { getAgentDeskLabel } from '../observability/agent-transcript.ts';
 import { getActiveProvider } from '../llm/index.ts';
+import { failureOf, type AiFailure } from '../llm/provider-health.ts';
 import { config } from '../config/index.ts';
 import { getAgentModel } from './agent-models.ts';
 import type {
@@ -53,6 +55,17 @@ function buildPositionsContext(positions: PositionContext[]): string {
 // 截斷喺尾段時完整決策全丟。依家 filter 認所有 decision 層面 key。
 const DECISION_KEYS = ['"marketTicker"', '"positions"', '"decision"', '"thought"', '"approved"', '"valid"'] as const;
 const hasDecisionSemantics = (s: string): boolean => DECISION_KEYS.some(k => s.includes(k));
+
+/** For the log and for whoever reads the API; the dashboard has its own words. */
+const FAILURE_WORDS: Partial<Record<AiFailure, string>> = {
+  signed_out: 'The AI is not signed in, or its key was refused. Connect it again in the dashboard.',
+  quota: 'The quota of the AI account is used up for now.',
+  timeout: 'The AI took too long to answer.',
+  offline: 'Connection to the AI failed. Check the internet connection, or that Ollama is running if you use it.',
+  too_long: 'The question was too long for this model.',
+  model: 'The chosen AI model is not available. Choose another one in the dashboard.',
+  unreadable: 'The answer of the AI could not be read.',
+};
 
 export abstract class BaseAgent {
   readonly identity: AgentIdentity;
@@ -104,11 +117,11 @@ export abstract class BaseAgent {
    *  Decision agents must converge: HOLD/APPROVE is a legal terminal state;
    *  re-deriving the same reasoning is not. */
   protected getAntiDeadloopBlock(): string {
-    return `\n\n## ANTI-DEADLOOP (ADP)
-- CONVERGE: analysis must end in a decision. Weigh the data once, then commit. If data is genuinely insufficient → output the safe default (HOLD / APPROVE) with the reason. Never re-derive the same reasoning.
-- TRUST CONTEXT: cite data already in context. Do not repeat or re-derive what is already shown.
-- NO OSCILLATION: flip your lean only on NEW evidence, never by re-reading the same data.
-- FIRST-TRY OUTPUT: emit valid output on the first attempt. Identical retries after a parse failure are a deadloop.`;
+    return `\n\n## ANTI-DEADLOOP & GROUNDING (ADP)
+- CONVERGE: weigh context data once and commit. HOLD is a disciplined default whenever edge does not clear round-trip fees or risk rules.
+- TRUST CONTEXT ONLY: never invent news, prices, win rates, or unprovided metrics.
+- COST & ASYMMETRY FIRST: every entry needs expected move >= 3× round-trip fees and R:R >= 2.0 (cut losers small, let winners run).
+- FIRST-TRY OUTPUT: emit valid JSON on the first attempt with no markdown fences.`;
   }
 
   /** Build the per-agent JSON format instruction — agents override to customize.
@@ -189,6 +202,7 @@ RULES:
           },
         ],
         temperature: this.identity.temperature,
+        agentRole: this.identity.role,
         model: this.resolveModel(),
         // v2.0.143: Increased from 45s to 90s — cloud models (DeepSeek V4 Flash)
         // sometimes take 50-70s for complex multi-symbol analysis with news
@@ -242,34 +256,8 @@ RULES:
       const rawError = err instanceof Error ? err.message : String(err);
       this.logger.error(`Agent think() failed: ${rawError}`);
 
-      // v2.0.143: Digest the error into a user-friendly reason instead of
-      // dumping the raw error log. Categorize common failure modes so the
-      // UI can show a concise, actionable reason alongside the ⚠️ Fallback badge.
-      const digestError = (error: string): string => {
-        const e = error.toLowerCase();
-        if (e.includes('timeout') || e.includes('timed out')) {
-          return 'LLM response timeout — the model took too long to respond. The system will retry next cycle.';
-        }
-        if (e.includes('connection') || e.includes('econnrefused') || e.includes('fetch failed')) {
-          return 'Connection to LLM provider failed — check if Ollama is running. Using cached data from last successful cycle.';
-        }
-        if (e.includes('rate limit') || e.includes('429') || e.includes('too many requests')) {
-          return 'LLM rate limit hit — too many requests. The system will back off and retry next cycle.';
-        }
-        if (e.includes('model') && (e.includes('not found') || e.includes('not available'))) {
-          return `LLM model not available — check if the assigned model is pulled in Ollama. Using fallback HOLD for safety.`;
-        }
-        if (e.includes('json') || e.includes('parse') || e.includes('syntax')) {
-          return 'LLM returned malformed response — could not parse the output. The system will retry next cycle.';
-        }
-        if (e.includes('context length') || e.includes('token limit') || e.includes('too long')) {
-          return 'Input context too long for the model — the market description was too large. The system will truncate and retry.';
-        }
-        // Generic: show first 100 chars of error as a concise reason
-        return `LLM call failed: ${error.slice(0, 100)}${error.length > 100 ? '...' : ''}`;
-      };
-
-      const digestedReason = digestError(rawError);
+      const failure = failureOf(rawError);
+      const digestedReason = FAILURE_WORDS[failure] ?? `The AI call failed: ${rawError.slice(0, 100)}`;
 
       return {
         agentId: this.identity.id,
@@ -277,7 +265,7 @@ RULES:
         thought: `${digestedReason} Defaulting to HOLD for capital preservation.`,
         confidence: 0.0,
         timestamp: Date.now(),
-        metadata: { error: rawError, fallback: true, digestedReason },
+        metadata: { error: rawError, fallback: true, failure, digestedReason },
       };
     }
   }
@@ -371,6 +359,7 @@ RULES:
           },
         ],
         temperature: this.identity.temperature * 0.8,
+        agentRole: this.identity.role,
         model: this.resolveModel(),
         // Debate rounds are shorter than full think(); cap at 30s so a stalled
         // provider cannot drag the debate phase past the HACP deadline.
@@ -563,20 +552,17 @@ RULES:
     phase: 'argument' | 'attack' | 'synthesis',
     target?: AgentThought
   ): string {
-    // v2.0.146: All debate statements MUST name the asset being analyzed.
-    // Without this, agents produce generic statements that don't specify
-    // which symbol they're arguing about, making the debate useless for
-    // per-symbol consensus.
     switch (phase) {
       case 'argument':
-        return '\n**A2A FORMAT**: State your strongest argument using A2A keywords. Use one of: "ASSESS: [type] [state] [confidence]", "OBS: [keyword] [metric]", "PROP: [action] [size]% [urgency]". Keep to 1-2 sentences max. **CRITICAL: You MUST name the specific asset/symbol you are analyzing (e.g. BTC, xyz:SILVER) in your argument. Generic arguments without naming the asset are useless.** Respond with ONLY valid JSON. No ellipsis (...) or placeholders.** Respond: {"content":"[ASSET_NAME]: Your strongest argument here","confidence":0.75}';
+        return '\n**DESK BRIEFING FORMAT**: State your strongest case in 1-2 crisp plain sentences citing 2 concrete metrics from the market feed. No cryptic shorthand codes or placeholders. Always name the specific symbol (e.g. BTC, xyz:SILVER). Respond with ONLY valid JSON: {"content":"[SYMBOL] BUY/SELL/HOLD — your concise case","confidence":0.75}';
       case 'attack': {
-        const t = target?.thought ?? 'N/A';
+        const targetName = target?.agentRole ? getAgentDeskLabel(target.agentRole).name : 'peer';
+        const t = (target?.thought ?? 'N/A').slice(0, 220);
         const c = target?.confidence?.toFixed(2) ?? '?';
-        return `\n**A2A FORMAT**: Attack weakest point using keywords. Respond with "DIS: [level] [reason] | evidence" or "CONCERN: [type] [severity] [trigger]". Target thought: "${t}" (conf: ${c}). **CRITICAL: You MUST name the specific asset/symbol you are attacking about. Generic attacks without naming the asset are useless.** Respond with ONLY valid JSON. No ellipsis (...) or placeholders.** Respond: {"content":"[ASSET_NAME]: Your attack argument here","confidence":0.65}`;
+        return `\n**DESK BRIEFING FORMAT**: Challenge ${targetName}'s weakest assumption in 1-2 direct plain sentences backed by specific market feed data (target said: "${t}", conf ${c}). No cryptic shorthand codes or placeholders. Always name the specific symbol. Respond with ONLY valid JSON: {"content":"[SYMBOL] Challenge ${targetName}: your concrete critique","confidence":0.65}`;
       }
       case 'synthesis':
-        return '\n**A2A FORMAT**: Synthesize debate using minimal keywords. Format: "CONSENSUS: [action] [confidence] | FINAL_PROP: [action] [size]% [urgency]". Focus on data, not opinion. **CRITICAL: You MUST name the specific asset/symbol in your synthesis. If multiple assets were debated, address each one explicitly. Generic synthesis without naming assets is useless.** Respond with ONLY valid JSON. No ellipsis (...) or placeholders.** Respond: {"content":"[ASSET_NAME]: Your synthesis here","confidence":0.80}';
+        return '\n**DESK BRIEFING FORMAT**: Synthesize the debate in 1-2 clear plain sentences, stating the final stance and the exact trigger or invalidation level. No cryptic shorthand codes or placeholders. Always name the specific symbol. Respond with ONLY valid JSON: {"content":"[SYMBOL] Final BUY/SELL/HOLD — your concise synthesis","confidence":0.80}';
     }
   }
 }

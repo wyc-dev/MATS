@@ -15,7 +15,8 @@
 
 import { createLogger } from '../observability/logger.ts';
 import type { MarketRegime, AgentRole } from '../types/index.ts';
-import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { atomicWriteFileSafe } from '../utils/concurrency.ts';
 import { EMClusteringEngine, type EMQueryResult } from './em-clustering.ts';
 import { wilsonScore } from './evolution-utils.ts';
 import type { NumericEmbedProvider } from './numeric-autoencoder.ts';
@@ -233,17 +234,13 @@ export class TradePatternClassifier {
 
   persist(): void {
     try {
-      const tmp = CONFIG.persistPath + '.tmp';
-      writeFileSync(tmp, JSON.stringify(this.patterns, null, 2), 'utf-8');
-      renameSync(tmp, CONFIG.persistPath);
+      atomicWriteFileSafe(CONFIG.persistPath, JSON.stringify(this.patterns, null, 2));
       this.dirty = false;
       log.info(`Persisted ${this.patterns.length} trade patterns`);
 
       // Persist EM model separately
-      const emTmp = CONFIG.persistPath.replace('.json', '-em.json') + '.tmp';
       const emFinal = CONFIG.persistPath.replace('.json', '-em.json');
-      writeFileSync(emTmp, this.em.save(), 'utf-8');
-      renameSync(emTmp, emFinal);
+      atomicWriteFileSafe(emFinal, this.em.save());
       log.info(`Persisted EM model (${this.em.getSymbolsWithModels().length} symbols)`);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);

@@ -1,33 +1,68 @@
 // ─── Cost Model ───
-// Models Hyperliquid taker/maker fees + funding rate cost for paper trading.
+// Models Hyperliquid taker fee + hourly funding rate cost for paper trading.
 // Ensures paper PnL reflects REAL costs — no fake profits.
 //
 // Data sources:
-//   - Taker fee: 0.04% (HL official, hardcoded)
-//   - Maker fee: 0.02% (HL official, hardcoded)
-//   - Funding rate: HL WS activeAssetCtx → HLMarkPrice.fundingRate
+//   - Taker fee: 0.045% (4.5 bps HL standard perp tier; override per market if known)
+//   - Funding rate: HL WS activeAssetCtx.funding (per-HOUR rate, settled hourly on HL perps)
 //
-// Funding settles every 8 hours on HL perps.
 // Fees are deducted at trade execution time.
 // Funding cost is accumulated per cycle for open positions.
 
 // ─── HL Official Fee Schedule (Perpetuals) ───
 // Source: https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees
 // Standard tier (no volume discount):
-const HL_TAKER_FEE_RATE = 0.0004;  // 0.04%
-/** Funding rate is quoted per 8h settlement period */
-const FUNDING_SETTLEMENT_HOURS = 8;
+const HL_TAKER_FEE_RATE = 0.00045; // 0.045% = 4.5 bps
+/** Hyperliquid perpetual funding settles every 1 hour (activeAssetCtx.funding is an hourly rate). */
+const FUNDING_SETTLEMENT_HOURS = 1;
 
 // ─── Public Functions ───
 
-/** Calculate taker fee in USD for a given notional */
-export function calculateTakerFee(notionalUsd: number): number {
-  return Math.abs(notionalUsd) * HL_TAKER_FEE_RATE;
+const feeRates = new Map<string, number>();
+
+/**
+ * What Hyperliquid takes from an order that is filled at once, as a share of its value: 0.045 % on its own
+ * markets, twice that on the markets of trade.xyz, and a tenth of it where these are in "growth mode".
+ * Formula: https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees
+ */
+export function feeRateOfMarket(market: { deployerFeeScale?: string; growthMode?: string }): number {
+  const scale = Number(market.deployerFeeScale ?? 0) || 0;
+  return HL_TAKER_FEE_RATE * (scale < 1 ? 1 + scale : 2 * scale) * (market.growthMode === 'enabled' ? 0.1 : 1);
+}
+
+export function rememberFeeRates(markets: Iterable<{ symbol: string; feeRate: number }>): void {
+  for (const { symbol, feeRate } of markets) feeRates.set(symbol.toLowerCase(), feeRate);
+}
+
+/** The fee of one order in this market; the usual rate as long as the market list has not been read. */
+export function takerFeeRate(symbol: string): number {
+  return feeRates.get(symbol.toLowerCase()) ?? HL_TAKER_FEE_RATE;
+}
+
+/** Calculate taker fee in USD for a given notional (optional per-market feeRate override). */
+export function calculateTakerFee(notionalUsd: number, feeRate: number = HL_TAKER_FEE_RATE): number {
+  const rate = Number.isFinite(feeRate) && feeRate >= 0 ? feeRate : HL_TAKER_FEE_RATE;
+  return Math.abs(notionalUsd) * rate;
+}
+
+/** One execution as the exchange reports it. */
+export interface ExchangeFill {
+  price: number;
+  size?: number;
+  /** In dollars. */
+  fee?: number;
+}
+
+/** The fee an execution really cost, as a share of its value. Undefined when the exchange did not say. */
+export function feeRateOf(fill: ExchangeFill | undefined): number | undefined {
+  if (fill?.fee === undefined || !fill.size) return undefined;
+  const rate = fill.fee / (fill.price * fill.size);
+  return Number.isFinite(rate) && Math.abs(rate) < 0.01 ? Math.max(0, rate) : undefined;
 }
 
 /** Calculate funding cost for holding a position over a period.
- *  @param positionNotionalUsd — position value in USD (positive = long)
- *  @param fundingRate — from WS HLMarkPrice.fundingRate (e.g. 0.0001 = 0.01% per 8h)
+ *  @param positionNotionalUsd — position value in USD (positive = long, negative = short)
+ *  @param fundingRate — from WS HLMarkPrice.fundingRate (Hyperliquid quotes per 1h settlement)
  *  @param hoursHeld — number of hours the position has been held since last settlement
  *  @returns cost in USD (positive = paying, negative = receiving)
  *
@@ -39,6 +74,7 @@ export function calculateFundingCost(
   fundingRate: number,
   hoursHeld: number,
 ): number {
+  if (!Number.isFinite(positionNotionalUsd) || !Number.isFinite(fundingRate) || !Number.isFinite(hoursHeld)) return 0;
   if (fundingRate === 0 || hoursHeld <= 0) return 0;
   const hourlyRate = fundingRate / FUNDING_SETTLEMENT_HOURS;
   return positionNotionalUsd * hourlyRate * hoursHeld;

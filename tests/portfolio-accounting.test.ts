@@ -2,8 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { randomUUID } from 'node:crypto';
 
 // Mock the persistence module so PortfolioTracker starts fresh (no disk load).
+const disk = vi.hoisted(() => ({ saved: null as unknown }));
 vi.mock('../src/evolution/persistence.ts', () => ({
-  loadPortfolio: () => null,
+  loadPortfolio: () => disk.saved,
   savePortfolio: () => {},
   saveEvolutionState: () => {},
   loadEvolutionState: () => null,
@@ -365,5 +366,42 @@ describe('v2.0.869 HL unrealizedPnl 追蹤(主神 SKHX MAE=0 調查)', () => {
     expect(pos2.unrealizedPnlPct).toBeCloseTo(-0.18 / margin, 5);
     // 正負號正確:蝕緊——唔係賺
     expect(pos2.unrealizedPnlPct).toBeLessThan(0);
+  });
+});
+
+describe('fees are part of every result', () => {
+  it('the opening fee of a practice trade survives a restart', () => {
+    const before = new PortfolioTracker();
+    before.openPosition(makeOrder('btc', 'buy', 1), 100, 5);
+    for (const saved of [
+      before.getPortfolioSnapshot(),
+      // Files of earlier versions do not hold the fee.
+      { ...before.getPortfolioSnapshot(), positions: before.getPortfolioSnapshot().positions.map(({ entryFee: _, ...p }) => p) },
+    ]) {
+      disk.saved = structuredClone(saved);
+      const after = new PortfolioTracker();
+      disk.saved = null;
+      // Same price in and out: the result is the two fees and nothing else.
+      expect(after.closePosition('btc', 100)!.pnl).toBeCloseTo(-0.09, 10);
+      expect(after.getPortfolio().balance).toBeCloseTo(after.getPortfolio().initialBalance - 0.09, 10);
+    }
+  });
+
+  const real = (quantity = 2) => {
+    const tracker = new PortfolioTracker();
+    tracker.importExchangePosition('btc', 'buy', quantity, 100, 5, Date.now() - 60_000);
+    return tracker;
+  };
+
+  it('a real trade counts whole, less both fees at the rate Hyperliquid charged', () => {
+    // The exchange filled the closing in parts: this is one of them, at a tenth of the usual fee.
+    const trade = real().closeExchangePosition('btc', 101, { price: 101, size: 0.5, fee: 101 * 0.5 * 0.000045 })!;
+    expect(trade.pnl).toBeCloseTo(2 - (200 + 202) * 0.000045, 10);
+  });
+
+  it('without a fee from the exchange the usual rate is taken off', () => {
+    expect(real().closeExchangePosition('btc', 100)!.pnl).toBeCloseTo(-0.18, 10);
+    // A trade that wins less than its fees is a loss.
+    expect(real().closeExchangePosition('btc', 100.05)!.pnl).toBeLessThan(0);
   });
 });

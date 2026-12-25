@@ -116,9 +116,8 @@ export async function runRiskStanceDebate(
   for (let r = 0; r < safeRounds; r++) {
     const step = async (label: 'aggressive' | 'conservative' | 'neutral', prompt: string) => {
       try {
-        const text = typeof (await withTimeout(llm(prompt, ''), timeoutMs)) === 'string'
-          ? String((await withTimeout(llm(prompt, ''), timeoutMs)))
-          : '';
+        const raw = await withTimeout(llm(prompt, ''), timeoutMs);
+        const text = typeof raw === 'string' ? raw : '';
         if (!text) return '';
         const tagged = `${label === 'aggressive' ? 'Aggressive' : label === 'conservative' ? 'Conservative' : 'Neutral'} Analyst: ${text}`;
         history = history ? `${history}\n${tagged}` : tagged;

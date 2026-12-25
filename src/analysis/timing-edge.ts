@@ -14,6 +14,7 @@
 // env TIMING_EDGE_VOICE=true 先注入。 ═══════════════════════════════════════
 
 import fs from 'node:fs';
+import { atomicWriteFileSafe } from '../utils/concurrency.ts';
 
 export const TIMING_EDGE_CACHE_PATH = 'data/evolution/timing-edge-cache.json';
 export const TIMING_EDGE_ENV = 'TIMING_EDGE_VOICE';
@@ -81,9 +82,7 @@ export async function refreshTimingEdgeCache(opts: {
     for (const [k, e] of Object.entries(acc)) {
       out[k] = { n: e.n, wins: e.wins, wr: e.wins / e.n, avgPct: e.sum / e.n };
     }
-    const tmp = cachePath + '.tmp-' + process.pid + '-' + Date.now();
-    fs.writeFileSync(tmp, JSON.stringify(out), 'utf-8');
-    fs.renameSync(tmp, cachePath);
+    atomicWriteFileSafe(cachePath, JSON.stringify(out));
     return { updated: true, entries: Object.keys(out).length };
   } catch {
     return { updated: false, entries: 0 };

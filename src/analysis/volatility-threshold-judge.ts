@@ -19,6 +19,8 @@
  */
 import { createLogger } from '../observability/logger.ts';
 import { computeMomentum } from './momentum-trend.ts';
+import type { LLMProvider } from '../llm/provider.ts';
+import { DEFAULT_OLLAMA_MODEL, resolveActiveOllamaModel } from '../llm/ollama-provider.ts';
 // v2.0.869-P4(主神 save failed):ESM 環境——require 唔 defined——用 import fs
 import fs from 'node:fs';
 
@@ -131,12 +133,28 @@ export class VolatilityThresholdJudge {
   private path: string;
   private baseUrl: string;
   private model: string;
+  private llm: LLMProvider | null = null;
+  private lastBatchFatalError = false;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(path = DEFAULT_PATH, baseUrl = process.env['OLLAMA_BASE_URL'] ?? 'http://localhost:11434', model = process.env['OLLAMA_MODEL_DEFAULT'] ?? 'deepseek-v4-flash:0731-cloud') {
+  constructor(
+    path = DEFAULT_PATH,
+    baseUrl = process.env['OLLAMA_BASE_URL'] ?? 'http://localhost:11434',
+    model = process.env['OLLAMA_MODEL_DEFAULT'] ?? DEFAULT_OLLAMA_MODEL,
+    llm?: LLMProvider,
+  ) {
     this.path = path;
     this.baseUrl = baseUrl;
-    this.model = model;
+    this.model = resolveActiveOllamaModel(model).model;
+    this.llm = llm ?? null;
+  }
+
+  setLLMProvider(llm: LLMProvider | null): void {
+    this.llm = llm;
+  }
+
+  hadLastBatchFatalError(): boolean {
+    return this.lastBatchFatalError;
   }
 
   /** 格式化 5min candle 摘要(慳 token——唔好全部原始 OHLCV)
@@ -187,6 +205,7 @@ export class VolatilityThresholdJudge {
     computedVolume?: { volumeRatio5m?: number | null; volumeState?: string; vol4hRatio?: number | null };
   }>): Promise<Array<VolThreshold | null>> {
     if (!assets || assets.length === 0) return [];
+    this.lastBatchFatalError = false;
     try {
       log.info(`[vol-judge] batch 開始: ${assets.length} 個 asset——${new Date().toISOString()}`);
       const userMsg = `請判斷以下 ${assets.length} 個資產嘅波動率 threshold(一次過輸出所有):\n${JSON.stringify({
@@ -211,27 +230,47 @@ export class VolatilityThresholdJudge {
         })),
       })}`;
 
-      const response = await fetch(`${this.baseUrl}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: this.model,
-          stream: false,
+      let content = '';
+      if (this.llm) {
+        const res = await this.llm.chat({
           messages: [
             { role: 'system', content: SYSTEM_PROMPT },
             { role: 'user', content: userMsg },
           ],
-        }),
-        signal: AbortSignal.timeout(180000),
-      });
+          temperature: 0.2,
+          maxTokens: 2048,
+          timeoutMs: 180_000,
+          responseFormat: 'json',
+        });
+        content = String(res.content ?? '').trim();
+      } else {
+        const activeModel = resolveActiveOllamaModel(this.model).model;
+        const response = await fetch(`${this.baseUrl}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: activeModel,
+            stream: false,
+            think: false,
+            format: 'json',
+            options: { temperature: 0.2, num_predict: 2048 },
+            messages: [
+              { role: 'system', content: SYSTEM_PROMPT },
+              { role: 'user', content: userMsg },
+            ],
+          }),
+          signal: AbortSignal.timeout(180000),
+        });
 
-      if (!response.ok) {
-        log.warn(`[vol-judge] batch LLM API error ${response.status}——fallback 默認`);
-        return assets.map(() => null);
+        if (!response.ok) {
+          this.lastBatchFatalError = true;
+          log.warn(`[vol-judge] batch LLM API error ${response.status}——fallback 默認`);
+          return assets.map(() => null);
+        }
+
+        const data = (await response.json()) as Record<string, unknown>;
+        content = String((data as { message?: { content?: unknown } }).message?.content ?? '').trim();
       }
-
-      const data = (await response.json()) as Record<string, unknown>;
-      const content = String((data as { message?: { content?: unknown } }).message?.content ?? '').trim();
       if (!content) return assets.map(() => null);
 
       // 解析 JSON(可能包喺 ```json ... ``` 內)
@@ -339,6 +378,7 @@ export class VolatilityThresholdJudge {
       this.markDirty();
       return results;
     } catch (err) {
+      this.lastBatchFatalError = true;
       log.warn(`[vol-judge] batch 判斷失敗: ${err instanceof Error ? err.message : String(err)}——fallback 默認`);
       return assets.map(() => null);
     }
@@ -364,27 +404,46 @@ export class VolatilityThresholdJudge {
         newsSummary: newsSummary ?? '無',
       })}`;
 
-      const response = await fetch(`${this.baseUrl}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: this.model,
-          stream: false,
+      let content = '';
+      if (this.llm) {
+        const res = await this.llm.chat({
           messages: [
             { role: 'system', content: SYSTEM_PROMPT },
             { role: 'user', content: userMsg },
           ],
-        }),
-        signal: AbortSignal.timeout(30000),
-      });
+          temperature: 0.2,
+          maxTokens: 1024,
+          timeoutMs: 30_000,
+          responseFormat: 'json',
+        });
+        content = String(res.content ?? '').trim();
+      } else {
+        const activeModel = resolveActiveOllamaModel(this.model).model;
+        const response = await fetch(`${this.baseUrl}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: activeModel,
+            stream: false,
+            think: false,
+            format: 'json',
+            options: { temperature: 0.2, num_predict: 1024 },
+            messages: [
+              { role: 'system', content: SYSTEM_PROMPT },
+              { role: 'user', content: userMsg },
+            ],
+          }),
+          signal: AbortSignal.timeout(30000),
+        });
 
-      if (!response.ok) {
-        log.warn(`[vol-judge] LLM API error ${response.status} for ${sym}——fallback 默認`);
-        return null;
+        if (!response.ok) {
+          log.warn(`[vol-judge] LLM API error ${response.status} for ${sym}——fallback 默認`);
+          return null;
+        }
+
+        const data = (await response.json()) as Record<string, unknown>;
+        content = String((data as { message?: { content?: unknown } }).message?.content ?? '').trim();
       }
-
-      const data = (await response.json()) as Record<string, unknown>;
-      const content = String((data as { message?: { content?: unknown } }).message?.content ?? '').trim();
       if (!content) {
         log.warn(`[vol-judge] LLM 空輸出 for ${sym}——fallback 默認`);
         return null;

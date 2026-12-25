@@ -1,6 +1,6 @@
 // ─── EXP Embedding Layer (v2.0.138) ───
 // Abstract embedding provider + transformers.js MiniLM production impl + vector math.
-// See /Users/y.c./Downloads/EXP_core_plan.md §4 (方案 B: all-MiniLM-L6-v2, 384-dim).
+// See internal EXP_core_plan.md §4 (方案 B: all-MiniLM-L6-v2, 384-dim).
 //
 // Machine constraint: NEVER use 30B+ local models. MiniLM is 22MB ONNX, CPU-friendly,
 // loaded lazily on warmup() (downloads from HuggingFace CDN on first use).
@@ -74,7 +74,11 @@ export class TransformersEmbedProvider implements EmbedProvider {
   /** v2.0.216: Internal warmup implementation (extracted for the promise guard). */
   private async _doWarmup(): Promise<void> {
     try {
-      const transformers = await import('@xenova/transformers');
+      // 230 MB that only this memory needs, so `npm install` leaves it out.
+      const extra: string = '@xenova/transformers';
+      const transformers: unknown = await import(extra).catch(() => {
+        throw new Error(`EXP_ENABLED needs one more package. Type: npm install --no-save ${extra}@2`);
+      });
       // Suppress remote model download warnings in prod; allow local cache.
       // (Model downloads to a cache dir on first use; subsequent loads are local.)
       const env = (transformers as { env: Record<string, unknown> }).env;

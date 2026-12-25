@@ -78,9 +78,10 @@ NEWS_DECODER_PLAN.md
 # ─── Private investor materials (never commit) ───
 investMATS.md
 investor/
+PNL/
+*.bak
 *.investor.md
 pitch-deck-private/
-tests/
 plan-task3-4.md
 investor/Demo.md
 data/evolution/vol-thresholds.json
@@ -138,3 +139,4 @@ PLAN_*.md
 # 通用 PLAN pattern（任何目錄、任何命名——主神 2026-09-01「唔要有任何 PLAN 外泄」）
 *PLAN*.md
 *plan*.md
+data/sim-cache/

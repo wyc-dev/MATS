@@ -8,7 +8,9 @@ import { PortfolioTracker, normalizeSymbol } from './portfolio.ts';
 import { RiskEngine } from '../risk/engine.ts';
 import { PaperTradingEngine } from './paper-engine.ts';
 import { HyperliquidEngine } from './hyperliquid-engine.ts';
-import { computeSLTP, safeLeverage } from './position-utils.ts';
+import { PAUSED_BEFORE_ORDER, computeSLTP, safeLeverage, setFirstStops } from './position-utils.ts';
+import { AsyncMutex } from '../utils/concurrency.ts';
+import type { RealMoneyGuard } from './real-money-guard.ts';
 import { getATR, computeATRSLTP, getMomentum } from '../analysis/atr.ts';
 import { computeSmartSLTP, fetchCandleHighLow } from '../analysis/smart-sltp.ts';
 import { getOptionsDataManager } from '../analysis/options-data.ts';
@@ -25,9 +27,17 @@ import type {
   RealTradingEngine,
   EntryFeatures,
   TradeRecord,
+  ExchangeClosing,
 } from '../types/index.ts';
 
 const log = createLogger({ phase: 'real-trading' });
+
+interface RealTradeAnswer {
+  success: boolean;
+  orderId?: string;
+  error?: string;
+  paperReports?: any[];
+}
 
 export interface TradingManagerConfig {
   tradeMode: TradeMode;
@@ -35,6 +45,17 @@ export interface TradingManagerConfig {
   hyperliquidWalletAddress: string;
   hyperliquidPrivateKey: string;
 }
+
+const differs = (a: number, b: number): boolean => Math.abs(a - b) > Math.abs(b) * 1e-6;
+
+/** A trade that is gone from the exchange ends after this time also when the history does not tell how. */
+const NO_HISTORY_MS = 3_600_000;
+
+/** So long MATS stays out of a market where its stop was refused: each new try would cost the fees again. */
+const NO_STOP_PAUSE_MS = 24 * 3_600_000;
+
+/** The widest stop the AI team's trades may get (`computeSmartSLTP` ends there). */
+const WIDEST_STOP = 0.05;
 
 export class TradingManager {
   /** P81: per-symbol MAE p95 provider（PAEL 分佈——SL floor 校準）。
@@ -57,6 +78,15 @@ export class TradingManager {
    *  v2.0.131: Clamp raised from 50% to 100% to allow users to set higher
    *  when they have existing positions using most of the margin. */
   private maxPortionPct = 0.20;
+  private realMoneyGuard: RealMoneyGuard | null = null;
+  /** One real order at a time: they share the same money and the same limit. */
+  private readonly oneOrder = new AsyncMutex();
+  /** Trades that are gone from the exchange while the history does not tell how, and since when. */
+  private readonly goneSince = new Map<string, number>();
+  /** Markets where the exchange refused the stop, and until when they are left alone. */
+  private readonly noStopUntil = new Map<string, number>();
+  /** Open trades on the account that MATS did not open. */
+  private usersTrades: ReadonlyArray<{ symbol: string; side: Position['side'] }> = [];
   /** v2.0.857: Backend account risk profile — only 'moderate' used (aggressive/
    *  conservative removed). Field kept for backward compat; always moderate. */
   private riskProfile: 'aggressive' | 'moderate' | 'conservative' = 'moderate';
@@ -135,6 +165,35 @@ export class TradingManager {
     return true;
   }
 
+  getHyperliquidAccount(): { walletAddress: string; privateKey: string } {
+    return {
+      walletAddress: this.config.hyperliquidWalletAddress.trim(),
+      privateKey: this.config.hyperliquidPrivateKey.trim(),
+    };
+  }
+
+  /** Use another account (or none) without a restart. While real trading is on, only a new key for the same account. */
+  setHyperliquidAccount(walletAddress: string, privateKey: string): void {
+    const same = walletAddress.toLowerCase() === this.config.hyperliquidWalletAddress.trim().toLowerCase();
+    if (this.config.tradeMode === 'real' && !same) throw new Error('Cannot change the account while real trading is on');
+    this.config = { ...this.config, hyperliquidWalletAddress: walletAddress, hyperliquidPrivateKey: privateKey };
+    this.hyperliquidEngine = walletAddress && privateKey ? new HyperliquidEngine(walletAddress, privateKey) : null;
+  }
+
+  /** Runs when no order is on its way, and none is sent meanwhile. */
+  betweenOrders<T>(work: () => T): Promise<T> {
+    return this.oneOrder.runExclusive(async () => work());
+  }
+
+  /** Real trades that MATS opened and still looks after. */
+  hasRealTrades(): boolean {
+    return this.portfolio.getRealPositions().length > 0;
+  }
+
+  setRealMoneyGuard(guard: RealMoneyGuard): void {
+    this.realMoneyGuard = guard;
+  }
+
   setTradeMode(mode: TradeMode): void {
     this.config.tradeMode = mode;
     log.info(`Trade mode set to: ${mode}`);
@@ -177,10 +236,21 @@ export class TradingManager {
 
   // ── Balance & Positions ──
 
+  /** The real account, or null when Hyperliquid gave no usable answer. */
+  private async getRealBalance(): Promise<ExchangeAccountInfo | null> {
+    if (!this.hyperliquidEngine) return null;
+    try {
+      const balance = await this.hyperliquidEngine.getBalance();
+      return Number.isFinite(balance.total) ? balance : null;
+    } catch (err) {
+      log.error(`Failed to read the real balance: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
+  }
+
   /**
-   * Get account balance from the active exchange (REAL HL account).
-   * Falls back to paper portfolio ONLY if in paper mode or the exchange
-   * engine is unavailable.
+   * Get account balance: the REAL HL account in real mode (throws when it
+   * cannot be read), the practice portfolio in paper mode.
    *
    * ═══ 前文後理 (data provenance) ═══
    * - Real mode: returns the REAL Hyperliquid account (total = accountValue
@@ -192,18 +262,13 @@ export class TradingManager {
    *   balance/equity; paper trades never touch the HL account.
    */
   async getBalance(): Promise<ExchangeAccountInfo> {
-    const engine = this.getActiveEngine();
-    if (engine) {
-      try {
-        return await engine.getBalance();
-      } catch (err) {
-        log.error(`Failed to get balance from ${engine.name}: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    } else if (this.config.tradeMode === 'real') {
-      log.warn('Real mode is active but no exchange engine is initialized. Set HYPERLIQUID_WALLET_ADDRESS + HYPERLIQUID_PRIVATE_KEY in .env and restart.');
+    if (this.config.tradeMode === 'real') {
+      const real = await this.getRealBalance();
+      // Practice money must never be shown, or used, as if it were real money.
+      if (!real) throw new Error('The real account balance could not be read');
+      return real;
     }
 
-    // Fallback to paper portfolio
     const p = this.portfolio.getPortfolio();
     return {
       free: p.balance,
@@ -241,6 +306,67 @@ export class TradingManager {
   }
 
   /**
+   * Who opened this trade? What the user opened on Hyperliquid's own page (or with another program) belongs to the
+   * user: MATS does not close it, gives it no stop, and opens nothing in the same market.
+   */
+  private isOurs(position: Position): boolean {
+    const known = this.portfolio.getPosition(normalizeSymbol(position.symbol));
+    const ours = known?.agentId === 'hyperliquid-real';
+    if (ours && known.side === position.side && !differs(known.averageEntryPrice, position.averageEntryPrice)) return true;
+    return position.openedByMats ?? ours;
+  }
+
+  /** The trades of MATS that are open on Hyperliquid. Throws when Hyperliquid does not answer. */
+  private async openTrades(engine: RealTradingEngine): Promise<Position[]> {
+    const all = await engine.getPositions();
+    const ours = all.filter((p) => this.isOurs(p));
+    this.usersTrades = all.filter((p) => !ours.includes(p)).map(({ symbol, side }) => ({ symbol: normalizeSymbol(symbol), side }));
+    return ours;
+  }
+
+  private async isUsersTrade(engine: RealTradingEngine, symbol: string): Promise<boolean> {
+    const open = await engine.positionIn(symbol);
+    return open !== null && !this.isOurs(open);
+  }
+
+  /** What is open in a market into which MATS wants to go. A trade that ended a moment ago can stay in the list for some seconds. */
+  private async stillOpenIn(engine: RealTradingEngine, symbol: string): Promise<Position | null> {
+    let open = await engine.positionIn(symbol);
+    for (let i = 0; open && i < 2; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      open = await engine.positionIn(symbol);
+    }
+    return open;
+  }
+
+  /**
+   * Books a real trade that is gone from the exchange: its stop, its target or the user closed it there.
+   * Null while its sale is not in the history yet (that can take a few seconds): then the next round looks again.
+   */
+  async bookEnded(engine: RealTradingEngine, pos: Position): Promise<TradeRecord | null> {
+    const closing = await engine.closingOf(pos, pos.openedAt);
+    const since = this.goneSince.get(pos.symbol) ?? Date.now();
+    if (!closing && Date.now() - since < NO_HISTORY_MS) {
+      this.goneSince.set(pos.symbol, since);
+      log.warn(`⚠️ ${pos.symbol} is not among the open positions, but no closing fill was found — looking again next round`);
+      return null;
+    }
+    this.goneSince.delete(pos.symbol);
+    log.info(`📉 Exchange position closed on HL: ${pos.symbol} @ ${closing?.price ?? 'unknown price'} — closing local mirror`);
+    return this.portfolio.closeExchangePosition(pos.symbol, closing?.price ?? pos.currentPrice, closing, closing && (await engine.whyClosed(closing)));
+  }
+
+  /** Trades the user opened, as seen the last time MATS looked. */
+  getUsersTrades(): ReadonlyArray<{ symbol: string; side: Position['side'] }> {
+    return this.usersTrades;
+  }
+
+  /** The trades of MATS that are open on Hyperliquid, also while practice money is used. */
+  async getRealTrades(): Promise<Position[]> {
+    return this.hyperliquidEngine ? this.openTrades(this.hyperliquidEngine) : [];
+  }
+
+  /**
    * Get positions from the active exchange.
    * Falls back to paper portfolio if in paper mode.
    */
@@ -248,9 +374,11 @@ export class TradingManager {
     const engine = this.getActiveEngine();
     if (engine) {
       try {
-        return await engine.getPositions();
+        return await this.openTrades(engine);
       } catch (err) {
+        // Never the practice trades instead: they would be shown, and imported, as real ones.
         log.error(`Failed to get positions from ${engine.name}: ${err instanceof Error ? err.message : String(err)}`);
+        throw err;
       }
     }
 
@@ -259,6 +387,116 @@ export class TradingManager {
   }
 
   // ── Order Execution ──
+
+  /** Stop and target from the market's own levels, seen from the price the order really got. */
+  async smartStops(
+    decision: TradingDecision,
+    actualEntryPrice: number,
+    actualLeverage: number,
+    entryData?: EntryFeatures,
+  ): Promise<{ sl: number; tp: number }> {
+    // v2.0.832: SMART SL/TP — priority: S/R zones → 50-candle 頂底 → ATR floor → config.
+    // SL = below nearest support (or candle low), TP = at nearest resistance (or candle high).
+    // ATR only ensures SL ≥ 1.5×ATR (prevents noise stop-out); TP is at least twice as far as SL.
+    const srSupport = (decision as any).srSupport as number | null | undefined;
+    const srResistance = (decision as any).srResistance as number | null | undefined;
+    const srSupportStrength = (decision as any).srSupportStrength as 'strong' | 'moderate' | 'weak' | null | undefined;
+    const srResistanceStrength = (decision as any).srResistanceStrength as 'strong' | 'moderate' | 'weak' | null | undefined;
+    const slPctDefault = 0.015; // 1.5% default
+    const tpPctDefault = 0.03;  // 3% default
+
+    // v2.0.832: Fetch 50-candle high/low for SL/TP (non-blocking, fail-open)
+    let candleHigh: number | null = null;
+    let candleLow: number | null = null;
+    try {
+      const hl = await fetchCandleHighLow(decision.symbol, 50);
+      candleHigh = hl.high;
+      candleLow = hl.low;
+    } catch { /* non-critical — fall back to S/R or ATR */ }
+
+    // v2.0.832: Fetch ATR for SL floor (non-blocking, fail-open)
+    let atrForSmartSLTP = 0;
+    try {
+      atrForSmartSLTP = await getATR(decision.symbol);
+    } catch { /* non-critical — SL floor falls back to 0.5% */ }
+
+    // v2.0.852: Fetch MFE calibration (data-driven TP target/cap + SL
+    // floor) from candle-derived price-extension distributions. Cached
+    // 15 min per symbol; fail-open → null falls back to default SL/TP.
+    let mfeCal: import('../analysis/mfe-calibrator.ts').MfeCalibrationResult | null = null;
+    try {
+      mfeCal = await getMfeCalibration(decision.symbol);
+    } catch { /* non-critical — MFE calibration falls back to defaults */ }
+
+    // v2.0.849: Fetch short-term momentum for momentum-adaptive SL
+    // (v2.0.207 #C: SL ≥ 2.5×adverseMomentum). Non-blocking, fail-open.
+    // getMomentum is the same 1h-candle data source as getATR so the
+    // momentum is consistent with the ATR floor. Previously this widening
+    // only lived in the DEAD computeATRSLTP — now wired into the live path.
+    //
+    // v2.0.849-fix: getMomentum returns SIGNED momentum (positive = rising,
+    // negative = falling). computeSmartSLTP expects adverseMomentum = a
+    // NON-NEGATIVE magnitude of the move AGAINST this position. We must
+    // convert per-side here, exactly like computeATRSLTP does internally:
+    //   BUY  adverse = max(0, -momentum)  (a rising market is FAVOURABLE)
+    //   SELL adverse = max(0, +momentum)  (a falling market is FAVOURABLE)
+    // Otherwise BUY trades lost their down-move protection entirely (the
+    // sign flip zeroed it) and got spurious widening on favourable up-moves.
+    let signedMomentum = 0;
+    try {
+      signedMomentum = await getMomentum(decision.symbol, 5);
+    } catch { /* non-critical — no momentum floor */ }
+    const adverseMomentum = (decision.action === 'buy')
+      ? Math.max(0, -signedMomentum)
+      : Math.max(0, signedMomentum);
+
+    // v2.0.849: OLR P(win) confidence for confidence-scaled SL (v2.0.231).
+    // High confidence (>0.8) → wider SL to avoid premature stops; low (<0.5)
+    // → tighter SL. The TRUE entry-time P(win) flows through `entryData`
+    // (EntryFeatures.olrPWin), NOT on the decision object — reading it from
+    // decision.olrPWin would always be undefined, silently disabling this
+    // protection. Fall back to decision.entryOlrPWin only if entryData is
+    // absent (older callers).
+    const entryOlrConfidence = entryData?.olrPWin
+      ?? (decision as unknown as Record<string, unknown>)['olrPWin'] as number | undefined
+      ?? (decision as unknown as Record<string, unknown>)['entryOlrPWin'] as number | undefined;
+
+    // v2.0.832: Compute smart SL/TP
+    // v2.0.849: Pass adverseMomentum + olrConfidence for momentum-adaptive
+    //           + execution-lens + confidence SL widening
+    // v2.0.852: Pass MFE calibration (data-driven TP target/cap + SL floor).
+    const smartSLTP = computeSmartSLTP({
+      entryPrice: actualEntryPrice,
+      side: decision.action as 'buy' | 'sell',
+      srSupport: srSupport ?? null,
+      srResistance: srResistance ?? null,
+      srSupportStrength: srSupportStrength ?? null,
+      srResistanceStrength: srResistanceStrength ?? null,
+      candleHigh,
+      candleLow,
+      atr: atrForSmartSLTP,
+      stopLossPct: decision.stopLossPct ?? slPctDefault,
+      takeProfitPct: decision.takeProfitPct ?? tpPctDefault,
+      riskProfile: this.riskProfile,
+      // P21-B: P21-C 實測 stop-slip → SL 地板(冷啟動 null → undefined → no-op)
+      stopSlippageBps: estimateStopSlippageBps(decision.symbol, decision.action as 'buy' | 'sell') ?? undefined,
+      adverseMomentum,
+      olrConfidence: entryOlrConfidence,
+      // v2.0.852: Pass the ACTUAL fill leverage so computeSmartSLTP can
+      // widen the SL floor on high-leverage positions (prevents normal
+      // volatility from stopping out a 10x position at a 0.81% structural
+      // SL — the SILVER SELL defect).
+      leverage: actualLeverage,
+      // v2.0.852: MFE calibration (fail-open — null falls back to defaults).
+      // Cached 15 min per symbol so it does not re-fetch every trade.
+      mfeCalibration: mfeCal ?? undefined,
+      // v2.0.870-P65-attack(E1 盈利提升): OPEX 期間 SL 加闊 ×1.5(widen-only)
+      eventRisk: getOptionsDataManager().getOptionsContext(decision.symbol).eventRisk,
+      // P81: per-symbol MAE p95 floor（widen-only——只加闊唔收窄）
+      maeMfeP95: this.maeMfeP95Provider?.(decision.symbol) ?? undefined,
+    });
+    return smartSLTP;
+  }
 
   /**
    * Execute a trading decision through the active engine or paper trading.
@@ -285,12 +523,16 @@ export class TradingManager {
    *   7. Post-trade sync (fetch actual fill price + leverage from HL)
    *   8. SL/TP placement (using actual fill price, not decision price)
    */
-  async executeDecision(decision: TradingDecision, entryData?: EntryFeatures): Promise<{
-    success: boolean;
-    orderId?: string;
-    error?: string;
-    paperReports?: any[];
-  }> {
+  async executeDecision(
+    decision: TradingDecision,
+    entryData?: EntryFeatures,
+    /** Asked right before the order is sent. */
+    stillWanted: () => boolean = () => true,
+  ): Promise<RealTradeAnswer> {
+    return this.oneOrder.runExclusive(() => this.executeDecisionAlone(decision, stillWanted, entryData));
+  }
+
+  private async executeDecisionAlone(decision: TradingDecision, stillWanted: () => boolean, entryData?: EntryFeatures): Promise<RealTradeAnswer> {
     const engine = this.getActiveEngine();
 
     if (engine) {
@@ -324,7 +566,38 @@ export class TradingManager {
         return { success: false, error: 'No valid price available for real trade' };
       }
 
-      const equity = this.portfolio.getEquity();
+      // The size is a share of the REAL account. `portfolio.getEquity()` is the
+      // practice account (1,000 dollars at first): sizing from it made "10 %" mean
+      // 100 dollars whatever the user really has.
+      const equity = (await this.getRealBalance())?.total;
+      if (equity === undefined) {
+        return { success: false, error: 'Could not read the real account balance — no order was sent' };
+      }
+      // One market holds one position: an order would be added to what is open there, or close it.
+      try {
+        const open = await this.stillOpenIn(engine, sym);
+        if (open) {
+          return {
+            success: false,
+            error: this.isOurs(open)
+              ? `${decision.symbol} is still open on Hyperliquid — no second order was sent`
+              : `[own-trade] ${decision.symbol}: you have a trade of your own here, MATS leaves this market alone`,
+          };
+        }
+      } catch (err) {
+        return { success: false, error: `Could not read the open trades — no order was sent (${err instanceof Error ? err.message : String(err)})` };
+      }
+      if ((this.noStopUntil.get(sym) ?? 0) > Date.now()) {
+        return { success: false, error: `[no-stop] ${decision.symbol}: the exchange refused the stop-loss of the last trade, so MATS stays out for a day` };
+      }
+      // Enough lost: nothing new is opened. What is already open may still be closed.
+      if (this.realMoneyGuard && !this.portfolio.hasPosition(sym)) {
+        const stop = await this.realMoneyGuard.check(this.config.hyperliquidWalletAddress, equity);
+        if (stop) {
+          log.warn(`⛔ No new real trade in ${decision.symbol}: ${stop}`);
+          return { success: false, error: `[loss-limit] ${stop}` };
+        }
+      }
       const positionSize = decision.positionSizePct * equity;
       let quantity = positionSize / price;
 
@@ -346,6 +619,11 @@ export class TradingManager {
         return { success: false, error: 'Position size too small' };
       }
 
+      // The deposit must last beyond the stop, or Hyperliquid would close the trade first. That, and the
+      // market's own limit, can mean less leverage than asked for, and so a larger deposit.
+      const stopLossBps = Math.round(Math.max(decision.stopLossPct ?? 0, decision.exact ? 0 : WIDEST_STOP) * 10_000);
+      const leverage = (await engine.leverageFor(decision.symbol, decision.leverage ?? 10, stopLossBps).catch(() => null)) ?? decision.leverage ?? 10;
+
       // v2.0.XX: Cumulative margin check BEFORE sending the order to HL.
       // In real mode, the exchange holds the actual margin — but we check
       // locally first so we don't send an order that exceeds the user's
@@ -364,18 +642,16 @@ export class TradingManager {
         // which would make margin Infinity/NaN and bypass the cap check.
         totalMarginExposure += (pos.quantity * pos.averageEntryPrice) / safeLeverage(pos.leverage);
       }
-      const newMargin = (quantity * price) / safeLeverage(decision.leverage ?? 10);
+      const newMargin = (quantity * price) / safeLeverage(leverage);
       const totalMarginAfter = totalMarginExposure + newMargin;
-      // Use exchange TOTAL equity if available, otherwise paper equity as proxy
-      const exBal = await this.getBalance();
-      const checkBalance = exBal.total > 0 ? exBal.total : equity;
+      const checkBalance = equity;
       const maxMargin = checkBalance * this.maxPortionPct;
 
-      if (totalMarginAfter > maxMargin) {
+      if (totalMarginAfter > maxMargin && !decision.exact) {
         const allowedNewMargin = Math.max(0, maxMargin - totalMarginExposure);
         if (allowedNewMargin > 0) {
           // Scale down to fit within limit
-          const scaledQty = (allowedNewMargin * (decision.leverage ?? 10)) / price;
+          const scaledQty = (allowedNewMargin * leverage) / price;
           if (scaledQty * price >= HL_MIN_NOTIONAL_USD) {
             log.info(`Real position scaled down: ${quantity.toFixed(6)} → ${scaledQty.toFixed(6)} (cumulative margin ${((totalMarginAfter / checkBalance) * 100).toFixed(1)}% > ${(this.maxPortionPct * 100).toFixed(0)}%)`);
             quantity = scaledQty;
@@ -406,13 +682,16 @@ export class TradingManager {
         agentId: '' as any,
         // v2.0.32: Pass leverage via metadata so placeOrder() can call
         // updateLeverage() on HL before placing the order.
-        metadata: { leverage: decision.leverage ?? 10 },
+        metadata: { leverage, stopLossBps },
       };
 
-      const result = await engine.placeOrder(order);
+      if (!stillWanted()) return { success: false, error: PAUSED_BEFORE_ORDER };
+      const result = await engine.placeOrder(order, stillWanted);
 
       if (result.success && result.orderId) {
-        log.info(`Real trade executed: ${decision.action.toUpperCase()} ${quantity.toFixed(6)} ${decision.symbol} via ${engine.name}`);
+        // What was really bought, at the price it was really bought for.
+        const { size: filledSize, price: filledPrice } = result.filled ?? { size: quantity, price };
+        log.info(`Real trade executed: ${decision.action.toUpperCase()} ${filledSize} ${decision.symbol} @ ${filledPrice} via ${engine.name}`);
 
         // v2.0.153: Mirror via importExchangePosition — stores in realPositions
         // WITHOUT deducting margin from paper balance. The old code called
@@ -422,12 +701,15 @@ export class TradingManager {
         this.portfolio.importExchangePosition(
           decision.symbol,
           decision.action as 'buy' | 'sell',
-          quantity,
-          price,
-          decision.leverage ?? 1,
+          filledSize,
+          filledPrice,
+          leverage,
           Date.now(),
           entryData,
         );
+        // A fixed rule knows its stop already; the AI team's is worked out from the price below.
+        const mirror = this.portfolio.getPosition(sym);
+        if (mirror && decision.exact) setFirstStops(mirror, computeSLTP(filledPrice, decision.action, decision.stopLossPct, decision.takeProfitPct));
 
         // v2.0.136: Tag is already set by importExchangePosition (agentId='hyperliquid-real').
         // No need to re-tag here.
@@ -436,11 +718,10 @@ export class TradingManager {
         // using the ACTUAL fill price (not the decision price). Retry on failure.
         // The position must NEVER be left unprotected — if SL/TP placement fails,
         // retry up to 3 times. If still failing, close the position (safety first).
-        const sym = decision.symbol.includes(':') ? decision.symbol : decision.symbol.toLowerCase();
 
         // Step 1: Fetch the actual fill price from the exchange
-        let actualEntryPrice = price; // fallback to decision price
-        let actualLeverage = decision.leverage ?? 10;
+        let actualEntryPrice = filledPrice;
+        let actualLeverage = leverage;
         let actualOpenedAt = Date.now();
         try {
           const exchangePositions = await engine.getPositions();
@@ -483,127 +764,21 @@ export class TradingManager {
           actualEntryPrice = price;
         }
         if (!Number.isFinite(actualLeverage) || actualLeverage <= 0 || actualLeverage > 50) {
-          log.warn(`⚠️ Invalid leverage ${actualLeverage} for ${decision.symbol} — falling back to ${decision.leverage ?? 10}`);
-          actualLeverage = decision.leverage ?? 10;
+          log.warn(`⚠️ Invalid leverage ${actualLeverage} for ${decision.symbol} — falling back to ${leverage}`);
+          actualLeverage = leverage;
         }
 
         // Step 2: Calculate SL/TP from the ACTUAL fill price
-        // v2.0.832: SMART SL/TP — priority: S/R zones → 50-candle 頂底 → ATR floor → config.
-        // SL = below nearest support (or candle low), TP = at nearest resistance (or candle high).
-        // ATR only ensures SL ≥ 1.5×ATR (prevents noise stop-out). TP is NOT widened for R:R.
-        // 賺少都係賺 — if market structure says TP is close, we take it.
-        const srSupport = (decision as any).srSupport as number | null | undefined;
-        const srResistance = (decision as any).srResistance as number | null | undefined;
-        const srSupportStrength = (decision as any).srSupportStrength as 'strong' | 'moderate' | 'weak' | null | undefined;
-        const srResistanceStrength = (decision as any).srResistanceStrength as 'strong' | 'moderate' | 'weak' | null | undefined;
-        const slPctDefault = 0.015; // 1.5% default
-        const tpPctDefault = 0.03;  // 3% default
-
-        // v2.0.832: Fetch 50-candle high/low for SL/TP (non-blocking, fail-open)
-        let candleHigh: number | null = null;
-        let candleLow: number | null = null;
-        try {
-          const hl = await fetchCandleHighLow(decision.symbol, 50);
-          candleHigh = hl.high;
-          candleLow = hl.low;
-        } catch { /* non-critical — fall back to S/R or ATR */ }
-
-        // v2.0.832: Fetch ATR for SL floor (non-blocking, fail-open)
-        let atrForSmartSLTP = 0;
-        try {
-          atrForSmartSLTP = await getATR(decision.symbol);
-        } catch { /* non-critical — SL floor falls back to 0.5% */ }
-
-        // v2.0.852: Fetch MFE calibration (data-driven TP target/cap + SL
-        // floor) from candle-derived price-extension distributions. Cached
-        // 15 min per symbol; fail-open → null falls back to default SL/TP.
-        let mfeCal: import('../analysis/mfe-calibrator.ts').MfeCalibrationResult | null = null;
-        try {
-          mfeCal = await getMfeCalibration(decision.symbol);
-        } catch { /* non-critical — MFE calibration falls back to defaults */ }
-
-        // v2.0.849: Fetch short-term momentum for momentum-adaptive SL
-        // (v2.0.207 #C: SL ≥ 2.5×adverseMomentum). Non-blocking, fail-open.
-        // getMomentum is the same 1h-candle data source as getATR so the
-        // momentum is consistent with the ATR floor. Previously this widening
-        // only lived in the DEAD computeATRSLTP — now wired into the live path.
-        //
-        // v2.0.849-fix: getMomentum returns SIGNED momentum (positive = rising,
-        // negative = falling). computeSmartSLTP expects adverseMomentum = a
-        // NON-NEGATIVE magnitude of the move AGAINST this position. We must
-        // convert per-side here, exactly like computeATRSLTP does internally:
-        //   BUY  adverse = max(0, -momentum)  (a rising market is FAVOURABLE)
-        //   SELL adverse = max(0, +momentum)  (a falling market is FAVOURABLE)
-        // Otherwise BUY trades lost their down-move protection entirely (the
-        // sign flip zeroed it) and got spurious widening on favourable up-moves.
-        let signedMomentum = 0;
-        try {
-          signedMomentum = await getMomentum(decision.symbol, 5);
-        } catch { /* non-critical — no momentum floor */ }
-        const adverseMomentum = (decision.action === 'buy')
-          ? Math.max(0, -signedMomentum)
-          : Math.max(0, signedMomentum);
-
-        // v2.0.849: OLR P(win) confidence for confidence-scaled SL (v2.0.231).
-        // High confidence (>0.8) → wider SL to avoid premature stops; low (<0.5)
-        // → tighter SL. The TRUE entry-time P(win) flows through `entryData`
-        // (EntryFeatures.olrPWin), NOT on the decision object — reading it from
-        // decision.olrPWin would always be undefined, silently disabling this
-        // protection. Fall back to decision.entryOlrPWin only if entryData is
-        // absent (older callers).
-        const entryOlrConfidence = entryData?.olrPWin
-          ?? (decision as unknown as Record<string, unknown>)['olrPWin'] as number | undefined
-          ?? (decision as unknown as Record<string, unknown>)['entryOlrPWin'] as number | undefined;
-
-        // v2.0.832: Compute smart SL/TP
-        // v2.0.849: Pass adverseMomentum + olrConfidence for momentum-adaptive
-        //           + execution-lens + confidence SL widening
-        // v2.0.852: Pass MFE calibration (data-driven TP target/cap + SL floor).
-        const smartSLTP = computeSmartSLTP({
-          entryPrice: actualEntryPrice,
-          side: decision.action as 'buy' | 'sell',
-          srSupport: srSupport ?? null,
-          srResistance: srResistance ?? null,
-          srSupportStrength: srSupportStrength ?? null,
-          srResistanceStrength: srResistanceStrength ?? null,
-          candleHigh,
-          candleLow,
-          atr: atrForSmartSLTP,
-          stopLossPct: decision.stopLossPct ?? slPctDefault,
-          takeProfitPct: decision.takeProfitPct ?? tpPctDefault,
-          riskProfile: this.riskProfile,
-          // P21-B: P21-C 實測 stop-slip → SL 地板(冷啟動 null → undefined → no-op)
-          stopSlippageBps: estimateStopSlippageBps(decision.symbol, decision.action as 'buy' | 'sell') ?? undefined,
-          adverseMomentum,
-          olrConfidence: entryOlrConfidence,
-          // v2.0.852: Pass the ACTUAL fill leverage so computeSmartSLTP can
-          // widen the SL floor on high-leverage positions (prevents normal
-          // volatility from stopping out a 10x position at a 0.81% structural
-          // SL — the SILVER SELL defect).
-          leverage: actualLeverage,
-          // v2.0.852: MFE calibration (fail-open — null falls back to defaults).
-          // Cached 15 min per symbol so it does not re-fetch every trade.
-          mfeCalibration: mfeCal ?? undefined,
-          // v2.0.870-P65-attack(E1 盈利提升): OPEX 期間 SL 加闊 ×1.5(widen-only)
-          eventRisk: getOptionsDataManager().getOptionsContext(decision.symbol).eventRisk,
-          // P81: per-symbol MAE p95 floor（widen-only——只加闊唔收窄）
-          maeMfeP95: this.maeMfeP95Provider?.(decision.symbol) ?? undefined,
-        });
-
-        let slPrice = smartSLTP.sl;
-        let tpPrice = smartSLTP.tp;
-
-        // v2.0.832: Old ATR-based + S/R fallback + R:R fix logic REMOVED.
-        // computeSmartSLTP handles everything: S/R zones → 50-candle 頂底 → ATR floor.
-        // No R:R hard guarantee — TP is set at market structure levels, not forced.
-        // 賺少都係賺.
-
+        const { sl: slPrice, tp: tpPrice } = decision.exact
+          ? computeSLTP(actualEntryPrice, decision.action, decision.stopLossPct, decision.takeProfitPct)
+          : await this.smartStops(decision, actualEntryPrice, actualLeverage, entryData);
         const slPctActual = Math.abs(slPrice - actualEntryPrice) / actualEntryPrice;
         const tpPctActual = Math.abs(tpPrice - actualEntryPrice) / actualEntryPrice;
-        log.info(`🎯 SL/TP from S/R: ${decision.symbol} entry=$${actualEntryPrice.toFixed(2)} SL=$${slPrice.toFixed(2)} (${(slPctActual*100).toFixed(2)}%) TP=$${tpPrice.toFixed(2)} (${(tpPctActual*100).toFixed(2)}%) S/R: support=${srSupport ?? 'N/A'} resistance=${srResistance ?? 'N/A'}`);
+        log.info(`🎯 SL/TP: ${decision.symbol} entry=$${actualEntryPrice.toFixed(2)} SL=$${slPrice.toFixed(2)} (${(slPctActual*100).toFixed(2)}%) TP=$${tpPrice.toFixed(2)} (${(tpPctActual*100).toFixed(2)}%)`);
 
         // Step 3: Place SL/TP on the exchange with retry logic
         if (engine instanceof HyperliquidEngine) {
+          const justOpened = { quantity: filledSize, side: decision.action, averageEntryPrice: actualEntryPrice, currentPrice: actualEntryPrice };
           let sltpSuccess = false;
           for (let attempt = 1; attempt <= 3; attempt++) {
             try {
@@ -615,7 +790,7 @@ export class TradingManager {
                 // REST getPositions() lags behind the fresh fill (WS-confirmed but
                 // not yet REST-indexed). Prevents the race that left positions
                 // unprotected on the open cycle.
-                { quantity, side: decision.action === 'buy' ? 'buy' : 'sell', averageEntryPrice: actualEntryPrice, currentPrice: actualEntryPrice },
+                justOpened,
               );
               if (sltpSuccess) {
                 log.info(`✅ SL/TP placed on HL (attempt ${attempt}): ${decision.symbol} SL=$${slPrice.toFixed(2)} TP=$${tpPrice.toFixed(2)}`);
@@ -634,20 +809,25 @@ export class TradingManager {
             // SAFETY: If SL/TP placement fails after 3 retries, close the position.
             // An unprotected position with 10x leverage is too dangerous to leave open.
             log.error(`🚨 SL/TP placement failed after 3 retries — CLOSING POSITION for safety: ${decision.symbol}`);
-            try {
-              await engine.closePosition(decision.symbol);
+            const closed = await engine.closePosition(decision.symbol, justOpened).catch((closeErr: unknown) => {
+              log.error(`Safety close failed: ${closeErr instanceof Error ? closeErr.message : String(closeErr)}`);
+              return false;
+            });
+            if (closed) {
               log.warn(`🛡️ Safety close executed: ${decision.symbol} — position closed because SL/TP could not be placed`);
-            } catch (closeErr) {
-              log.error(`🚨🚨 SAFETY CLOSE ALSO FAILED: ${closeErr instanceof Error ? closeErr.message : String(closeErr)} — POSITION IS UNPROTECTED ON HL!`);
+              this.noStopUntil.set(sym, Date.now() + NO_STOP_PAUSE_MS);
+              const opened = this.portfolio.getPosition(sym);
+              if (opened) await this.bookEnded(engine, opened);
+              return { success: false, error: `[no-stop] ${decision.symbol}: the exchange refused the stop-loss, so the trade was closed again` };
             }
+            log.error(`🚨🚨 SAFETY CLOSE ALSO FAILED: ${decision.symbol} IS OPEN ON HYPERLIQUID WITHOUT A STOP. The next round tries again.`);
           }
         }
 
         // Step 4: Update the local mirror's SL/TP with the actual fill-based prices
         const mirrorPos = this.portfolio.getPosition(sym);
         if (mirrorPos) {
-          const posId = mirrorPos.id;
-          this.portfolio.adjustPosition(posId, slPrice, tpPrice);
+          setFirstStops(mirrorPos, { sl: slPrice, tp: tpPrice });
           mirrorPos.agentId = 'hyperliquid-real';
           log.info(`Mirror SL/TP set: ${decision.symbol} SL=$${slPrice.toFixed(2)} TP=$${tpPrice.toFixed(2)}`);
         }
@@ -695,22 +875,8 @@ export class TradingManager {
     if (!engine) return;
 
     try {
-      const exchangePositions = await engine.getPositions();
-      if (!exchangePositions) return;
-
-      // v2.0.79: Track which DEXes were successfully fetched.
-      // If a DEX fetch failed (429/500), we must NOT close local mirrors
-      // for symbols on that DEX — they may still be open on HL.
-      const fetchedDexSymbols = new Set<string>();
-      for (const exPos of exchangePositions) {
-        if (exPos.symbol.includes(':')) {
-          // DEX 1-8 symbol — mark the prefix as fetched
-          fetchedDexSymbols.add(exPos.symbol.split(':')[0]!.toLowerCase());
-        } else {
-          // DEX 0 symbol
-          fetchedDexSymbols.add('');
-        }
-      }
+      // Complete, or an error: half a list would look like closed trades.
+      const exchangePositions = await this.openTrades(engine);
 
       // Build a map of exchange positions by normalized symbol
       const exMap = new Map<string, Position>();
@@ -719,154 +885,29 @@ export class TradingManager {
         exMap.set(sym, exPos);
       }
 
-      // v2.0.32: Safety check — if getPositions() returned an empty array but
-      // we have exchange-imported positions locally, we need to determine if
-      // this is a genuine "all positions closed on HL" or an API failure.
-      // v2.0.35 FIX: Previously this skipped close entirely when exMap.size === 0,
-      // which meant the LAST position to close was never detected — the local
-      // mirror stayed forever, no trade record was created, no learning happened.
-      // Now we fetch recent fills to verify: if there's a closing fill after the
-      // position was opened, the position was genuinely closed on HL.
       const localExchangePositions = this.portfolio.getOpenSymbols().filter(sym => {
         const pos = this.portfolio.getPosition(sym);
         return pos && pos.agentId === 'hyperliquid-real';
       });
 
-      if (exMap.size === 0 && localExchangePositions.length > 0) {
-        // v2.0.35: Don't just skip — check recent fills to see if the position
-        // was actually closed on HL. If there's a closing fill after openedAt,
-        // it's a genuine close, not an API failure.
-        let recentFillsForCheck: Array<{ symbol: string; closedPnl: number; side: string; price: number; size: number; timestamp: number; fee: number; dir: string }> = [];
-        if (engine instanceof HyperliquidEngine) {
-          try {
-            recentFillsForCheck = await engine.getRecentFills(50);
-          } catch { /* non-critical */ }
-        }
-        const genuinelyClosed: string[] = [];
-        const uncertain: string[] = [];
-        for (const localSym of localExchangePositions) {
-          const localPos = this.portfolio.getPosition(localSym);
-          if (!localPos) continue;
-          // v2.0.159: Check closing direction matches — BUY position closed by SELL fill, etc.
-          // v2.0.166: Use f.side not f.dir.startsWith() — see comment below.
-          const expectedCloseSide = localPos.side === 'buy' ? 'sell' : 'buy';
-          const closingFill = recentFillsForCheck.find(f =>
-            f.symbol.toLowerCase() === localSym.toLowerCase() &&
-            !f.dir.toLowerCase().startsWith('open') &&
-            f.side === expectedCloseSide &&
-            f.timestamp >= localPos.openedAt
-          );
-          if (closingFill) {
-            genuinelyClosed.push(localSym);
-          } else {
-            uncertain.push(localSym);
-          }
-        }
-        if (genuinelyClosed.length > 0) {
-          log.info(`📉 syncExchangePositions: ${genuinelyClosed.length} position(s) confirmed closed via HL fills (exMap empty but closing fills found)`);
-          for (const localSym of genuinelyClosed) {
-            const localPos = this.portfolio.getPosition(localSym);
-            if (!localPos) continue;
-            const expectedCloseSide2 = localPos.side === 'buy' ? 'sell' : 'buy';
-            const closingFill = recentFillsForCheck.find(f =>
-              f.symbol.toLowerCase() === localSym.toLowerCase() &&
-              !f.dir.toLowerCase().startsWith('open') &&
-              f.side === expectedCloseSide2 &&
-              f.timestamp >= localPos.openedAt
-            );
-            const hlPnl = closingFill?.closedPnl;
-            const exitPrice = closingFill?.price ?? localPos.currentPrice;
-            log.info(`📉 Exchange position closed on HL: ${localSym} — closing local mirror (HL PnL: ${hlPnl !== undefined ? '$'+hlPnl.toFixed(2) : 'N/A'})`);
-            this.portfolio.closeExchangePosition(localSym, exitPrice, hlPnl);
-          }
-        }
-        if (uncertain.length > 0) {
-          // v2.0.156: NEVER assume a position is closed just because the API
-          // didn't return it. HL API failures (429/500/timeout) cause exMap
-          // to be empty even when positions are still open. Assuming closed
-          // creates phantom close records, then the next cycle re-imports the
-          // position → close again → infinite loop of duplicate trades.
-          // Only close if there's a confirmed closing fill on HL.
-          for (const localSym of uncertain) {
-            log.warn(`⚠️ syncExchangePositions: ${localSym} not on HL and no closing fill — NOT closing (could be API failure, position may still be open)`);
-          }
-        }
-        // If all positions were either closed or uncertain, return (no exMap to iterate)
-        if (exMap.size === 0) return;
-      }
-
-      // v2.0.32: Fetch recent HL fills to get actual realized PnL for closed positions.
-      // HL's closedPnl is the real money gained/lost (not leveraged), already includes fees.
-      let recentFills: Array<{ symbol: string; closedPnl: number; side: string; price: number; size: number; timestamp: number; fee: number; dir: string }> = [];
-      if (engine instanceof HyperliquidEngine) {
-        try {
-          recentFills = await engine.getRecentFills(20);
-        } catch { /* non-critical */ }
-      }
-
-      // v2.0.32: Close local mirrors for positions that are genuinely gone from HL.
-      // Only close if exMap is non-empty (proving the API worked) but doesn't include
-      // this symbol. This prevents false closes from API failures.
-      // v2.0.79: Also check that the DEX for this symbol was successfully fetched.
-      // If the DEX fetch failed (429/500), don't close local mirrors for symbols
-      // on that DEX — they may still be open on HL.
-      for (const localSym of localExchangePositions) {
-        const localPos = this.portfolio.getPosition(localSym);
-        if (!localPos) continue;
-        if (!exMap.has(localSym)) {
-          // v2.0.79: Check if this symbol's DEX was successfully fetched
-          const localDex = localSym.includes(':') ? localSym.split(':')[0]!.toLowerCase() : '';
-          if (!fetchedDexSymbols.has(localDex)) {
-            log.warn(`⏭️ syncExchangePositions: ${localSym} — DEX "${localDex || 'default'}" fetch failed, skipping close (position may still be open on HL)`);
-            continue;
-          }
-          // v2.0.33: Find the matching HL fill to get actual realized PnL.
-          // HL closedPnl is the real PnL (not leveraged), already net of fees.
-          // v2.0.33 FIX: Only match fills that occurred AFTER this position was
-          // opened (openedAt). Previously matched ANY closing fill for the same
-          // coin, which could match a stale fill from a previous close — creating
-          // duplicate close records for positions that were never closed.
-          // v2.0.156: Only close if there's a confirmed closing fill. Without a
-          // fill, the position may still be open on HL — the DEX fetch may have
-          // partially failed (returned some symbols but not others).
-          // v2.0.159: Also check that the fill direction matches the closing side
-          // of this position. A BUY position is closed by a SELL fill, and vice
-          // versa. Without this check, a closing fill from a PREVIOUS position
-          // (e.g. SELL CL closed → fill matches new BUY CL position) creates a
-          // fake close record for the new position.
-          // v2.0.166: Use f.side ("buy"/"sell") not f.dir.startsWith() — HL's dir
-          // field is "close long"/"close short"/"open long"/"open short", which
-          // never starts with "buy" or "sell". The old check always returned false,
-          // silently blocking ALL legitimate closes. Use f.side instead.
-          const expectedCloseSide = localPos.side === 'buy' ? 'sell' : 'buy';
-          const matchingFill = recentFills.find(f =>
-            f.symbol.toLowerCase() === localSym.toLowerCase() &&
-            !f.dir.toLowerCase().startsWith('open') && // only closing fills
-            f.side === expectedCloseSide && // must match closing direction (buy/sell)
-            f.timestamp >= localPos.openedAt // must be after this position opened
-          );
-          if (matchingFill) {
-            const hlPnl = matchingFill.closedPnl;
-            const exitPrice = matchingFill.price;
-            log.info(`📉 Exchange position closed on HL: ${localSym} — closing local mirror (HL PnL: $${hlPnl.toFixed(2)})`);
-            this.portfolio.closeExchangePosition(localSym, exitPrice, hlPnl);
-          } else {
-            log.warn(`⚠️ syncExchangePositions: ${localSym} not in exMap but no closing fill found — NOT closing (position may still be open on HL)`);
-          }
-        }
-      }
+      // A trade that is gone from the exchange was closed there: by its stop, its target or the user.
+      // The closing fill tells at which price and fee. Without one (a new trade can take a few seconds
+      // to appear) the trade is kept, and the next round looks again.
+      const gone = localExchangePositions.filter((sym) => !exMap.has(sym)).map((sym) => this.portfolio.getPosition(sym)!);
+      for (const pos of gone) await this.bookEnded(engine, pos);
 
       // Update or import exchange positions
       for (const [sym, exPos] of exMap) {
         if (this.portfolio.hasPosition(sym)) {
+          this.goneSince.delete(sym);
           const localPos = this.portfolio.getPosition(sym);
           if (localPos) {
             // v2.0.32: Check if the position has fundamentally changed
             // (side flip, quantity change, or entry price change).
             // If so, replace the mirror entirely with fresh SL/TP.
             const sideChanged = localPos.side !== exPos.side;
-            const qtyChanged = Math.abs(localPos.quantity - exPos.quantity) > 0.0001;
-            const entryChanged = Math.abs(localPos.averageEntryPrice - exPos.averageEntryPrice) > 0.01;
+            const qtyChanged = differs(localPos.quantity, exPos.quantity);
+            const entryChanged = differs(localPos.averageEntryPrice, exPos.averageEntryPrice);
 
             if (sideChanged || qtyChanged || entryChanged) {
               log.info(`🔄 Position changed on HL: ${sym} side=${localPos.side}→${exPos.side} qty=${localPos.quantity}→${exPos.quantity} entry=${localPos.averageEntryPrice}→${exPos.averageEntryPrice} — updating mirror`);
@@ -879,17 +920,14 @@ export class TradingManager {
                 localPos.quantity = exPos.quantity;
                 localPos.averageEntryPrice = exPos.averageEntryPrice;
                 localPos.leverage = exPos.leverage;
-                // v2.0.33: Only update openedAt if the exchange returned a real
-                // timestamp (non-zero). getPositions() returns 0 when no matching
-                // open fill was found — in that case preserve the existing openedAt
-                // instead of overwriting it with 0 or Date.now().
-                if (exPos.openedAt > 0) {
-                  localPos.openedAt = exPos.openedAt;
+                // The other direction is another trade. More or less of the same one keeps its stop and target.
+                if (sideChanged) {
+                  localPos.openedAt = exPos.openedAt > 0 ? exPos.openedAt : Date.now();
+                  const { sl: newSL, tp: newTP } = computeSLTP(exPos.averageEntryPrice, exPos.side);
+                  localPos.stopLossPrice = newSL;
+                  localPos.takeProfitPrice = newTP;
                 }
-                // Recalculate SL/TP based on new entry (uses config.risk defaults)
-                const { sl: newSL, tp: newTP } = computeSLTP(exPos.averageEntryPrice, exPos.side);
-                localPos.stopLossPrice = newSL;
-                localPos.takeProfitPrice = newTP;
+                this.portfolio.softUpdatePosition(sym, exPos.currentPrice);
                 log.info(`  → Exchange mirror updated in-place (no trade record)`);
               } else {
                 // Paper position — close properly + re-import as exchange position.
@@ -933,11 +971,8 @@ export class TradingManager {
             }
           }
         } else {
-          // v2.0.31: Import exchange position that doesn't exist locally
-          // (e.g. user opened a position manually on HL UI). Create a local
-          // mirror so agents can see and manage it (SL/TP, consensus close).
-          // Don't deduct margin from paper balance — this position was opened
-          // on the exchange, not in the paper portfolio.
+          // An order of MATS opened it, but this program does not know it: the answer
+          // was lost, or the data folder is new. Practice money is not touched.
           log.info(`📥 Importing exchange position into local mirror: ${exPos.symbol} ${exPos.side.toUpperCase()} qty=${exPos.quantity} entry=${exPos.averageEntryPrice.toFixed(2)} lev=${exPos.leverage}x`);
           // v2.0.33: If getPositions() couldn't find the open fill timestamp
           // (openedAt=0), fall back to Date.now() for new imports only.
@@ -951,6 +986,11 @@ export class TradingManager {
             exPos.leverage,
             exPos.openedAt > 0 ? exPos.openedAt : Date.now(),
           );
+          const mirror = this.portfolio.getPosition(sym);
+          if (mirror) {
+            const placed = await this.readHLTriggerPrices(sym);
+            setFirstStops(mirror, { sl: placed.sl ?? mirror.stopLossPrice!, tp: placed.tp ?? mirror.takeProfitPrice! });
+          }
         }
       }
     } catch (err) {
@@ -959,34 +999,21 @@ export class TradingManager {
   }
 
   /**
-   * Get the list of symbols that have open positions on the active exchange.
-   * In paper mode, returns the local portfolio's positions.
-   * Used by PortfolioTracker.reconcilePositions() to detect stale local mirrors.
-   */
-  async getOpenPositionSymbols(): Promise<string[]> {
-    const engine = this.getActiveEngine();
-    if (engine) {
-      try {
-        const positions = await engine.getPositions();
-        return positions.filter(p => Math.abs(p.quantity) > 0).map(p => p.symbol.includes(':') ? p.symbol : p.symbol.toLowerCase());
-      } catch (err) {
-        log.warn(`getOpenPositionSymbols from exchange failed: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
-    // Paper mode: no external exchange to reconcile against.
-    // Return all local positions (identity mapping = no effect).
-    // Stale price-based detection still runs via the polling mechanism:
-    // if a position's price stops updating because the data feed changed
-    // to a different symbol, it'll eventually get detected.
-    return this.portfolio.getOpenSymbols();
-  }
-
-  /**
    * Close a position on the active exchange or paper.
    */
   async closePosition(symbol: string, closeReason?: TradeRecord['closeReason']): Promise<boolean> {
     const engine = this.getActiveEngine();
     if (engine) {
+      // The trade of MATS may have ended a moment ago, and the user may have opened another one here.
+      try {
+        if (await this.isUsersTrade(engine, symbol)) {
+          log.warn(`${symbol}: the open trade belongs to the user — not closed`);
+          return false;
+        }
+      } catch (err) {
+        log.warn(`${symbol} not closed yet: ${err instanceof Error ? err.message : String(err)}`);
+        return false;
+      }
       const success = await engine.closePosition(symbol);
       if (success) {
         // v2.0.33: Use closeExchangePosition() for real positions (agentId='hyperliquid-real')
@@ -996,81 +1023,18 @@ export class TradingManager {
         const pos = this.portfolio.getPosition(symbol);
         if (pos) {
           if (pos.agentId === 'hyperliquid-real') {
-            // v2.0.853-fix3: Fetch the ACTUAL fill price + realized PnL from HL
-            // after the market close order fills. Previously this passed
-            // `pos.currentPrice` (the last WS tick price — potentially stale
-            // by seconds or minutes) and `undefined` for hlRealizedPnl, causing
-            // closeExchangePosition to self-calculate PnL from the stale price.
-            //
-            // Impact: TradeRecord.exitPrice + pnl were wrong → inferCloseReason
-            // compared stale price vs SL/TP → could misclassify close reason →
-            // computeLearningWeight applied wrong weight → OLR/EXP/RIL/AttnRes
-            // all learned from incorrect outcome + incorrect close context.
-            //
-            // syncExchangePositions already does this correctly (finds the
-            // closing fill from getRecentFills and uses fill.price + fill.closedPnl).
-            // This fix brings closePosition() to the same standard.
-            //
-            // v2.0.853-fix4: Race condition + cache defense. The fill may not
-            // appear in getRecentFills immediately after closePosition returns
-            // (HL REST lag 2-5s, same as CHANGELOG v2.0.160). Additionally,
-            // getRecentFills has a 10s cache (FILLS_CACHE_TTL_MS) that could
-            // return stale fills without the just-placed close. Fix:
-            //   1. Bust the fills cache via clearCaches() before fetching
-            //   2. Retry up to 2 times with 500ms delay (max 1s block —
-            //      v2.0.853-fix6: reduced from 3×1s=3s to 2×500ms=1s to avoid
-            //      blocking the decision cycle. 3s of blocking delayed price
-            //      updates + SL/TP monitoring for ALL other positions. 1s is
-            //      enough for HL REST to propagate in most cases; if not, the
-            //      fallback to pos.currentPrice is still better than blocking)
-            //   3. Only accept a fill with timestamp >= the close order time
-            //      (not just pos.openedAt) to avoid matching a stale fill from
-            //      a previous close on the same symbol
-            //
-            // Cold-start safe: if all retries fail, fall back to pos.currentPrice
-            // (same as pre-fix behavior — no regression, just no improvement).
-            const closeOrderTime = Date.now();
-            let fillPrice = pos.currentPrice;
-            let fillPnl: number | undefined;
-            try {
-              if (engine instanceof HyperliquidEngine) {
-                const expectedCloseSide = pos.side === 'buy' ? 'sell' : 'buy';
-                // Bust the fills cache so we get fresh data from HL REST
-                engine.clearCaches();
-
-                // Retry loop: HL REST may lag before the fill appears.
-                // v2.0.853-fix6: 2 attempts × 500ms = max 1s block (was 3×1s=3s).
-                for (let attempt = 1; attempt <= 2; attempt++) {
-                  const fills = await engine.getRecentFills(20);
-                  // Find the closing fill: same symbol, closing side, "close" dir,
-                  // timestamp after position opened AND after the close order was
-                  // placed (fix4: prevents matching a stale fill from a previous
-                  // close on the same symbol that happened after openedAt but
-                  // before this close order).
-                  const closingFill = fills.find(f =>
-                    f.symbol.toLowerCase() === symbol.toLowerCase() &&
-                    !f.dir.toLowerCase().startsWith('open') &&
-                    f.side === expectedCloseSide &&
-                    f.timestamp >= (pos.openedAt ?? 0) &&
-                    f.timestamp >= closeOrderTime - 10_000 // allow 10s clock skew
-                  );
-                  if (closingFill && closingFill.price > 0) {
-                    fillPrice = closingFill.price;
-                    fillPnl = closingFill.closedPnl;
-                    log.info(`📉 closePosition: using HL fill price $${fillPrice.toFixed(2)} (PnL: $${fillPnl.toFixed(2)}) for ${symbol} — was $${pos.currentPrice.toFixed(2)} (stale WS) [attempt ${attempt}]`);
-                    break;
-                  }
-                  // Fill not found yet — wait 500ms and retry (HL REST propagation)
-                  if (attempt < 2) {
-                    await new Promise(resolve => setTimeout(resolve, 500));
-                    engine.clearCaches(); // bust cache again before retry
-                  }
-                }
-              }
-            } catch {
-              // Non-critical — fall back to pos.currentPrice (same as pre-fix behavior)
+            // What it was really sold for. The history can be a moment behind the answer to the order; without a
+            // new sale in it the trade had ended before, by its stop for example.
+            const sentAt = Date.now() - 10_000; // 10 s for a clock that is not exact
+            const justSold = (c: ExchangeClosing | undefined) => c !== undefined && c.endedAt >= sentAt;
+            let closing = await engine.closingOf(pos, pos.openedAt);
+            for (let i = 0; i < 2 && !justSold(closing); i++) {
+              await new Promise((resolve) => setTimeout(resolve, 500));
+              closing = await engine.closingOf(pos, pos.openedAt);
             }
-            this.portfolio.closeExchangePosition(symbol, fillPrice, fillPnl, closeReason);
+            if (engine instanceof HyperliquidEngine) engine.clearCaches();
+            const reason = closing && !justSold(closing) ? await engine.whyClosed(closing) : closeReason;
+            this.portfolio.closeExchangePosition(symbol, closing?.price ?? pos.currentPrice, closing, reason);
           } else {
             // v2.0.143: This should not happen in real mode — paper positions
             // are closed via closeTrade() → portfolio.closePosition() directly.
@@ -1143,24 +1107,25 @@ export class TradingManager {
     // widen/gap constraints (it returns the accepted values without committing
     // them permanently — we snapshot prior values to enable rollback).
 
-    const pos = this.portfolio.getPosition(positionId);
+    // The callers name the trade by its number, by its market, or both.
+    const pos = this.portfolio.getPosition(positionId) ?? [...this.portfolio.getRealPositions(), ...this.portfolio.getPaperPositions()].find((p) => p.id === positionId);
     const prevSL = pos?.stopLossPrice;
     const prevTP = pos?.takeProfitPrice;
 
-    // Validate + compute the desired values via the local mirror (validates
-    // direction, no-widen, gap, narrowing). Returns false if the raw input was
-    // rejected → fall back to the position's existing validated values.
-    const accepted = this.portfolio.adjustPosition(positionId, sl, tp);
-    const desiredSL = accepted ? sl : pos?.stopLossPrice;
-    const desiredTP = accepted ? tp : pos?.takeProfitPrice;
+    // The local books check the new values (direction, no-widen, gap, step) and keep
+    // only those they accept: what stands there afterwards is what the exchange gets.
+    const accepted = this.portfolio.adjustPosition(pos?.id ?? positionId, sl, tp);
+    const desiredSL = pos?.stopLossPrice;
+    const desiredTP = pos?.takeProfitPrice;
 
     // ── Debounce (unchanged) ──
     if (pos) {
       const sym = normalizeSymbol(pos.symbol);
       const last = this.lastSLTPPlacement.get(sym);
       if (last && (Date.now() - last.ts) < this.SLTP_DEBOUNCE_MS) {
-        const slMatch = desiredSL === undefined || (last.sl !== undefined && Math.abs(last.sl - desiredSL) < 1);
-        const tpMatch = desiredTP === undefined || (last.tp !== undefined && Math.abs(last.tp - desiredTP) < 1);
+        const same = (a: number, b: number) => Math.abs(a - b) <= b * 0.0005;
+        const slMatch = desiredSL === undefined || (last.sl !== undefined && same(last.sl, desiredSL));
+        const tpMatch = desiredTP === undefined || (last.tp !== undefined && same(last.tp, desiredTP));
         if (slMatch && tpMatch) {
           log.info(`⏭️ SL/TP debounced for ${pos.symbol} — already placed ${Date.now() - last.ts}ms ago (SL=${desiredSL?.toFixed(2) ?? '-'} TP=${desiredTP?.toFixed(2) ?? '-'})`);
           return;
@@ -1175,9 +1140,9 @@ export class TradingManager {
       try {
         if (desiredSL !== undefined || desiredTP !== undefined) {
           const sym = normalizeSymbol(pos.symbol);
-          this.lastSLTPPlacement.set(sym, { sl: desiredSL, tp: desiredTP, ts: Date.now() });
-          hlOk = await engine.adjustPosition(pos.symbol, desiredSL, desiredTP);
+          hlOk = !(await this.isUsersTrade(engine, sym)) && (await engine.adjustPosition(pos.symbol, desiredSL, desiredTP));
           if (hlOk) {
+            this.lastSLTPPlacement.set(sym, { sl: desiredSL, tp: desiredTP, ts: Date.now() });
             log.info(`🔧 Real SL/TP placed on HL: ${pos.symbol} SL=${desiredSL?.toFixed(2) ?? '-'} TP=${desiredTP?.toFixed(2) ?? '-'}${accepted ? '' : ' (used existing — input rejected)'}`);
           }
         } else {
@@ -1288,343 +1253,40 @@ export class TradingManager {
     if (!engine || !(engine instanceof HyperliquidEngine)) return;
 
     try {
-      // Get all open orders on HL (both DEX 0 + xyz)
       const openOrders = await engine.getOpenOrders();
+      const held = new Map((await this.openTrades(engine)).map((p) => [normalizeSymbol(p.symbol), p]));
 
-      // v2.0.66: BATCH DEDUP — before per-position sync, clean up duplicate
-      // trigger orders left over from previous buggy cycles. Group by (coin, side),
-      // and if any group has > 2 orders (should be exactly 1 SL + 1 TP), cancel
-      // ALL orders in that group. Track which symbols were cleaned so the
-      // per-position loop below FORCES re-placement of 1 SL + 1 TP.
-      const cleanedSymbols = new Set<string>(); // normalized symbol → force re-place
-      const groups = new Map<string, Array<{ oid: number; coin: string }>>();
-      for (const o of openOrders) {
-        if (!o.triggerPx) continue; // only trigger orders
-        const key = `${o.coin.toLowerCase()}:${o.side}`;
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key)!.push({ oid: o.oid, coin: o.coin });
-      }
-      for (const [key, orders] of groups) {
-        if (orders.length > 2) {
-          const coin = orders[0]!.coin;
-          log.warn(`🧹 BATCH CLEANUP: ${coin} (${key}) has ${orders.length} duplicate trigger orders — cancelling ALL`);
-          const assetIdx = await engine.getAssetIndexForSymbol(coin);
-          for (const o of orders) {
-            try {
-              await engine.cancelOrderWithAsset(assetIdx, o.oid);
-            } catch { /* best-effort */ }
-          }
-          // Mark this symbol for forced re-placement. HL cancel is async so
-          // re-fetching openOrders may still show the old orders. We track
-          // cleaned symbols separately to force needsRefresh=true below.
-          cleanedSymbols.add(coin.toLowerCase());
-        }
-      }
-
-      // v2.0.32: Get actual HL positions to verify the local mirror matches.
-      // This prevents pushing stale SL/TP from a local mirror that doesn't
-      // match the real exchange position (e.g. side flip, stale entry price).
-      const hlPositions = await engine.getPositions();
-      const hlMap = new Map<string, { side: string; entry: number }>();
-      for (const hp of hlPositions) {
-        const sym = hp.symbol.includes(':') ? hp.symbol : hp.symbol.toLowerCase();
-        hlMap.set(sym, { side: hp.side, entry: hp.averageEntryPrice });
-      }
-
-      // Get all local positions that are exchange-imported (real positions)
-      const openSymbols = this.portfolio.getOpenSymbols();
-      for (const sym of openSymbols) {
+      for (const sym of this.portfolio.getOpenSymbols()) {
         const pos = this.portfolio.getPosition(sym);
         if (!pos || pos.agentId !== 'hyperliquid-real') continue;
-
-        // v2.0.32: Verify the position actually exists on HL with matching side.
-        // If the local mirror doesn't match HL, skip SL/TP placement entirely.
-        const hlPos = hlMap.get(sym);
-        if (!hlPos) {
-          log.warn(`⚠️ syncSLTP: ${sym} not found on HL — skipping SL/TP`);
-          continue;
-        }
-        if (hlPos.side !== pos.side) {
-          log.warn(`⚠️ syncSLTP: ${sym} side mismatch (local=${pos.side} HL=${hlPos.side}) — skipping SL/TP`);
+        const real = held.get(sym);
+        if (!real || real.side !== pos.side) {
+          log.warn(`⚠️ ${sym}: the trade on Hyperliquid is ${real ? `a ${real.side}` : 'not there'} — its stop is left alone this round`);
           continue;
         }
 
-        // v2.0.852 (fix #C): Retry any SL/TP that previously failed to place
-        // on HL. The pending values were rolled back from the local mirror, so
-        // `pos.stopLossPrice/takeProfitPrice` still hold the LAST successfully
-        // placed values. Override with the pending desired values for this pass.
-        const pending = this.pendingSLTPRetry.get(sym);
-        const retrying = pending !== undefined;
-        let sl = retrying ? pending?.sl : pos.stopLossPrice;
-        let tp = retrying ? pending?.tp : pos.takeProfitPrice;
-        if (!sl && !tp) continue;
-        if (retrying) {
-          log.info(`🔁 syncSLTP retrying pending SL/TP for ${pos.symbol}: SL=${sl?.toFixed(2) ?? '-'} TP=${tp?.toFixed(2) ?? '-'}`);
-        }
+        // What the user set on Hyperliquid's own page counts, unless MATS has a stop there itself.
+        const own = engine.ownersStops(openOrders, real);
+        const waiting = this.pendingSLTPRetry.get(sym);
+        const sl = own.sl ?? waiting?.sl ?? pos.stopLossPrice;
+        const tp = own.tp ?? waiting?.tp ?? pos.takeProfitPrice;
 
-        // v2.0.48: Safety check — ensure SL/TP are on the correct side.
-        // SL can be on EITHER side of entry (trailing stop / profit-side SL
-        // is allowed), BUT must be on the correct side of CURRENT MARK PRICE
-        // to avoid immediate triggering:
-        //   BUY (long): SL must be BELOW current price
-        //   SELL (short): SL must be ABOVE current price
-        // TP must be on the profit side of entry:
-        //   BUY (long): TP > entry
-        //   SELL (short): TP < entry
-        // Use the HL entry price for TP validation, current price for SL.
-        // ⚠️ MAINTENANCE NOTE: This matches the relaxed SL validation in
-        // hacp.ts adjustPositions() and portfolio.ts adjustPosition().
-        let slValid = true;
-        let tpValid = true;
-        if (sl) {
-          const slOnLossSide = pos.side === 'buy' ? sl < hlPos.entry : sl > hlPos.entry;
-          if (!slOnLossSide) {
-            // SL is on the profit side of entry — check if it's still valid
-            // relative to current price (must not trigger immediately).
-            const currentPrice = pos.currentPrice;
-            const slSafeVsPrice = pos.side === 'buy' ? sl < currentPrice : sl > currentPrice;
-            if (!slSafeVsPrice) {
-              log.warn(`⚠️ SL ${sl} would trigger immediately for ${pos.side} ${pos.symbol} (current=$${currentPrice}) — skipping SL placement`);
-              slValid = false;
-            } else {
-              log.info(`📐 SL ${sl} is on profit side of entry ${hlPos.entry} for ${pos.side} ${pos.symbol} — trailing stop, valid (current=$${currentPrice})`);
-            }
-          }
-        }
-        if (tp) {
-          const tpCorrect = pos.side === 'buy' ? tp > hlPos.entry : tp < hlPos.entry;
-          if (!tpCorrect) {
-            log.warn(`⚠️ TP ${tp} is on wrong side for ${pos.side} ${pos.symbol} (HL entry=${hlPos.entry}) — skipping TP placement`);
-            tpValid = false;
-          }
-        }
+        // A stop on the wrong side of the price would close the trade at once; a target on the wrong side of
+        // the opening price would take a loss.
+        const entry = real.averageEntryPrice;
+        const long = pos.side === 'buy';
+        const slValid = sl !== undefined && sl > 0 && (long ? sl < Math.max(entry, real.currentPrice) : sl > Math.min(entry, real.currentPrice));
+        const tpValid = tp !== undefined && tp > 0 && (long ? tp > entry : tp < entry);
+        if (!slValid && !tpValid) continue;
 
-        // v2.0.32: Check if HL already has trigger orders at the SL/TP prices.
-        // HL openOrders response doesn't include tpsl field, so we match by
-        // coin + side + triggerPx. Side is important: a short position's
-        // SL/TP are buy orders (side=B), a long position's are sell orders
-        // (side=S). We only manage orders matching the current position's
-        // close side — this allows simultaneous long + short on the same asset.
-        const closeSide = pos.side === 'buy' ? 'A' : 'B'; // HL: 'A'=Ask(sell), 'B'=Bid(buy). Sell to close long, buy to close short.
-        const myOrders = openOrders.filter(o =>
-          o.coin.toLowerCase() === pos.symbol.toLowerCase() &&
-          o.side === closeSide
-        );
-        // v2.0.66: If this symbol was batch-cleaned, force re-placement
-        // regardless of what the stale openOrders snapshot shows.
-        const wasCleaned = cleanedSymbols.has(pos.symbol.toLowerCase());
-        // v2.0.32: Compare using rounded prices — HL stores triggerPx as
-        // formatted strings (e.g. "60709" not "60709.38"), so we must round
-        // our SL/TP values the same way before comparing.
-        const slRounded = sl !== undefined ? parseFloat(sl.toFixed(2)) : undefined;
-        const tpRounded = tp !== undefined ? parseFloat(tp.toFixed(2)) : undefined;
-        const hasSL = slRounded !== undefined && myOrders.some(o =>
-          o.triggerPx &&
-          Math.abs(parseFloat(o.triggerPx) - slRounded) < 1
-        );
-
-        const hasTP = tpRounded !== undefined && myOrders.some(o =>
-          o.triggerPx &&
-          Math.abs(parseFloat(o.triggerPx) - tpRounded) < 1
-        );
-
-        // v2.0.32: Ensure each position (identified by coin + close side)
-        // has EXACTLY one SL + one TP on HL. If there are more than 2 orders
-        // for this side, or if SL/TP is missing, cancel all orders for this
-        // side and re-place them fresh. This prevents duplicate/stale trigger
-        // orders accumulating on HL without affecting the opposite side's
-        // orders (e.g. if there's also a long position on the same asset).
-        // v2.0.48: Only place SL/TP if they passed validation (slValid/tpValid).
-        // v2.0.66: wasCleaned forces re-placement after batch cleanup.
-        const needsRefresh = wasCleaned || myOrders.length > 2 || 
-          (sl !== undefined && slValid && !hasSL) ||
-          (tp !== undefined && tpValid && !hasTP);
-
-        // v2.0.65: FIX — always pass BOTH SL + TP together to adjustPosition().
-        // Previously we called adjustPosition(symbol, sl, undefined) then
-        // adjustPosition(symbol, undefined, tp) separately. Each call cancels
-        // ALL existing orders for the close side before placing new ones —
-        // so the first call cancels TP (placing SL), then the second call
-        // cancels SL (placing TP). Result: infinite ping-pong where SL/TP
-        // alternate being present on HL, and duplicate orders accumulate.
-        //
-        // Now: if needsRefresh, cancel all then place BOTH together.
-        // If only one is missing, place BOTH (the existing one will be
-        // deduped by the engine's price-check guard).
-        if (needsRefresh && myOrders.length > 0) {
-          log.info(`🗑️ Refreshing trigger orders for ${pos.symbol} (${closeSide} side) — cancelling ${myOrders.length} existing order(s)`);
-          const asset = await engine.getAssetIndexForSymbol(pos.symbol);
-          for (const o of myOrders) {
-            await engine.cancelOrderWithAsset(asset, o.oid);
-          }
-        }
-
-        // Build the combined SL+TP to place. Only include values that are
-        // valid and needed (missing or being refreshed).
-        const placeSL = sl && sl > 0 && slValid;
-        const placeTP = tp && tp > 0 && tpValid;
-        let justPlaced = false;
-        if (placeSL || placeTP) {
-          const slToPlace = placeSL ? sl : undefined;
-          const tpToPlace = placeTP ? tp : undefined;
-          log.info(`🔧 Placing SL/TP on HL for ${pos.symbol}: SL=${slToPlace?.toFixed(2) ?? '-'} TP=${tpToPlace?.toFixed(2) ?? '-'}`);
-          await engine.adjustPosition(pos.symbol, slToPlace, tpToPlace);
-          justPlaced = true;
-        }
-
-        // v2.0.852 (fix #C + attack fix #5): Resolve a pending retry, but do it
-        // PER-SIDE. `justPlaced` being true means at least one side placed on
-        // HL — but the OTHER side may have failed validation (slValid/tpValid
-        // false) or placement. Clearing the WHOLE pending entry would then
-        // permanently lose the failed side. Instead:
-        //   - clear the pending SL only if this pass actually placed a valid SL
-        //   - clear the pending TP only if this pass actually placed a valid TP
-        //   - sync the local mirror to the values actually placed on HL
-        if (retrying && justPlaced) {
-          const remaining: { sl?: number; tp?: number } = {};
-          if (placeSL) {
-            pos.stopLossPrice = sl;
-          } else if (pending?.sl !== undefined) {
-            remaining.sl = pending.sl; // SL not placed this pass → keep pending
-          }
-          if (placeTP) {
-            pos.takeProfitPrice = tp;
-          } else if (pending?.tp !== undefined) {
-            remaining.tp = pending.tp; // TP not placed this pass → keep pending
-          }
-          pos.updatedAt = Date.now();
-          if (remaining.sl !== undefined || remaining.tp !== undefined) {
-            this.pendingSLTPRetry.set(sym, remaining);
-            log.info(`🔁 Pending SL/TP retry partially resolved for ${pos.symbol} — local synced (SL=${pos.stopLossPrice?.toFixed(2) ?? '-'} TP=${pos.takeProfitPrice?.toFixed(2) ?? '-'}); remaining pending (SL=${remaining.sl?.toFixed(2) ?? '-'} TP=${remaining.tp?.toFixed(2) ?? '-'})`);
-          } else {
-            this.pendingSLTPRetry.delete(sym);
-            log.info(`✅ Pending SL/TP retry fully resolved for ${pos.symbol} — local synced to HL (SL=${pos.stopLossPrice?.toFixed(2) ?? '-'} TP=${pos.takeProfitPrice?.toFixed(2) ?? '-'})`);
-          }
-        }
-
-        // v2.0.66: If we just placed orders, SKIP the reverse-sync + push-corrected
-        // block entirely. Re-fetching getOpenOrders() 0.2s after placement will
-        // return stale data (HL async processing hasn't completed), causing:
-        //   1. correctInvertedSLTP() sees 0 orders → recalculates same values
-        //   2. "Push corrected" sees mismatch → pushes AGAIN → DUPLICATES
-        //   3. Next cycle: 2+ orders → needsRefresh → cancel all → place again
-        // The local mirror already has the correct SL/TP — no need to re-verify.
-        if (justPlaced) {
+        // Places only what is missing, and never takes a stop away before the new one is there.
+        if (!(await engine.adjustPosition(pos.symbol, slValid ? sl : undefined, tpValid ? tp : undefined))) {
+          this.pendingSLTPRetry.set(sym, { sl, tp });
           continue;
         }
-
-        // v2.0.47: REVERSE SYNC — read the actual SL/TP trigger prices from HL
-        // and update the local mirror so the UI shows what's really on the exchange.
-        // HL is the ground truth — the local mirror must match it.
-        // Only runs when we did NOT just place orders (justPlaced=false).
-        let freshOrders: Array<{ coin: string; side: string; orderType: string; triggerPx?: string; tpsl?: string; sz: string; oid: number }> = [];
-        try {
-          freshOrders = await engine.getOpenOrders();
-        } catch { /* non-critical — fall back to stale myOrders */ }
-        const freshMyOrders = freshOrders.length > 0
-          ? freshOrders.filter(o =>
-              o.coin.toLowerCase() === pos.symbol.toLowerCase() &&
-              o.side === closeSide
-            )
-          : myOrders; // fallback to stale if re-fetch failed
-
-        const hlSL = freshMyOrders.find(o => o.triggerPx && o.side === closeSide && o.tpsl === 'sl');
-        const hlTP = freshMyOrders.find(o => o.triggerPx && o.side === closeSide && o.tpsl === 'tp');
-        const triggerOrders = freshMyOrders.filter(o => o.triggerPx);
-        let actualSL: number | undefined;
-        let actualTP: number | undefined;
-        if (triggerOrders.length > 0) {
-          if (hlSL?.triggerPx) {
-            actualSL = parseFloat(hlSL.triggerPx);
-          }
-          if (hlTP?.triggerPx) {
-            actualTP = parseFloat(hlTP.triggerPx);
-          }
-          // v2.0.57: If tpsl fields are missing, infer from ENTRY PRICE + position direction.
-          // SL is on the LOSS side of entry, TP is on the PROFIT side:
-          //   LONG: SL < entry, TP > entry
-          //   SHORT: SL > entry, TP < entry
-          // If both are on the same side (trailing stop), the one FURTHER
-          // from entry is SL, the one CLOSER is TP.
-          if (actualSL === undefined && actualTP === undefined && triggerOrders.length >= 1) {
-            const prices = triggerOrders.map(o => parseFloat(o.triggerPx!));
-            const entry = hlPos.entry;
-            const isLong = pos.side === 'buy';
-            if (prices.length === 1) {
-              // v2.0.65: Single order — use direction + entry to determine SL vs TP
-              const singlePrice = prices[0]!;
-              if (isLong) {
-                if (singlePrice < entry) {
-                  actualSL = singlePrice;  // LONG: below entry = SL
-                } else {
-                  actualTP = singlePrice;  // LONG: above entry = TP
-                }
-              } else {
-                if (singlePrice > entry) {
-                  actualSL = singlePrice;  // SHORT: above entry = SL
-                } else {
-                  actualTP = singlePrice;  // SHORT: below entry = TP
-                }
-              }
-            } else {
-              const aboveOrder = prices.find(p => p > entry);
-              const belowOrder = prices.find(p => p < entry);
-              if (aboveOrder !== undefined && belowOrder !== undefined) {
-                // One above entry, one below — use direction to assign
-                if (isLong) {
-                  actualSL = belowOrder;  // LONG SL below entry
-                  actualTP = aboveOrder;   // LONG TP above entry
-                } else {
-                  actualSL = aboveOrder;   // SHORT SL above entry
-                  actualTP = belowOrder;   // SHORT TP below entry
-                }
-              } else {
-                // Both on same side of entry (trailing stop)
-                // SL is further from entry, TP is closer
-                const sorted = prices.map(p => ({ price: p, dist: Math.abs(p - entry) })).sort((a, b) => b.dist - a.dist);
-                actualSL = sorted[0]!.price; // furthest from entry = SL
-                actualTP = sorted[1]!.price; // closest to entry = TP
-              }
-            }
-          } else if (actualSL === undefined && triggerOrders.length >= 2) {
-            const otherOrder = triggerOrders.find(o => o.triggerPx !== hlTP?.triggerPx);
-            if (otherOrder?.triggerPx) actualSL = parseFloat(otherOrder.triggerPx);
-          } else if (actualTP === undefined && triggerOrders.length >= 2) {
-            const otherOrder = triggerOrders.find(o => o.triggerPx !== hlSL?.triggerPx);
-            if (otherOrder?.triggerPx) actualTP = parseFloat(otherOrder.triggerPx);
-          }
-        }
-        // Sync the actual HL values back to the local mirror.
-        // v2.0.56: syncSLTPFromExchange() also runs correctInvertedSLTP()
-        // which may recalculate SL/TP if the local mirror had inverted values.
-        this.portfolio.syncSLTPFromExchange(pos.symbol, actualSL, actualTP);
-
-        // v2.0.56: After correction, check if local SL/TP matches HL.
-        // If correctInvertedSLTP() changed the local values, push them to HL
-        // so the exchange has the correct trigger orders.
-        // v2.0.65: Use FRESH orders (freshMyOrders) instead of stale myOrders.
-        // Also pass BOTH SL+TP together to avoid ping-pong cancellation.
-        const correctedPos = this.portfolio.getPosition(sym);
-        if (correctedPos) {
-          const localSL = correctedPos.stopLossPrice;
-          const localTP = correctedPos.takeProfitPrice;
-          let needsPushSL = false;
-          let needsPushTP = false;
-          if (localSL !== undefined && localSL > 0) {
-            const localSLRounded = parseFloat(localSL.toFixed(2));
-            needsPushSL = !freshMyOrders.some(o => o.triggerPx && Math.abs(parseFloat(o.triggerPx) - localSLRounded) < 1);
-          }
-          if (localTP !== undefined && localTP > 0) {
-            const localTPRounded = parseFloat(localTP.toFixed(2));
-            needsPushTP = !freshMyOrders.some(o => o.triggerPx && Math.abs(parseFloat(o.triggerPx) - localTPRounded) < 1);
-          }
-          if (needsPushSL || needsPushTP) {
-            log.info(`🔧 Pushing corrected SL/TP to HL for ${pos.symbol}: SL=${needsPushSL ? localSL!.toFixed(2) : '-'} TP=${needsPushTP ? localTP!.toFixed(2) : '-'}`);
-            try {
-              await engine.adjustPosition(pos.symbol, needsPushSL ? localSL : undefined, needsPushTP ? localTP : undefined);
-            } catch { /* non-critical */ }
-          }
-        }
+        this.pendingSLTPRetry.delete(sym);
+        if (slValid) pos.stopLossPrice = sl;
+        if (tpValid) pos.takeProfitPrice = tp;
       }
     } catch (err) {
       log.warn(`syncSLTP failed: ${err instanceof Error ? err.message : String(err)}`);

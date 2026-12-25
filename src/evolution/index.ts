@@ -2,9 +2,21 @@
 // Dual memory, survival fitness, evolutionary pressure, and adaptation orchestrator
 
 import { v4 as uuidv4 } from 'uuid';
+import fs from 'node:fs';
 import { createLogger } from '../observability/logger.ts';
+import { atomicWriteFileSafe } from '../utils/concurrency.ts';
+import {
+  applyResearchGates,
+  evaluateHalfYearProof,
+  RESEARCH_GATES,
+  type CandidateGates,
+  type GateCandidate,
+  type HalfYearProofResult,
+  type ResearchGateThresholds,
+} from '../edge/research-gates.ts';
 import { AgentOutcomeTracker } from './agent-outcomes.ts';
 import { AgentEvolutionEngine } from './agent-evolution.ts';
+import { EpisodeVectorMemory, type EpisodeVectorStats } from './episode-vector-memory.ts';
 import type {
   AgentRole,
   MultiSymbolDecision,
@@ -644,8 +656,140 @@ export class EvolutionaryPressureEngine {
   }
 }
 
+// ─── Evolution Governance Rails & Types ───
+// Upgrades the existing EvolutionOrchestrator with statistical promotion gates,
+// versioned strategy/prompt genomes, and deterministic auto-rollback.
+
+export const GENOME_SAFETY_RAILS = Object.freeze({
+  convictionThreshold: { min: 0.45, max: 0.80, default: 0.55 },
+  slAtrMultiplier: { min: 1.5, max: 4.0, default: 2.2 },
+  tpAtrMultiplier: { min: 2.0, max: 6.0, default: 3.5 },
+  trailingActivationAtr: { min: 1.2, max: 4.0, default: 2.0 },
+  maxHoldMinutes: { min: 60, max: 1440, default: 480 },
+  cooldownAfterLossStreakMin: { min: 60, max: 720, default: 360 },
+  minEpisodeSimilarity: { min: 0.45, max: 0.90, default: 0.60 },
+} as const);
+
+export const IMMUTABLE_HARD_INVARIANTS = Object.freeze([
+  'isolated_margin_leverage_cap',
+  'no_blind_exchange_retry',
+  'falsified_exits_opt_in_only',
+  'se_bootstrap_guard_intact',
+] as const);
+
+export type StrategyGenomeParamKey = keyof typeof GENOME_SAFETY_RAILS;
+export type StrategyGenomeParams = Record<StrategyGenomeParamKey, number>;
+
+export interface StrategyGenome {
+  version: number;
+  parentVersion: number | null;
+  label: string;
+  promptRevision: string;
+  createdAt: number;
+  params: StrategyGenomeParams;
+  sourceCandidateId: string | null;
+  status: 'active' | 'superseded' | 'rolled_back';
+}
+
+export interface EvolutionCandidate {
+  id: string;
+  baseVersion: number;
+  label: string;
+  hypothesis: string;
+  promptRevision: string;
+  createdAt: number;
+  proposedParams: Partial<StrategyGenomeParams>;
+  resolvedParams: StrategyGenomeParams;
+  status: 'proposed' | 'rejected_safety' | 'rejected_gates' | 'evaluated_pass' | 'shadow' | 'promoted' | 'abandoned';
+  safetyViolations: string[];
+  gateResult?: CandidateGates;
+  halfYearProof?: HalfYearProofResult;
+  maxDrawdownPct?: number;
+  shadowStats: {
+    trades: number;
+    wins: number;
+    cumulativeReturnBps: number;
+    maxDrawdownPct: number;
+  };
+  reason?: string;
+}
+
+export interface EvolutionLedgerEntry {
+  ts: number;
+  event: 'proposed' | 'evaluated_pass' | 'rejected' | 'shadow_started' | 'promoted' | 'auto_rollback' | 'manual_rollback';
+  candidateId?: string;
+  fromVersion: number;
+  toVersion: number;
+  summary: string;
+}
+
+export interface RollbackPolicy {
+  minLiveTrades: number;
+  minMeanReturnBps: number;
+  maxDrawdownPct: number;
+}
+
+export interface LiveMonitorWindow {
+  trades: number;
+  wins: number;
+  cumulativeReturnBps: number;
+  currentDrawdownPct: number;
+}
+
+export interface RollbackResult {
+  rolledBack: boolean;
+  fromVersion: number;
+  toVersion: number;
+  reason: string;
+}
+
+export interface EvolutionGovernanceState {
+  activeGenome: StrategyGenome;
+  genomeHistory: StrategyGenome[];
+  safetyRails: typeof GENOME_SAFETY_RAILS;
+  immutableInvariants: readonly string[];
+  rollbackPolicy: RollbackPolicy;
+  minShadowTrades: number;
+  maxCandidateDrawdownPct: number;
+  liveMonitor: LiveMonitorWindow;
+  candidates: EvolutionCandidate[];
+  ledger: EvolutionLedgerEntry[];
+  episodeStore: EpisodeVectorStats;
+  externalVectorDb: false;
+}
+
+export interface EvolutionOrchestratorOptions {
+  ledgerPath?: string;
+  episodePath?: string;
+  maxEpisodeRecords?: number;
+  rollbackPolicy?: Partial<RollbackPolicy>;
+  minShadowTrades?: number;
+  maxCandidateDrawdownPct?: number;
+  initialPromptRevision?: string;
+}
+
+const DEFAULT_LEDGER_PATH = 'data/evolution/evolution-ledger.json';
+const DEFAULT_ROLLBACK_POLICY: RollbackPolicy = {
+  minLiveTrades: 10,
+  minMeanReturnBps: -15,
+  maxDrawdownPct: 6.0,
+};
+
+function defaultGenomeParams(): StrategyGenomeParams {
+  return {
+    convictionThreshold: GENOME_SAFETY_RAILS.convictionThreshold.default,
+    slAtrMultiplier: GENOME_SAFETY_RAILS.slAtrMultiplier.default,
+    tpAtrMultiplier: GENOME_SAFETY_RAILS.tpAtrMultiplier.default,
+    trailingActivationAtr: GENOME_SAFETY_RAILS.trailingActivationAtr.default,
+    maxHoldMinutes: GENOME_SAFETY_RAILS.maxHoldMinutes.default,
+    cooldownAfterLossStreakMin: GENOME_SAFETY_RAILS.cooldownAfterLossStreakMin.default,
+    minEpisodeSimilarity: GENOME_SAFETY_RAILS.minEpisodeSimilarity.default,
+  };
+}
+
 // ─── Evolution Orchestrator ───
-// Ties memory, fitness, and evolutionary pressure together
+// Ties memory, episode vector recall, fitness, evolutionary pressure,
+// statistical promotion gates, and deterministic auto-rollback together.
 
 export class EvolutionOrchestrator {
   readonly memory: DualMemory;
@@ -655,17 +799,435 @@ export class EvolutionOrchestrator {
   readonly agentOutcomes: AgentOutcomeTracker;
   /** v2.0.15: per-agent dynamic weight engine (regime-aware). */
   readonly agentEvolution: AgentEvolutionEngine;
+  /** In-process zero-lookahead Float32Array episodic vector memory (no external DB). */
+  readonly episodeMemory: EpisodeVectorMemory;
 
-  constructor() {
+  private readonly ledgerPath: string;
+  private readonly rollbackPolicy: RollbackPolicy;
+  private readonly minShadowTrades: number;
+  private readonly maxCandidateDrawdownPct: number;
+  private activeGenome: StrategyGenome;
+  private genomeHistory: StrategyGenome[] = [];
+  private candidates: EvolutionCandidate[] = [];
+  private ledger: EvolutionLedgerEntry[] = [];
+  private liveMonitor: LiveMonitorWindow = { trades: 0, wins: 0, cumulativeReturnBps: 0, currentDrawdownPct: 0 };
+
+  constructor(options?: EvolutionOrchestratorOptions) {
     this.memory = new DualMemory();
     this.fitnessCalculator = new SurvivalFitnessCalculator();
     this.pressureEngine = new EvolutionaryPressureEngine();
     this.tradeHistory = new TradeHistory();
     this.agentOutcomes = new AgentOutcomeTracker();
     this.agentEvolution = new AgentEvolutionEngine(this.agentOutcomes);
+    this.episodeMemory = new EpisodeVectorMemory({
+      persistPath: options?.episodePath,
+      maxRecords: options?.maxEpisodeRecords,
+    });
+    this.ledgerPath = options?.ledgerPath ?? DEFAULT_LEDGER_PATH;
+    this.rollbackPolicy = {
+      minLiveTrades: Math.max(3, Math.floor(options?.rollbackPolicy?.minLiveTrades ?? DEFAULT_ROLLBACK_POLICY.minLiveTrades)),
+      minMeanReturnBps: Number.isFinite(options?.rollbackPolicy?.minMeanReturnBps)
+        ? (options!.rollbackPolicy!.minMeanReturnBps as number)
+        : DEFAULT_ROLLBACK_POLICY.minMeanReturnBps,
+      maxDrawdownPct: Number.isFinite(options?.rollbackPolicy?.maxDrawdownPct) && (options!.rollbackPolicy!.maxDrawdownPct as number) > 0
+        ? (options!.rollbackPolicy!.maxDrawdownPct as number)
+        : DEFAULT_ROLLBACK_POLICY.maxDrawdownPct,
+    };
+    this.minShadowTrades = Math.max(1, Math.floor(options?.minShadowTrades ?? 20));
+    this.maxCandidateDrawdownPct = Number.isFinite(options?.maxCandidateDrawdownPct) && (options!.maxCandidateDrawdownPct as number) > 0
+      ? (options!.maxCandidateDrawdownPct as number)
+      : 8.0;
+    this.activeGenome = {
+      version: 1,
+      parentVersion: null,
+      label: 'baseline-v1',
+      promptRevision: options?.initialPromptRevision ?? 'prompt-v1-quant-redesign',
+      createdAt: Date.now(),
+      params: defaultGenomeParams(),
+      sourceCandidateId: null,
+      status: 'active',
+    };
 
     // Restore evolution state from disk (if any)
     this.restoreState();
+    this.loadGovernance();
+    this.episodeMemory.load();
+  }
+
+  // ─── Gate-Verified Self-Evolution Governance ───
+
+  validateGenomeParams(
+    proposed: Partial<StrategyGenomeParams>,
+    base: StrategyGenomeParams = this.activeGenome.params,
+  ): { valid: boolean; violations: string[]; resolved: StrategyGenomeParams } {
+    const violations: string[] = [];
+    const resolved: StrategyGenomeParams = { ...base };
+
+    for (const key of Object.keys(GENOME_SAFETY_RAILS) as StrategyGenomeParamKey[]) {
+      if (!(key in proposed) || proposed[key] === undefined) continue;
+      const val = proposed[key] as number;
+      const rail = GENOME_SAFETY_RAILS[key];
+      if (typeof val !== 'number' || !Number.isFinite(val)) {
+        violations.push(`${key} must be a finite number`);
+        continue;
+      }
+      if (val < rail.min || val > rail.max) {
+        violations.push(`${key}=${val} outside safety rail [${rail.min}, ${rail.max}]`);
+        continue;
+      }
+      resolved[key] = val;
+    }
+
+    if (resolved.tpAtrMultiplier <= resolved.slAtrMultiplier) {
+      violations.push(
+        `tpAtrMultiplier (${resolved.tpAtrMultiplier}) must exceed slAtrMultiplier (${resolved.slAtrMultiplier})`,
+      );
+    }
+
+    return { valid: violations.length === 0, violations, resolved };
+  }
+
+  private appendLedger(entry: Omit<EvolutionLedgerEntry, 'ts'>): void {
+    this.ledger.push({ ts: Date.now(), ...entry });
+    if (this.ledger.length > 200) {
+      this.ledger = this.ledger.slice(-200);
+    }
+  }
+
+  proposeCandidate(input: {
+    label: string;
+    hypothesis: string;
+    promptRevision?: string;
+    params: Partial<StrategyGenomeParams>;
+  }): EvolutionCandidate {
+    const check = this.validateGenomeParams(input.params);
+    const candidate: EvolutionCandidate = {
+      id: uuidv4(),
+      baseVersion: this.activeGenome.version,
+      label: input.label.trim().slice(0, 80) || 'unnamed-candidate',
+      hypothesis: input.hypothesis.trim().slice(0, 300),
+      promptRevision: input.promptRevision?.trim() || this.activeGenome.promptRevision,
+      createdAt: Date.now(),
+      proposedParams: { ...input.params },
+      resolvedParams: check.resolved,
+      status: check.valid ? 'proposed' : 'rejected_safety',
+      safetyViolations: check.violations,
+      shadowStats: { trades: 0, wins: 0, cumulativeReturnBps: 0, maxDrawdownPct: 0 },
+      ...(check.valid ? {} : { reason: `Safety rail violation: ${check.violations.join('; ')}` }),
+    };
+
+    this.candidates.push(candidate);
+    if (this.candidates.length > 100) {
+      this.candidates = this.candidates.slice(-100);
+    }
+    this.appendLedger({
+      event: check.valid ? 'proposed' : 'rejected',
+      candidateId: candidate.id,
+      fromVersion: this.activeGenome.version,
+      toVersion: this.activeGenome.version,
+      summary: check.valid
+        ? `Proposed "${candidate.label}" (prompt=${candidate.promptRevision})`
+        : `Rejected "${candidate.label}" at safety rails: ${check.violations.join('; ')}`,
+    });
+    this.saveGovernance();
+    return candidate;
+  }
+
+  evaluateCandidate(
+    candidateId: string,
+    input: {
+      gateCandidate: GateCandidate;
+      thresholds?: ResearchGateThresholds;
+      priorPValues?: readonly number[];
+      weeklyGains?: readonly number[];
+      maxDrawdownPct: number;
+    },
+  ): EvolutionCandidate {
+    const candidate = this.candidates.find((c) => c.id === candidateId);
+    if (!candidate) throw new Error(`Evolution candidate not found: ${candidateId}`);
+    if (candidate.status !== 'proposed') {
+      throw new Error(`Candidate ${candidateId} cannot be evaluated from status '${candidate.status}'`);
+    }
+
+    const [gateResult] = applyResearchGates(
+      [input.gateCandidate],
+      input.thresholds ?? RESEARCH_GATES,
+      { priorPValues: input.priorPValues },
+    );
+    candidate.gateResult = gateResult;
+    candidate.maxDrawdownPct = input.maxDrawdownPct;
+
+    const reasons: string[] = [];
+    if (!gateResult?.passes) {
+      reasons.push(`failed gates: ${(gateResult?.failed ?? ['missing']).join(', ')}`);
+    }
+    if (!Number.isFinite(input.maxDrawdownPct) || input.maxDrawdownPct < 0 || input.maxDrawdownPct > this.maxCandidateDrawdownPct) {
+      reasons.push(`maxDrawdownPct=${input.maxDrawdownPct} exceeds limit ${this.maxCandidateDrawdownPct}%`);
+    }
+    if (input.weeklyGains) {
+      const proof = evaluateHalfYearProof({ weeklyGains: input.weeklyGains });
+      candidate.halfYearProof = proof;
+      if (!proof.accepted) {
+        reasons.push(`half-year proof failed: ${proof.reason} (weeks=${proof.weeks}, t=${proof.t.toFixed(2)})`);
+      }
+    }
+
+    if (reasons.length > 0) {
+      candidate.status = 'rejected_gates';
+      candidate.reason = reasons.join('; ');
+      this.appendLedger({
+        event: 'rejected',
+        candidateId: candidate.id,
+        fromVersion: this.activeGenome.version,
+        toVersion: this.activeGenome.version,
+        summary: `Rejected "${candidate.label}": ${candidate.reason}`,
+      });
+    } else {
+      candidate.status = 'evaluated_pass';
+      candidate.reason = 'Cleared all research gates and drawdown checks';
+      this.appendLedger({
+        event: 'evaluated_pass',
+        candidateId: candidate.id,
+        fromVersion: this.activeGenome.version,
+        toVersion: this.activeGenome.version,
+        summary: `Candidate "${candidate.label}" passed research gates (dd=${input.maxDrawdownPct.toFixed(2)}%)`,
+      });
+    }
+    this.saveGovernance();
+    return candidate;
+  }
+
+  startShadowTrial(candidateId: string): EvolutionCandidate {
+    const candidate = this.candidates.find((c) => c.id === candidateId);
+    if (!candidate) throw new Error(`Evolution candidate not found: ${candidateId}`);
+    if (candidate.status !== 'evaluated_pass') {
+      throw new Error(`Candidate ${candidateId} must pass research gates before shadow trial (status='${candidate.status}')`);
+    }
+    candidate.status = 'shadow';
+    this.appendLedger({
+      event: 'shadow_started',
+      candidateId: candidate.id,
+      fromVersion: this.activeGenome.version,
+      toVersion: this.activeGenome.version,
+      summary: `Shadow trial started for "${candidate.label}" (requires >= ${this.minShadowTrades} trades)`,
+    });
+    this.saveGovernance();
+    return candidate;
+  }
+
+  recordShadowTrade(candidateId: string, returnBps: number, drawdownPct: number): void {
+    const candidate = this.candidates.find((c) => c.id === candidateId);
+    if (!candidate || candidate.status !== 'shadow') return;
+    if (!Number.isFinite(returnBps) || !Number.isFinite(drawdownPct)) return;
+    candidate.shadowStats.trades += 1;
+    if (returnBps > 0) candidate.shadowStats.wins += 1;
+    candidate.shadowStats.cumulativeReturnBps += returnBps;
+    candidate.shadowStats.maxDrawdownPct = Math.max(candidate.shadowStats.maxDrawdownPct, Math.max(0, drawdownPct));
+    this.saveGovernance();
+  }
+
+  promoteCandidate(candidateId: string): { promoted: boolean; reason: string; genome?: StrategyGenome } {
+    const candidate = this.candidates.find((c) => c.id === candidateId);
+    if (!candidate) return { promoted: false, reason: `Candidate not found: ${candidateId}` };
+    if (candidate.status !== 'shadow') {
+      return { promoted: false, reason: `Candidate status must be 'shadow', got '${candidate.status}'` };
+    }
+    if (candidate.shadowStats.trades < this.minShadowTrades) {
+      return {
+        promoted: false,
+        reason: `Insufficient shadow trades: ${candidate.shadowStats.trades}/${this.minShadowTrades}`,
+      };
+    }
+    const meanShadowBps = candidate.shadowStats.cumulativeReturnBps / candidate.shadowStats.trades;
+    if (!(meanShadowBps > 0)) {
+      return { promoted: false, reason: `Shadow expectancy not positive (${meanShadowBps.toFixed(2)} bps)` };
+    }
+    if (candidate.shadowStats.maxDrawdownPct > this.maxCandidateDrawdownPct) {
+      return {
+        promoted: false,
+        reason: `Shadow drawdown ${candidate.shadowStats.maxDrawdownPct.toFixed(2)}% exceeds ${this.maxCandidateDrawdownPct}%`,
+      };
+    }
+
+    const prev = { ...this.activeGenome, status: 'superseded' as const, params: { ...this.activeGenome.params } };
+    this.genomeHistory.push(prev);
+    const nextVersion = Math.max(prev.version, ...this.genomeHistory.map((g) => g.version)) + 1;
+    const promotedGenome: StrategyGenome = {
+      version: nextVersion,
+      parentVersion: prev.version,
+      label: candidate.label,
+      promptRevision: candidate.promptRevision,
+      createdAt: Date.now(),
+      params: { ...candidate.resolvedParams },
+      sourceCandidateId: candidate.id,
+      status: 'active',
+    };
+    this.activeGenome = promotedGenome;
+    candidate.status = 'promoted';
+    candidate.reason = `Promoted to v${nextVersion} (shadow mean ${meanShadowBps.toFixed(2)} bps over ${candidate.shadowStats.trades} trades)`;
+    this.liveMonitor = { trades: 0, wins: 0, cumulativeReturnBps: 0, currentDrawdownPct: 0 };
+    this.appendLedger({
+      event: 'promoted',
+      candidateId: candidate.id,
+      fromVersion: prev.version,
+      toVersion: nextVersion,
+      summary: candidate.reason,
+    });
+    this.saveGovernance();
+    log.info(`🧬 [evolution] Promoted v${prev.version} -> v${nextVersion}: ${candidate.label}`);
+    return { promoted: true, reason: candidate.reason, genome: promotedGenome };
+  }
+
+  recordLivePerformance(returnBps: number, currentDrawdownPct: number): RollbackResult {
+    if (Number.isFinite(returnBps)) {
+      this.liveMonitor.trades += 1;
+      if (returnBps > 0) this.liveMonitor.wins += 1;
+      this.liveMonitor.cumulativeReturnBps += returnBps;
+    }
+    if (Number.isFinite(currentDrawdownPct) && currentDrawdownPct >= 0) {
+      this.liveMonitor.currentDrawdownPct = Math.max(this.liveMonitor.currentDrawdownPct, currentDrawdownPct);
+    }
+    const result = this.checkAutoRollback();
+    if (!result.rolledBack) {
+      this.saveGovernance();
+    }
+    return result;
+  }
+
+  checkAutoRollback(): RollbackResult {
+    const current = this.activeGenome;
+    if (current.parentVersion === null) {
+      return { rolledBack: false, fromVersion: current.version, toVersion: current.version, reason: 'Already on base v1' };
+    }
+    if (this.liveMonitor.currentDrawdownPct > this.rollbackPolicy.maxDrawdownPct) {
+      return this.executeRollback(
+        'auto_rollback',
+        `Drawdown breach: ${this.liveMonitor.currentDrawdownPct.toFixed(2)}% > ${this.rollbackPolicy.maxDrawdownPct}%`,
+      );
+    }
+    if (this.liveMonitor.trades >= this.rollbackPolicy.minLiveTrades) {
+      const meanBps = this.liveMonitor.cumulativeReturnBps / this.liveMonitor.trades;
+      if (meanBps < this.rollbackPolicy.minMeanReturnBps) {
+        return this.executeRollback(
+          'auto_rollback',
+          `Live expectancy breach: ${meanBps.toFixed(2)} bps < ${this.rollbackPolicy.minMeanReturnBps} bps over ${this.liveMonitor.trades} trades`,
+        );
+      }
+    }
+    return { rolledBack: false, fromVersion: current.version, toVersion: current.version, reason: 'Within policy' };
+  }
+
+  manualRollback(reason = 'Operator requested rollback'): RollbackResult {
+    if (this.activeGenome.parentVersion === null) {
+      return {
+        rolledBack: false,
+        fromVersion: this.activeGenome.version,
+        toVersion: this.activeGenome.version,
+        reason: 'Already on base v1 — no parent genome to restore',
+      };
+    }
+    return this.executeRollback('manual_rollback', reason.trim().slice(0, 200) || 'Operator requested rollback');
+  }
+
+  private executeRollback(event: 'auto_rollback' | 'manual_rollback', reason: string): RollbackResult {
+    const failed = this.activeGenome;
+    const parentIdx = this.genomeHistory.findIndex((g) => g.version === failed.parentVersion);
+    if (parentIdx === -1) {
+      return {
+        rolledBack: false,
+        fromVersion: failed.version,
+        toVersion: failed.version,
+        reason: `Parent version v${failed.parentVersion} missing from history`,
+      };
+    }
+    const parent = this.genomeHistory.splice(parentIdx, 1)[0]!;
+    this.genomeHistory.push({ ...failed, status: 'rolled_back', params: { ...failed.params } });
+    this.activeGenome = { ...parent, status: 'active', params: { ...parent.params } };
+    this.liveMonitor = { trades: 0, wins: 0, cumulativeReturnBps: 0, currentDrawdownPct: 0 };
+    this.appendLedger({
+      event,
+      candidateId: failed.sourceCandidateId ?? undefined,
+      fromVersion: failed.version,
+      toVersion: parent.version,
+      summary: reason,
+    });
+    this.saveGovernance();
+    log.warn(`⚠️ [evolution] ${event.toUpperCase()} v${failed.version} -> v${parent.version}: ${reason}`);
+    return { rolledBack: true, fromVersion: failed.version, toVersion: parent.version, reason };
+  }
+
+  getActiveGenome(): StrategyGenome {
+    return { ...this.activeGenome, params: { ...this.activeGenome.params } };
+  }
+
+  getGovernanceState(): EvolutionGovernanceState {
+    return {
+      activeGenome: this.getActiveGenome(),
+      genomeHistory: this.genomeHistory.slice(-25).map((g) => ({ ...g, params: { ...g.params } })),
+      safetyRails: GENOME_SAFETY_RAILS,
+      immutableInvariants: IMMUTABLE_HARD_INVARIANTS,
+      rollbackPolicy: { ...this.rollbackPolicy },
+      minShadowTrades: this.minShadowTrades,
+      maxCandidateDrawdownPct: this.maxCandidateDrawdownPct,
+      liveMonitor: { ...this.liveMonitor },
+      candidates: this.candidates.slice(-30),
+      ledger: this.ledger.slice(-50).reverse(),
+      episodeStore: this.episodeMemory.getStats(),
+      externalVectorDb: false,
+    };
+  }
+
+  saveGovernance(): void {
+    try {
+      const payload = {
+        version: 1,
+        savedAt: Date.now(),
+        activeGenome: this.activeGenome,
+        genomeHistory: this.genomeHistory,
+        candidates: this.candidates,
+        ledger: this.ledger,
+        liveMonitor: this.liveMonitor,
+      };
+      atomicWriteFileSafe(this.ledgerPath, JSON.stringify(payload, null, 2));
+    } catch {
+      // Non-fatal in read-only test contexts
+    }
+  }
+
+  loadGovernance(): void {
+    try {
+      if (!fs.existsSync(this.ledgerPath)) return;
+      const parsed = JSON.parse(fs.readFileSync(this.ledgerPath, 'utf-8')) as Partial<{
+        activeGenome: StrategyGenome;
+        genomeHistory: StrategyGenome[];
+        candidates: EvolutionCandidate[];
+        ledger: EvolutionLedgerEntry[];
+        liveMonitor: LiveMonitorWindow;
+      }>;
+      if (parsed.activeGenome && typeof parsed.activeGenome.version === 'number' && parsed.activeGenome.params) {
+        const check = this.validateGenomeParams(parsed.activeGenome.params, defaultGenomeParams());
+        if (check.valid) {
+          this.activeGenome = {
+            ...parsed.activeGenome,
+            params: check.resolved,
+            status: 'active',
+          };
+        }
+      }
+      if (Array.isArray(parsed.genomeHistory)) this.genomeHistory = parsed.genomeHistory.slice(-50);
+      if (Array.isArray(parsed.candidates)) this.candidates = parsed.candidates.slice(-100);
+      if (Array.isArray(parsed.ledger)) this.ledger = parsed.ledger.slice(-200);
+      if (parsed.liveMonitor && typeof parsed.liveMonitor.trades === 'number') {
+        this.liveMonitor = {
+          trades: Math.max(0, Math.floor(parsed.liveMonitor.trades)),
+          wins: Math.max(0, Math.floor(parsed.liveMonitor.wins ?? 0)),
+          cumulativeReturnBps: Number.isFinite(parsed.liveMonitor.cumulativeReturnBps) ? parsed.liveMonitor.cumulativeReturnBps : 0,
+          currentDrawdownPct: Number.isFinite(parsed.liveMonitor.currentDrawdownPct) ? Math.max(0, parsed.liveMonitor.currentDrawdownPct) : 0,
+        };
+      }
+    } catch {
+      // Corrupt ledger falls back safely to v1 defaults
+    }
   }
 
   /** Restore all evolution state from disk */

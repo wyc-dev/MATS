@@ -18,6 +18,7 @@
 
 import { createLogger } from '../observability/logger.ts';
 import * as fs from 'node:fs';
+import { atomicWriteFileSafe } from '../utils/concurrency.ts';
 
 const log = createLogger({ phase: 'profitability' });
 const DEFAULT_PATH = 'data/evolution/profitability-analyzer.json';
@@ -323,9 +324,7 @@ export class ProfitabilityAnalyzer {
 
   save(): void {
     try {
-      const tmp = `${this.path}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({ ...this.state, savedAt: Date.now() }), 'utf-8');
-      fs.renameSync(tmp, this.path); // atomic
+      atomicWriteFileSafe(this.path, JSON.stringify({ ...this.state, savedAt: Date.now() }));
     } catch (err) {
       log.warn(`[profitability] save failed: ${err instanceof Error ? err.message : String(err)}`);
     }

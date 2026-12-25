@@ -211,10 +211,7 @@ export async function getMomentum(symbol: string, n = 5): Promise<number> {
     // v2.0.863: 共用 candle cache(1h——同 getATR/kline 共享,每 cycle 一次 fetch)
     const raw = await candleCache.getCandles(symbol, '1h', n + 2);
     if (!raw || raw.length < 2) return 0;
-    const closes = raw
-      .map(c => c.c)
-      .filter(c => c > 0)
-      .sort((a, b) => a - b);
+    const closes = raw.map(c => c.c).filter(c => c > 0);
     if (closes.length < 2) return 0;
     const recent = closes.slice(-Math.min(n, closes.length));
     if (recent.length < 2) return 0;

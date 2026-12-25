@@ -20,7 +20,8 @@
  * Skeptics context has no anti-pattern block. No hard veto.
  */
 import { createLogger } from '../observability/logger.ts';
-import { readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
+import { atomicWriteFileSafe } from '../utils/concurrency.ts';
 import { cosine, type EmbedProvider } from './embeddings.ts';
 import type { ThesisExperienceRecord } from '../types/index.ts';
 import { ComboWinRateTracker } from './combo-win-rate-tracker.ts'; // v2.0.221 Fix 2: autoGenerateLesson
@@ -258,9 +259,7 @@ export class AntiPatternTracker {
     if (!this.dirty) return;
     try {
       const obj = { classes: this.classes, ingested: [...this.ingested], savedAt: Date.now() };
-      const tmp = path + '.tmp';
-      writeFileSync(tmp, JSON.stringify(obj));
-      renameSync(tmp, path);
+      atomicWriteFileSafe(path, JSON.stringify(obj));
       this.dirty = false;
     } catch (err) {
       log.warn(`[anti-pattern] persist failed (non-blocking): ${err instanceof Error ? err.message : String(err)}`);

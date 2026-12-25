@@ -4,9 +4,8 @@
 //
 // 設計原則：
 //   1. SL/TP 應該基於真實市場結構（頂底、S/R），唔係任意百分比
-//   2. TP 近過 SL 照設——賺少都係賺，唔夾硬推 TP 到觸及唔到嘅位置
-//   3. ATR 只用嚟防止 SL 太窄（SL ≥ 1.5×ATR），唔用嚟推 TP
-//   4. 唔強制 R:R——如果市場結構顯示 TP 近，就照設
+//   2. TP 最少係 SL 距離嘅 MIN_GAIN_PER_RISK 倍——市場結構俾嘅位更遠就用更遠嗰個
+//   3. ATR 只用嚟防止 SL 太窄（SL ≥ 1.5×ATR）
 //   5. Leverage + position size = 用戶設定（唔變）
 //
 // 優先級：
@@ -23,6 +22,17 @@ import { candleCache } from '../data/candle-cache.ts';
 import { getPendingExecutionLens } from './atr.ts';
 
 const log = createLogger({ phase: 'smart-sltp' });
+
+/**
+ * The least a trade must be able to gain for what it can lose: the rule the AI team is given as well ("R:R ≥ 2").
+ *
+ * Until v2.1.0 the target went to the next high or low however near that was. Over 200 days of nine markets (hourly
+ * prices up to 2026-12-26, the same kind of entry both times) half of the targets then lay nearer than an eighth of the
+ * stop: 76 % of the trades won, and together they lost, because one loss cost what almost four wins had brought and
+ * five times as many trades paid fees. This rule does not make a bad entry good; it stops small wins from paying for
+ * large losses.
+ */
+export const MIN_GAIN_PER_RISK = 2;
 
 export interface SmartSLTPInput {
   entryPrice: number;
@@ -115,8 +125,7 @@ export interface SmartSLTPResult {
  * TP logic:
  *   BUY:  TP = at nearest resistance (or candle high, or config default)
  *   SELL: TP = at nearest support (or candle low, or config default)
- *   TP is NOT widened to meet any R:R ratio — if the market structure
- *   says TP is close, we take it. 賺少都係賺.
+ *   TP is at least MIN_GAIN_PER_RISK × the distance of the SL.
  *   TP is capped at 10% (unreachable above that).
  *
  * Buffer (how far beyond the level SL/TP is placed):
@@ -230,7 +239,6 @@ export function computeSmartSLTP(input: SmartSLTPInput): SmartSLTPResult {
 
   // ═══════════════════════════════════════════════════════════════
   // TP CALCULATION — priority: S/R zone → candle high/low → config default
-  // NOTE: TP is NOT widened to meet any R:R ratio. 賺少都係賺.
   // ═══════════════════════════════════════════════════════════════
 
   if (isBuy) {
@@ -280,7 +288,6 @@ export function computeSmartSLTP(input: SmartSLTPInput): SmartSLTPResult {
 
   // ═══════════════════════════════════════════════════════════════
   // ATR FLOOR — SL must be ≥ 1.5×ATR% to prevent noise stop-out
-  // This is the ONLY use of ATR — it does NOT affect TP.
   // ═══════════════════════════════════════════════════════════════
 
   const atrPct = (Number.isFinite(atr) && atr > 0 && entryPrice > 0)
@@ -618,25 +625,14 @@ export function computeSmartSLTP(input: SmartSLTPInput): SmartSLTPResult {
   }
 
   // ═══════════════════════════════════════════════════════════════
-  // v2.0.852 (attack fix #4): TP must NEVER cross SL (R:R >= 0).
-  // The MFE TP target pulls TP in toward entry — if SL was widened (leverage /
-  // momentum / MFE SL floor) and TP pulled in too far, TP can end up on the
-  // WRONG side of SL (BUY: TP below SL, or SELL: TP above SL). A crossed
-  // SL/TP pair is degenerate: one always triggers immediately or they cancel
-  // out on HL. Enforce a minimum gap of `tpMin` between SL and TP, widening
-  // TP away from SL as needed. This only fires on degenerate cases; it never
-  // narrows a sane TP.
+  // AT LEAST TWICE THE RISK
   // ═══════════════════════════════════════════════════════════════
   const slAfter = Math.abs(slPrice - entryPrice) / entryPrice;
   const tpAfter = Math.abs(tpPrice - entryPrice) / entryPrice;
-  const gapPct = Math.abs(slAfter - tpAfter);
-  if (slAfter > 0 && gapPct < tpMin - 1e-9) {
-    // Too close / crossed → push TP out so gap >= tpMin on the profit side.
-    // Clamp to tpCap so the widened TP never exceeds the profile ceiling
-    // (the CAPS block already ran, so we must re-apply the cap here).
-    const tpFromSL = Math.min(tpCap, Math.max(tpAfter, slAfter + tpMin));
-    tpPrice = isBuy ? entryPrice * (1 + tpFromSL) : entryPrice * (1 - tpFromSL);
-    logParts.push(`[SL/TP-gap] widened TP from ${(tpAfter * 100).toFixed(2)}% to ${(tpFromSL * 100).toFixed(2)}% to keep ≥${(tpMin * 100).toFixed(2)}% gap from SL (${(slAfter * 100).toFixed(2)}%)`);
+  const tpAtLeast = Math.min(tpCap, slAfter * MIN_GAIN_PER_RISK);
+  if (tpAfter < tpAtLeast - 1e-9) {
+    tpPrice = isBuy ? entryPrice * (1 + tpAtLeast) : entryPrice * (1 - tpAtLeast);
+    logParts.push(`[TP-payoff] moved from ${(tpAfter * 100).toFixed(2)}% to ${(tpAtLeast * 100).toFixed(2)}% (${MIN_GAIN_PER_RISK}× the stop)`);
   }
 
   // ═══════════════════════════════════════════════════════════════
@@ -675,8 +671,7 @@ export function computeSmartSLTP(input: SmartSLTPInput): SmartSLTPResult {
 }
 
 /**
- * Fetch 50 1h candles and compute the all-time high / low for SL/TP placement.
- * Uses MarketAgent.hlFetch (rate-limited, same queue as backfill).
+ * The highest and the lowest price of the last `candleCount` hours, for SL/TP placement.
  * Returns null for both if fetch fails.
  */
 export async function fetchCandleHighLow(
@@ -693,7 +688,7 @@ export async function fetchCandleHighLow(
 
     let high = 0;
     let low = Infinity;
-    for (const c of data) {
+    for (const c of data.slice(-candleCount)) {
       const h = Number(c.h);
       const l = Number(c.l);
       if (Number.isFinite(h) && h > high) high = h;
