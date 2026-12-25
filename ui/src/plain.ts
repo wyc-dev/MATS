@@ -96,6 +96,7 @@ const BLOCKED_BY: Array<[RegExp, TextKey]> = [
 
 const ORDER_REFUSED: Array<[RegExp, TextKey]> = [
   [/paused/i, 'gate_paused'],
+  [/existing position remains/, 'gate_open'],
   [/^\[own-trade\]/, 'gate_own'],
   [/^\[no-stop\]/, 'gate_nostop'],
   [/^\[loss-limit\]|daily loss limit|trading halted/i, 'gate_limit'],

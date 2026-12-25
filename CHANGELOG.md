@@ -25,16 +25,32 @@ All notable changes to MATS are documented in this. See [ARCHITECTURE.md](ARCHIT
 - The limits of 5% within 24 hours and 20% from the best moment now hold for real money too. Before, they only held for practice.
 - A stop-loss is never missing: the new one is placed before the old one goes, and a trade that cannot get one is closed. Before, a refused stop-loss left the trade open without any.
 - The size of a real order comes from the real account, not from the practice account. No order is sent when Hyperliquid refuses the leverage.
-- Orders you placed yourself on Hyperliquid are never cancelled. Half-filled orders count as half filled. "No answer" no longer counts as "no open trades".
+- Trades and orders of your own on Hyperliquid are left alone, and MATS stays out of those markets. Before, it took over trades you had opened by hand and could close them.
+- When an answer gets lost, MATS asks what became of the order instead of guessing. Half-filled orders count as half filled, and "no answer" no longer counts as "no open trades".
+- Pause works up to the last moment before an order is sent. With a trade open, you can neither switch between practice and real money nor change the way of trading nor remove the account.
+- Every trade is booked with its true price, fees and reason, also when it was closed in parts, by its stop-loss or while MATS was off.
+- The page says why an order was refused.
 - Fees are those of each market and count for the whole trade.
 
 **What the AI is told**
 - Spread, volatility, range, change of the day and funding are now the true figures. Several were missing or wrong before, so the AI could hardly do anything but wait.
+- The change of the last 24 hours pointed the wrong way in about a quarter of all hours, and the momentum behind a stop-loss always looked upward. Both are right now.
 - With true figures it can open trades. The present instructions lost money in the last simulation ([record](docs/prompt-evolution-log.md)), so let it practise first.
+
+**How the AI team's trades end**
+- The target is at least twice as far away as the stop-loss. Before, half of the targets lay nearer than an eighth of the stop-loss, so that one loss ate many gains.
+- Two rules that closed trades early are off. On past prices they turned 331 trades into more than 7,000, and the fees ate the result. `EXIT_PRICE_CLOSE_ENABLED=true` and `REVERSAL_POINT_EXIT=true` switch them on again.
+- Neither change makes a poor entry good. They stop small gains from paying for large losses and fees.
+
+**Your keys**
+- The AI programs and installers that MATS starts no longer receive the keys in `.env`, nor do they run in the folder that holds it.
+- Of a saved AI key the page shows the first three and last four characters, of the key of your account nothing. No key is sent to a changed address.
+- No other web page can show the dashboard inside itself.
 
 **Fixed**
 - A price more than 10% away from the last one was refused for ever, so practice stops never came after a jump.
 - `.env` settings such as `false` and `0` were read as "on" for ten settings.
+- Each start counted old losses again, which could lock a market for hours.
 - `npm test` no longer touches your saved choices.
 
 **Hardening and clean-up (25 December)**

@@ -49,8 +49,8 @@ function PastTrade({ trade, onDelete }: { trade: TradeRecord; onDelete: () => vo
           <dl className="facts">
             <div>
               <dt>{t('entryExit')}</dt>
-              <dd className="figure">
-                {price(trade.entryPrice)} → {price(trade.exitPrice)}
+              <dd>
+                <span className="figure">{price(trade.entryPrice)} →</span> <span className="figure">{price(trade.exitPrice)}</span>
               </dd>
             </div>
             <div>

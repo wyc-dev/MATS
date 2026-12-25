@@ -30,7 +30,7 @@ function Connected({ account, onSwitch, onAgain }: { account: AccountView; onSwi
   const date = new Intl.DateTimeFormat(lang === 'zh' ? 'zh-TW' : 'en-GB', { dateStyle: 'long' });
   return (
     <>
-      <dl className="stats">
+      <dl className="stats stats-3">
         <div className="stat">
           <dt>{t('realConnected')}</dt>
           <dd className="figure" title={account.address ?? undefined}>

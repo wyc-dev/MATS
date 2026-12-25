@@ -2,7 +2,7 @@
 
 > **作者**: YC Wong · **版本**: 2.1.0
 > **核心哲學**: 資本保存為絕對第一優先，但必須在安全前提下持續創造盈利
-> **測試**: `npm test`，433 個全部通過（2026-12-26）
+> **測試**: `npm test`，483 個全部通過（2026-12-26）
 > **定位**: `mats_backend` 係 **`mats_app`（Expo React Native 客戶端）嘅訊號運算系統**——計算 HACP 共識 → 擴展成 1×3 風險矩陣（v2.0.857 moderate-only）→ 寫入 Supabase；客戶端按用戶選擇讀取對應矩陣格並決定執行
 > **代碼量**: 後端約 95,600 行、介面約 5,600 行 TypeScript（嚴格模式，零類型錯誤）
 
@@ -21,7 +21,14 @@
 | 俾 AI 嘅數據 | 真實差價、波幅、區間、日變幅、資金費 | `src/analysis/market-facts.ts` |
 | 白話解釋 | 每次決定之後多問一題，譯成用戶語言嘅白話 | `src/llm/plain-words.ts` |
 | Hyperliquid 連接 | 瀏覽器錢包簽一次名，批出只可交易、不可提款、179 日到期嘅 API wallet；亦可貼上自己嘅 API wallet 金鑰 | `src/trading/hyperliquid-approval.ts`、`account-desk.ts`、`hyperliquid-account.ts` |
-| 真錢保護 | 24 小時蝕 5% 不開新倉；由高位跌 20% 自動暫停；新止損放好先取消舊嘅；放唔到止損即平倉；用戶自己嘅掛單永不取消 | `src/trading/real-money-guard.ts`、`hyperliquid-engine.ts`、`trading-manager.ts` |
+| 真錢保護 | 24 小時蝕 5% 不開新倉；由高位跌 20% 自動暫停；新止損放好先取消舊嘅；放唔到止損即平倉，嗰個市場停 24 小時 | `src/trading/real-money-guard.ts`、`hyperliquid-engine.ts`、`trading-manager.ts` |
+| 邊張單屬於 MATS | 落單時 cloid 以 `0x6d617473`（「mats」）開頭；`userFills` 嘅 `startPosition` 搵返倉位由邊張單開始。用戶自己開嘅倉同掛單一概唔掂，嗰個市場亦唔開倉（v2.0.31 起嘅「接管手動倉」已取消） | `hyperliquid-engine.ts`（`beginningOf`）、`trading-manager.ts`（`isOurs`、`usersTrades`） |
+| 答覆遺失 | 每張單用 cloid 問返交易所結果，唔會估，亦唔會落第二次；連續一小時查唔到紀錄先當倉位已完結 | `hyperliquid-engine.ts`（`whatBecameOf`）、`trading-manager.ts`（`goneSince`） |
+| 平倉入帳 | 分段平倉逐段計價同手續費；原因由 `orderStatus` 分辨係停損、目標定係人手；MATS 熄咗期間平倉都會補記 | `hyperliquid-engine.ts`（`closingOf`、`whyClosed`） |
+| 一次一張單 | 開倉、平倉、改停損用同一把鎖；簽名之前最後一刻再問一次「仲要唔要」，所以暫停、熄機、改設定都截得住。有倉時唔准轉練習／真錢、轉交易方式或移除帳戶（`open_trades`） | `trading-manager.ts`（`oneOrder`、`stillWanted`）、`account-desk.ts` |
+| AI 團隊嘅出場 | 目標距離最少係停損嘅兩倍（上限 10%），取代 v2.0.832「賺少都係賺」；兩條提早平倉規則預設關閉（`EXIT_PRICE_CLOSE_ENABLED`、`REVERSAL_POINT_EXIT`）；AI 團隊自己決定平倉照舊 | `src/analysis/smart-sltp.ts`（`MIN_GAIN_PER_RISK`）、`src/runtime/config-helpers.ts` |
+| 價格變幅 | 24 小時變幅 = 最後收市價對 24 小時前收市價；之前用「每小時變幅中位數 × 小時數」，27% 時間方向相反 | `src/analysis/momentum-directional-bias.ts`（`priceChangePct`）、`mom24-guard.ts` |
+| 金鑰 | `.env` 入面嘅金鑰唔會交俾 MATS 開啟嘅 AI 程式同安裝程式，佢哋亦喺空資料夾執行 | `src/config/child-env.ts` |
 | 費用 | 每個市場自己嘅收費（trade.xyz 市場之間相差十倍），開倉同平倉都計 | `src/trading/cost-model.ts` |
 | 設定 | 唔需要設定檔；可設項目見 `.env.example` | `src/config/env-file.ts`、`data-dir.ts` |
 | 測試 | `npm test`：唔需要帳戶或金鑰；真錢流程用模擬交易所驗證 | `tests/`、`tests/fake-hyperliquid.ts` |

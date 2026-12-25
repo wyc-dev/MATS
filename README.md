@@ -66,7 +66,8 @@ These figures flatter. Bitcoin was chosen by people who knew that it had risen, 
 ## Your money
 
 - **It stays at Hyperliquid.** Your wallet signs once and gives MATS a permission that can trade but never withdraw. It ends by itself after about six months.
-- **Every real trade has a stop-loss at the exchange**, which also works while your computer is off. If the exchange refuses it, MATS closes the trade again.
+- **Every real trade of MATS has a stop-loss at the exchange**, which also works while your computer is off. If the exchange refuses it, MATS closes the trade again.
+- **Trades you open yourself stay yours.** MATS never touches them and stays out of those markets.
 - **It stops itself.** After losing 5% within 24 hours MATS opens nothing new. After a fall of 20% from its best moment it pauses.
 - **It can still go wrong.** In a fast market a stop-loss is filled at a worse price, and borrowed money makes losses larger. Only use money you can afford to lose.
 

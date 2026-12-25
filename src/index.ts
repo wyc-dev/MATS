@@ -13186,7 +13186,8 @@ const pscAdjustedThreshold = Number.isFinite(pscThresholdRaw)
           //   只攔「盈利倉 + trend 對齊 + liveMfe 可用」——虧損/震盪/反向 100% 原邏輯
           //   (v2.0.870 實證: 盲 hold 震盪倉 = 送錢俾回吐——so 必須 trend 條件化)。
           //   位置: 喺 holdCloseIfCalibrated 之前(早一層安全網), skipSkeptics 照行。
-          if (!closeStructureConfirmed && !mfeLock && pos) {
+          // v2.1.0：L3 預設關閉——冇人跟進回吐，AI 團隊嘅平倉決定就唔再拖。
+          if (exitPriceLockConfig.enabled && !closeStructureConfirmed && !mfeLock && pos) {
             try {
               const sideDef = isSellSide(pos.side) ? 'sell' : 'buy';
               const curPDef2 = this.marketState?.getState(normalizeSymbol(psc.symbol))?.price ?? pos.currentPrice ?? 0;
