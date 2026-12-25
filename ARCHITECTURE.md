@@ -1,10 +1,32 @@
 # {MATS} — Multi Agent Trading System（訊號運算後端）
 
-> **作者**: YC Wong · **版本**: 2.0.919-P9-hacp-adversarial
+> **作者**: YC Wong · **版本**: 2.1.0
 > **核心哲學**: 資本保存為絕對第一優先，但必須在安全前提下持續創造盈利
-> **測試狀態（2026-09-19 hacp-adversarial 時代）**: vitest **5020 pass / 0 fail — exit 0**（5008 → +12: hacp-adversarial 對抗/5-tier/三 stance）（12 個 known-noise files 已 exclude: v2.0.854-attack2-nan-price / v2.0.868-attack + 9 個 legacy node:test 格式 + 1 個測已刪代碼嘅死 file——唔再令 vitest exit≠0 → system-engineer 判定唔再假 FAIL）; `tests/p7-lyapunov-fix.test.ts`（P7，12 測試）本地有效（tests/ gitignored）; OLR hard gate 已知 2/3 接駁（active 主路徑只有 EV gate）——**P9-olr-audit 已取代（OLR 硬閘統計噪音 → 默認 OFF，env `OLR_HARD_GATE='true'` 可逆）**
+> **測試**: `npm test`，433 個全部通過（2026-12-26）
 > **定位**: `mats_backend` 係 **`mats_app`（Expo React Native 客戶端）嘅訊號運算系統**——計算 HACP 共識 → 擴展成 1×3 風險矩陣（v2.0.857 moderate-only）→ 寫入 Supabase；客戶端按用戶選擇讀取對應矩陣格並決定執行
-> **代碼量**: ~75,200 行 TypeScript（嚴格模式，零類型錯誤）
+> **代碼量**: 後端約 95,600 行、介面約 5,600 行 TypeScript（嚴格模式，零類型錯誤）
+
+---
+
+## 現況（v2.1.0，2026-12-26）
+
+以下各章按版本累積，記錄每個決定嘅由來；同本節或代碼有出入時，以本節同代碼為準。
+
+| 部分 | 現時做法 | 檔案 |
+|:--|:--|:--|
+| 啟動 | `npm start` 或雙擊 `start.command` / `start.bat`：安裝、建好介面、開瀏覽器、當機後重啟；連接埠被佔用就講明並停止 | `scripts/start.mjs` |
+| 介面 | React 19 + Vite 6，由後端供應；即時資料經 `/api/events`；中英文、深淺色、手機同桌面 | `ui/src/` |
+| 兩種交易方式 | 「慢慢來」：固定規則，每星期睇一次，唔問 AI。「AI 團隊」：每 1–60 分鐘睇一次，兩次之間照睇住止損同上限 | `src/strategy/slow-trend.ts`、`src/utils/look-clock.ts` |
+| AI 連接 | 登入狀態問返 AI 程式本身；一按安裝並登入；金鑰驗證過先儲存 | `src/llm/provider-health.ts`、`cli-login.ts`、`cli-install.ts`、`provider-routes.ts` |
+| 俾 AI 嘅數據 | 真實差價、波幅、區間、日變幅、資金費 | `src/analysis/market-facts.ts` |
+| 白話解釋 | 每次決定之後多問一題，譯成用戶語言嘅白話 | `src/llm/plain-words.ts` |
+| Hyperliquid 連接 | 瀏覽器錢包簽一次名，批出只可交易、不可提款、179 日到期嘅 API wallet；亦可貼上自己嘅 API wallet 金鑰 | `src/trading/hyperliquid-approval.ts`、`account-desk.ts`、`hyperliquid-account.ts` |
+| 真錢保護 | 24 小時蝕 5% 不開新倉；由高位跌 20% 自動暫停；新止損放好先取消舊嘅；放唔到止損即平倉；用戶自己嘅掛單永不取消 | `src/trading/real-money-guard.ts`、`hyperliquid-engine.ts`、`trading-manager.ts` |
+| 費用 | 每個市場自己嘅收費（trade.xyz 市場之間相差十倍），開倉同平倉都計 | `src/trading/cost-model.ts` |
+| 設定 | 唔需要設定檔；可設項目見 `.env.example` | `src/config/env-file.ts`、`data-dir.ts` |
+| 測試 | `npm test`：唔需要帳戶或金鑰；真錢流程用模擬交易所驗證 | `tests/`、`tests/fake-hyperliquid.ts` |
+
+已移除：bStocks、x402、`@xenova/transformers`、`scripts/start-loop.sh`。下文提到佢哋嘅部分只係歷史。
 
 ---
 
@@ -1348,10 +1370,7 @@ src/
 ├── data/                    # Hyperliquid + Binance WebSocket
 ├── services/                # v2.0.822: Analysis Matrix + Supabase writer
 │   ├── analysis-matrix.ts   # buildAssetAnalysis()：共識 → 1×3 風險矩陣（v2.0.857）+ edgeReport 注入（v2.0.833）
-│   ├── supabase-writer.ts   # SupabaseAnalysisWriter：每 cycle 寫入 asset_analyses 表（v2.0.822+823）
-│   ├── bstocks-wallet.ts    # v2.0.870-P51: Binance Agentic Wallet（baw CLI 包裝：signIn/verify/getStatus/swap/getBalance/saveAddress）
-│   ├── bstock-data.ts       # v2.0.870-P54: bStock 數據源（type=3 list + Binance spot price + API 4 isTradable）
-│   └── x402-calls.ts        # v2.0.870-P54: x402 呼叫（CMC 4 designated tools + Agent Studio async）
+│   └── supabase-writer.ts   # SupabaseAnalysisWriter：每 cycle 寫入 asset_analyses 表（v2.0.822+823）
 ├── edge/                    # v2.0.833: Edge Validation Layer（alpha 測謊機）
 │   ├── edge-config.ts       # Zod env var：threshold + weight + sample cap 10000
 │   ├── edge-calculator.ts   # Task 1A：5-component regime-weighted edgeScore
@@ -1360,9 +1379,9 @@ src/
 │   ├── backtest-validation.ts # Sharpe/Sortino/Calmar/PF/bootstrap/DSR/walk-forward
 ├── api-server.ts            # REST + SSE (:3456) + static UI（legacy）
 └── index.ts                 # 系統 orchestrator（決策循環 + 矩陣寫入 ~line 9458）
-ui/                          # Legacy React + Vite dashboard（已由 mats_app 取代）
+ui/                          # 介面（React 19 + Vite 6）
 data/evolution/              # olr-state · shadow-state · patterns · GA state · em-state · na-model · cycle-history · anti-patterns
-tests/                       # vitest（~3,000 tests / 186 suites，gitignored；3035 pass / 13 pre-existing）
+tests/                       # vitest（`npm test`）
 supabase/migrations/         # 00000000000018_asset_analyses_matrix.sql（v2.0.822）
 ```
 
@@ -2892,12 +2911,11 @@ RIL_SUBTLE_DIFF_ENABLED=true
 | 客戶端 | **`mats_app`**（Expo React Native + Reanimated + Three.js）— 風險選擇 + 執行 |
 | 客戶端錢包 | `mats_app` `src/wallet/`（自託管，SecureStorage，`@noble/curves` 簽名）|
 | 客戶端數據 | `mats_app/trade-bridge`（HL WS 市場數據 + on-chain reconciliation，永不簽名）|
-| Legacy UI | `ui/`（React 18 + Vite — 已由 mats_app 取代，保留作 local dashboard）|
+| 介面 | `ui/`（React 19 + Vite 6）|
 | Config | Zod schema validation |
 | Logging | Winston（structured + file rotation） |
-| Testing | vitest（~3,000 tests / 186 suites，gitignored；3035 pass / 13 pre-existing；4 attack suites: q-rl-attack, changelog-features-attack, creative-attacks, q-rl-creative-attacks）|
+| Testing | vitest（`npm test`） |
 | Crypto | `@noble/curves`（HL phantom agent signing） |
-| Vector Embedding | Transformers.js MiniLM L6 v2（384-dim, in-process, CPU） |
 | Pattern Clustering | Greedy cosine clustering（RIL Reason Intelligence Layer） |
 
 ---
@@ -2905,10 +2923,10 @@ RIL_SUBTLE_DIFF_ENABLED=true
 ## 啟動
 
 ```bash
-npm run engineer    # 自主進化模式：訊號運算 + System Engineer 自主修復 + 修復後自動重啟
-npm run dev         # 開發模式：API :3456 + legacy UI :5173（concurrently）
+npm start           # 安裝、建好介面、開瀏覽器：http://localhost:3456
+npm run dev         # 開發模式：API :3456 + 介面 :5173，改檔即更新
+npm run engineer    # 自主進化模式：訊號運算 + System Engineer 診斷（自行改代碼預設關閉）+ 重啟
 ```
-API: **http://localhost:3456/api/status** · Legacy Dashboard: **http://localhost:5173/**
 
 **訊號運算模式**（`ANALYSIS_MODE=true`，配合 `mats_app`）：
 1. 後端每個 cycle 計算 HACP 共識 → 擴展成 1×3 矩陣（v2.0.857 moderate-only）→ 寫入 Supabase `asset_analyses`

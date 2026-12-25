@@ -7,8 +7,8 @@ import * as path from 'node:path';
 import { createLogger } from '../observability/logger.ts';
 import { config } from '../config/index.ts';
 import { loadPortfolio, type PortfolioSnapshot } from '../evolution/persistence.ts';
-import { calculateTakerFee } from './cost-model.ts';
-import { computeSLTP, recomputePnL, trackMAEMFE, safeLeverage, safePrice, safeQuantity } from './position-utils.ts';
+import { calculateTakerFee, feeRateOf, takerFeeRate, type ExchangeFill } from './cost-model.ts';
+import { computeSLTP, JumpCheck, recomputePnL, trackMAEMFE, safeLeverage, safePrice, safeQuantity } from './position-utils.ts';
 import type {
   Portfolio,
   Position,
@@ -127,6 +127,7 @@ export const VALID_CLOSE_REASONS = new Set([
   'manual',
   'reconciliation',
   'exchange_closed',
+  'trend_turned', // the weekly long-trend rule changed its mind
   'thesis_invalidation',
   // v2.0.862: data-driven lock-profit close — PAEL MFE extension check reached
   // the asset's typical favourable-extension zone (TP side one-vote exit).
@@ -311,6 +312,7 @@ function sanitizeShadowSource(v: unknown): 'entry-snapshot' | 'live-fallback' | 
 
 export class PortfolioTracker {
   private portfolio: Portfolio;
+  private readonly jumps = new JumpCheck();
   /** Callback so PaperTradingEngine can capture trades from SL/TP closes */
   private onPositionClosedCb: OnPositionClosed | null = null;
   /** v2.0.32: Separate callback for exchange position closes — triggers
@@ -419,6 +421,8 @@ export class PortfolioTracker {
           stopLossPrice: p.stopLossPrice,
           takeProfitPrice: p.takeProfitPrice,
           leverage: p.leverage ?? 1,
+          // The balance paid this fee at the opening; without it a restart would make the trade look better than it is.
+          entryFee: p.agentId === 'hyperliquid-real' ? undefined : (p.entryFee ?? calculateTakerFee(p.averageEntryPrice * p.quantity, takerFeeRate(p.symbol))),
           openedAt: p.openedAt,
           updatedAt: p.updatedAt,
           agentId: p.agentId,
@@ -651,6 +655,7 @@ export class PortfolioTracker {
       stopLossPrice: p.stopLossPrice,
       takeProfitPrice: p.takeProfitPrice,
       leverage: p.leverage,
+      entryFee: p.entryFee,
       openedAt: p.openedAt,
       updatedAt: p.updatedAt,
       agentId: p.agentId,
@@ -744,7 +749,7 @@ export class PortfolioTracker {
    *   1. currentDrawdownPct >= maxDrawdownPct (drawdown circuit breaker)
    *   2. dailyPnl < 0 AND dailyLossPct >= dailyLossLimitPct (daily loss limit)
    */
-  canTrade(): { allowed: boolean; reason?: string } {
+  canTrade(): { allowed: boolean; stop?: 'fall' | 'daily_loss'; reason?: string } {
     // v2.0.23: auto-reset dailyPnl on calendar date change.
     this.checkDailyReset();
 
@@ -757,6 +762,7 @@ export class PortfolioTracker {
     if (this.portfolio.currentDrawdownPct >= config.paper.maxDrawdownPct) {
       return {
         allowed: false,
+        stop: 'fall',
         reason: `Current drawdown ${(this.portfolio.currentDrawdownPct * 100).toFixed(1)}% exceeded. Trading halted. (Historical max: ${(this.portfolio.maxDrawdownPct * 100).toFixed(1)}%)`,
       };
     }
@@ -770,6 +776,7 @@ export class PortfolioTracker {
       if (dailyLossPct >= config.paper.dailyLossLimitPct) {
         return {
           allowed: false,
+          stop: 'daily_loss',
           reason: `Daily loss limit ${(dailyLossPct * 100).toFixed(1)}% reached. No more trades today.`,
         };
       }
@@ -812,7 +819,7 @@ export class PortfolioTracker {
     // of entering a leveraged position, so the system only learns strategies
     // that are profitable AFTER fees.
     const entryNotional = notional; // notional = quantity * entryPrice = full position value
-    const entryFee = calculateTakerFee(entryNotional);
+    const entryFee = calculateTakerFee(entryNotional, takerFeeRate(symbol));
     this.portfolio.balance -= entryFee;
 
     // Infer exchange from symbol format
@@ -916,18 +923,8 @@ export class PortfolioTracker {
     const pos = this.portfolio.positions.get(symbol);
     if (!pos) return;
 
-    // v2.0.219: Price sanity check — same as softUpdatePosition.
     if (!Number.isFinite(currentPrice) || currentPrice <= 0) return;
-    if (pos.currentPrice > 0) {
-      const deviation = Math.abs(currentPrice - pos.currentPrice) / pos.currentPrice;
-      // v2.0.868-fix(主神 MAE -50% 調查):單 tick 跳動 >10% 極可能係錯價
-      // (HL WS spike/API 錯)——之前 25% 太寛鬆——SKHX 一時讀到 11.7% 錯價
-      // → unrealizedPnl 計到 -58% margin → trackMAEMFE 永久污染 minValueReached
-      if (deviation > 0.10) {
-        log.warn(`[updatePosition] Rejected corrupt price ${currentPrice.toFixed(2)} for ${symbol} (deviation ${(deviation * 100).toFixed(1)}% from last ${safeNum(pos.currentPrice, 0).toFixed(2)}) — single-tick >10% jump`);
-        return;
-      }
-    }
+    if (!this.jumps.believes(symbol, pos.currentPrice, currentPrice)) return;
 
     pos.currentPrice = currentPrice;
     pos.updatedAt = Date.now();
@@ -1071,22 +1068,8 @@ export class PortfolioTracker {
       pos.maxValueReached = openValue;
     }
 
-    // v2.0.219: Price sanity check — reject corrupt/stale prices that deviate
-    // too far from the last known price. A 10%+ move in a single update is
-    // almost certainly a data glitch (wrong symbol, stale REST response, WS
-    // desync). Accepting it permanently corrupts minValueReached/maxValueReached.
-    // Threshold: 25% — generous enough for real flash crashes, tight enough to
-    // catch data corruption (the SKHX bug had a 10% fake drop → minValue=$7.82
-    // on a $15.73 margin position where SL was 0.8% away).
     if (!Number.isFinite(currentPrice) || currentPrice <= 0) return;
-    if (pos.currentPrice > 0) {
-      const deviation = Math.abs(currentPrice - pos.currentPrice) / pos.currentPrice;
-      // v2.0.868-fix:單 tick >10% 拒絕(防錯價污染 min/max——MAE -50% 調查)
-      if (deviation > 0.10) {
-        log.warn(`[softUpdatePosition] Rejected corrupt price ${currentPrice.toFixed(2)} for ${sym} (deviation ${(deviation * 100).toFixed(1)}% from last ${safeNum(pos.currentPrice, 0).toFixed(2)}) — keeping MAE/MFE clean`);
-        return;
-      }
-    }
+    if (!this.jumps.believes(sym, pos.currentPrice, currentPrice)) return;
 
     pos.currentPrice = currentPrice;
     pos.updatedAt = Date.now();
@@ -1585,7 +1568,7 @@ export class PortfolioTracker {
    *   （24 筆 giveback Σ194pp 實錘）。擴展: callback 可回 fill 實價,
    *   close 用 fill 價 → 同交易所真數據一致。
    */
-  reconcilePositions(externalOpenSymbols: string[], resolveFill?: (symbol: string) => { confirmed: boolean; price?: number; realizedPnl?: number } | boolean): string[] {
+  reconcilePositions(externalOpenSymbols: string[], resolveFill?: (symbol: string) => { confirmed: boolean; fill?: ExchangeFill } | boolean): string[] {
     const reconciled: string[] = [];
     // v2.0.868-attack:比較用「全小寫」——normalizeSymbol 只 lower prefix
     // (asset name 保留原樣)——HL 用 'xyz:GOLD'(大寫 asset)vs local
@@ -1630,8 +1613,7 @@ export class PortfolioTracker {
         // v2.0.868-attack7 (O2):callback 可能 throw(caller bug/垃圾 fills)→
         // 包 try/catch——throw = 唔確定 → 唔 close(保守——唔崩潰拖垮 reconciliation)
         let confirmed = true;
-        let fillPrice: number | undefined;
-        let fillRealizedPnl: number | undefined;
+        let fill: ExchangeFill | undefined;
         if (resolveFill) {
           try {
             const res = resolveFill(localSymbol);
@@ -1639,8 +1621,7 @@ export class PortfolioTracker {
               confirmed = res;
             } else if (res && typeof res === 'object') {
               confirmed = res.confirmed !== false;
-              fillPrice = res.price;
-              fillRealizedPnl = res.realizedPnl;
+              fill = res.fill;
             } else {
               confirmed = false;
             }
@@ -1655,11 +1636,8 @@ export class PortfolioTracker {
         }
         // v2.0.876-FIX-RC: close 用 HL 實際成交價（如有）——唔可以用本地估價
         // close 成錯嘅 pnl。冇 fill 實價 → fallback 本地 currentPrice（保守）。
-        const closePrice = Number.isFinite(fillPrice) && (fillPrice as number) > 0 ? (fillPrice as number) : safeNum(pos.currentPrice, 0);
-        // v2.0.876-FIX-RC: 若 fill 有 realizedPnl（HL 已結算）→ 直接傳比 closeExchangePosition
-        // （佢已有 hlRealizedPnl 參數）——唔再用本地推測 pnl。
-        const realizedOverride = Number.isFinite(fillRealizedPnl) ? (fillRealizedPnl as number) : undefined;
-        log.warn(`🔍 Reconciliation: ${localSymbol} missing ${missingCount} consecutive syncs — closing local mirror @ $${closePrice.toFixed(2)}${realizedOverride !== undefined ? ` (HL realizedPnl=$${realizedOverride.toFixed(2)})` : ''}`);
+        const closePrice = fill && Number.isFinite(fill.price) && fill.price > 0 ? fill.price : safeNum(pos.currentPrice, 0);
+        log.warn(`🔍 Reconciliation: ${localSymbol} missing ${missingCount} consecutive syncs — closing local mirror @ $${closePrice.toFixed(2)}${fill ? ' (price of the fill at Hyperliquid)' : ''}`);
         // v2.0.32: Use closeExchangePosition() for exchange-imported positions
         // (doesn't add margin back to balance — importExchangePosition didn't deduct it).
         // Use closePosition() for paper positions (margin was deducted at open).
@@ -1670,7 +1648,7 @@ export class PortfolioTracker {
         const paelPending = typeof pos.exitThesis === 'string' && pos.exitThesis.includes('EXIT-PRICE LOCK');
         const closeReason = paelPending ? 'exit_price_lock' : 'reconciliation';
         const trade = pos.agentId === 'hyperliquid-real'
-          ? this.closeExchangePosition(localSymbol, closePrice, realizedOverride, closeReason)
+          ? this.closeExchangePosition(localSymbol, closePrice, fill, closeReason)
           : this.closePosition(localSymbol, closePrice, closeReason);
         if (trade) {
           reconciled.push(localSymbol);
@@ -1746,7 +1724,7 @@ export class PortfolioTracker {
     // v2.0.854-ATTACK2: Use safeExitPrice so NaN/Infinity exitPrice doesn't
     // produce a NaN exitFee that corrupts balance + realizedPnl.
     const exitNotional = safeExitPrice * pos.quantity;
-    const exitFee = calculateTakerFee(exitNotional);
+    const exitFee = calculateTakerFee(exitNotional, takerFeeRate(pos.symbol));
     this.portfolio.balance -= exitFee;
     // v2.0.78: realizedPnl must reflect TRUE net PnL (priceDelta − entryFee − exitFee).
     // entryFee was already deducted from balance at openPosition() time, so
@@ -1928,7 +1906,7 @@ export class PortfolioTracker {
    *  SL/TP levels via inferCloseReason(). Stored on the TradeRecord so the
    *  learning pipeline + RIL + trade-audit can see HOW the position closed.
    */
-  closeExchangePosition(symbol: string, exitPrice: number, hlRealizedPnl?: number, closeReason?: TradeRecord['closeReason']): TradeRecord | null {
+  closeExchangePosition(symbol: string, exitPrice: number, fill?: ExchangeFill, closeReason?: TradeRecord['closeReason']): TradeRecord | null {
     // v2.0.868-fix(主神 GOLD 調查):PAEL 寫咗 EXIT-PRICE LOCK thesis(準備鎖利)
     // → 任何路徑 close(reconcile/sync/HL fill)reason 都應該係 exit_price_lock——
     // 唔好顯示 reconciliation(誤導——主神見到「EXIT-PRICE LOCK + reconciliation」矛盾)
@@ -1994,27 +1972,14 @@ export class PortfolioTracker {
     // v2.0.854-ATTACK: safeLeverage guards leverage=0/NaN (division-by-zero →
     // Infinity margin).
     const margin = (pos.averageEntryPrice * pos.quantity) / lev;
-    let realizedPnl: number;
-
-    if (hlRealizedPnl !== undefined) {
-      // v2.0.32: Use HL's actual realized PnL (already calculated by the exchange,
-      // includes all fees/funding). This is the real money gained/lost.
-      // HL PnL = (exitPrice - entryPrice) × quantity (NO leverage multiplier).
-      // The leverage affects margin requirement, not PnL per unit.
-      realizedPnl = hlRealizedPnl;
-    } else {
-      // Fallback: calculate ourselves (without leverage multiplier — HL PnL
-      // is not leveraged, it's the raw price difference × quantity)
-      if (isBuySide(pos.side)) {
-        realizedPnl = (safeExitPrice - pos.averageEntryPrice) * pos.quantity;
-      } else {
-        realizedPnl = (pos.averageEntryPrice - safeExitPrice) * pos.quantity;
-      }
-      // Deduct exit taker fee (notional-based, NOT leveraged)
-      const exitNotional = safeExitPrice * pos.quantity;
-      const exitFee = calculateTakerFee(exitNotional);
-      realizedPnl -= exitFee;
-    }
+    // Hyperliquid's own `closedPnl` is not used: it covers one part of a closing that may have several,
+    // and it is the price result BEFORE fees (checked on public fills, 2026-12-26). So the whole trade is
+    // worked out here, less the opening and the closing fee at the rate this account really paid.
+    const feeRate = feeRateOf(fill) ?? takerFeeRate(pos.symbol);
+    const realizedPnl =
+      (isBuySide(pos.side) ? safeExitPrice - pos.averageEntryPrice : pos.averageEntryPrice - safeExitPrice) * pos.quantity
+      - calculateTakerFee(pos.averageEntryPrice * pos.quantity, feeRate)
+      - calculateTakerFee(safeExitPrice * pos.quantity, feeRate);
 
     // v2.0.32: Do NOT add PnL to paper balance — this is a REAL exchange
     // position. Its PnL is settled on HL, not in the paper portfolio.
@@ -2063,7 +2028,7 @@ export class PortfolioTracker {
       const exitPnlPct2 = pos.averageEntryPrice > 0 && Number.isFinite(exitPrice) && Number.isFinite(pos.averageEntryPrice) && Number.isFinite(pos.leverage ?? 1)
         ? ((exitPrice - pos.averageEntryPrice) / pos.averageEntryPrice) * 100 * (pos.leverage ?? 1) * (isBuySide(pos.side) ? 1 : -1)
         : 0;
-      if (hlRealizedPnl !== undefined) {
+      if (fill) {
         pos.exitThesis = `Exchange close (${isWin ? 'profit' : 'loss'} ${Math.abs(exitPnlPct2).toFixed(2)}%).${slChange}${tpChange}${gapNote}`;
       } else if (pos.stopLossPrice && ((isBuySide(pos.side) && exitPrice <= pos.stopLossPrice) || (!isBuySide(pos.side) && exitPrice >= pos.stopLossPrice))) {
         pos.exitThesis = `Stop-loss triggered (SL -${(slDistPct * 100).toFixed(1)}% from entry).${slChange}${gapNote}`;

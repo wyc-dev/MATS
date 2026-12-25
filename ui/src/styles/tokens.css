@@ -1,116 +1,80 @@
-/* ─── MATS Design Tokens (Modern Dark/Light Color Scheme) ─── */
+/* The colours and shapes of mats.trading and app.mats.trading. */
+
+@font-face {
+  font-family: 'Sora';
+  src: url('../assets/sora-latin.woff2') format('woff2');
+  font-weight: 100 800;
+  font-display: swap;
+}
+
 :root {
-  color-scheme: dark light;
-
-  /* Raw dark palette (default institutional trading terminal aesthetic) */
-  --bg-dark: #070b12;
-  --bg-elevated-dark: #0d1420;
-  --surface-dark: #111a2a;
-  --surface-hover-dark: #172338;
-  --border-dark: #22304a;
-  --border-strong-dark: #33486e;
-  --text-dark: #e6edf7;
-  --text-muted-dark: #93a5c2;
-  --accent-dark: #38bdf8;
-  --accent-contrast-dark: #04131d;
-  --pos-dark: #34d399;
-  --neg-dark: #fb7185;
-  --warn-dark: #fbbf24;
-  --info-dark: #60a5fa;
-  --scroll-track-dark: #0b111c;
-  --scroll-thumb-dark: #3b4f73;
-
-  /* Raw light palette */
-  --bg-light: #f4f7fb;
-  --bg-elevated-light: #ffffff;
-  --surface-light: #ffffff;
-  --surface-hover-light: #ecf1f8;
-  --border-light: #cbd5e1;
-  --border-strong-light: #64748b;
-  --text-light: #0f172a;
-  --text-muted-light: #475569;
-  --accent-light: #0369a1;
-  --accent-contrast-light: #ffffff;
-  --pos-light: #047857;
-  --neg-light: #be123c;
-  --warn-light: #b45309;
-  --info-light: #1d4ed8;
-  --scroll-track-light: #e2e8f0;
-  --scroll-thumb-light: #64748b;
-
-  /* Fallback tokens for browsers without light-dark() */
-  --bg: var(--bg-dark);
-  --bg-elevated: var(--bg-elevated-dark);
-  --surface: var(--surface-dark);
-  --surface-hover: var(--surface-hover-dark);
-  --border: var(--border-dark);
-  --border-strong: var(--border-strong-dark);
-  --text: var(--text-dark);
-  --text-muted: var(--text-muted-dark);
-  --accent: var(--accent-dark);
-  --accent-contrast: var(--accent-contrast-dark);
-  --pos: var(--pos-dark);
-  --neg: var(--neg-dark);
-  --warn: var(--warn-dark);
-  --info: var(--info-dark);
-  --scroll-track: var(--scroll-track-dark);
-  --scroll-thumb: var(--scroll-thumb-dark);
-
-  @media (prefers-color-scheme: light) {
-    --bg: var(--bg-light);
-    --bg-elevated: var(--bg-elevated-light);
-    --surface: var(--surface-light);
-    --surface-hover: var(--surface-hover-light);
-    --border: var(--border-light);
-    --border-strong: var(--border-strong-light);
-    --text: var(--text-light);
-    --text-muted: var(--text-muted-light);
-    --accent: var(--accent-light);
-    --accent-contrast: var(--accent-contrast-light);
-    --pos: var(--pos-light);
-    --neg: var(--neg-light);
-    --warn: var(--warn-light);
-    --info: var(--info-light);
-    --scroll-track: var(--scroll-track-light);
-    --scroll-thumb: var(--scroll-thumb-light);
-  }
-
-  @supports (color: light-dark(white, black)) {
-    --bg: light-dark(var(--bg-light), var(--bg-dark));
-    --bg-elevated: light-dark(var(--bg-elevated-light), var(--bg-elevated-dark));
-    --surface: light-dark(var(--surface-light), var(--surface-dark));
-    --surface-hover: light-dark(var(--surface-hover-light), var(--surface-hover-dark));
-    --border: light-dark(var(--border-light), var(--border-dark));
-    --border-strong: light-dark(var(--border-strong-light), var(--border-strong-dark));
-    --text: light-dark(var(--text-light), var(--text-dark));
-    --text-muted: light-dark(var(--text-muted-light), var(--text-muted-dark));
-    --accent: light-dark(var(--accent-light), var(--accent-dark));
-    --accent-contrast: light-dark(var(--accent-contrast-light), var(--accent-contrast-dark));
-    --pos: light-dark(var(--pos-light), var(--pos-dark));
-    --neg: light-dark(var(--neg-light), var(--neg-dark));
-    --warn: light-dark(var(--warn-light), var(--warn-dark));
-    --info: light-dark(var(--info-light), var(--info-dark));
-    --scroll-track: light-dark(var(--scroll-track-light), var(--scroll-track-dark));
-    --scroll-thumb: light-dark(var(--scroll-thumb-light), var(--scroll-thumb-dark));
-  }
-
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-
-  scrollbar-color: var(--scroll-thumb) var(--scroll-track);
+  --font: 'Sora', 'PingFang TC', 'Noto Sans TC', 'Microsoft JhengHei', system-ui, sans-serif;
+  --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --action: #087c6b;
+  --action-hover: #066656;
+  --radius: 1rem;
+  --radius-control: 0.75rem;
+  --topbar: 68px;
+  --tabbar: 0px;
 }
 
-:root[data-theme="dark"] {
+:root {
   color-scheme: dark;
+  --background: #0e1719;
+  --foreground: #e7efed;
+  --surface: #142124;
+  --subtle: #19292c;
+  --border: #2a3b3e;
+  --muted: #94a5a6;
+  --accent: #45c7a8;
+  --accent-strong: #68d7bb;
+  --accent-soft: #1c3935;
+  --success: #67c8a9;
+  --warning: #e2b568;
+  --destructive: #f08078;
+  --ring: #3a8678;
+  --edge: rgb(255 255 255 / 0.1);
+  --hairline: rgb(255 255 255 / 0.07);
+  --glass: rgb(6 9 10 / 0.58);
+  --raised: rgb(255 255 255 / 0.05);
+  --well: rgb(255 255 255 / 0.08);
+  --floating: rgb(8 12 13 / 0.96);
+  --chart: #0a1012;
+  --shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 12px 32px -16px rgb(0 0 0 / 70%);
+  --rim: inset 0 1px 0 rgb(255 255 255 / 0.07), inset 0 -1px 0 rgb(0 0 0 / 0.4);
+  --overlay: rgb(2 6 23 / 0.6);
+  --page:
+    radial-gradient(48rem 32rem at 0% 0%, rgb(69 199 168 / 0.1), transparent 70%),
+    radial-gradient(44rem 30rem at 100% 0%, rgb(80 130 230 / 0.07), transparent 70%),
+    radial-gradient(48rem 36rem at 100% 100%, rgb(170 120 255 / 0.06), transparent 70%);
 }
 
-:root[data-theme="light"] {
+:root[data-theme='light'] {
   color-scheme: light;
-}
-
-html {
-  accent-color: var(--accent);
+  --background: #f5f7f7;
+  --foreground: #162329;
+  --surface: #ffffff;
+  --subtle: #f1f5f4;
+  --border: #d5dfdc;
+  --muted: #56646b;
+  --accent: #0a9f87;
+  --accent-strong: #087c6b;
+  --accent-soft: #dff1ec;
+  --success: #147e67;
+  --warning: #855509;
+  --destructive: #b8423d;
+  --ring: #3f9e8c;
+  --edge: rgb(22 35 41 / 0.1);
+  --hairline: rgb(22 35 41 / 0.09);
+  --glass: rgb(255 255 255 / 0.78);
+  --raised: rgb(255 255 255 / 0.9);
+  --well: rgb(22 35 41 / 0.06);
+  --floating: rgb(250 253 252 / 0.98);
+  --chart: #ffffff;
+  --shadow: 0 1px 2px rgb(16 35 38 / 4%), 0 12px 32px -16px rgb(8 124 107 / 20%);
+  --rim: inset 0 1px 0 rgb(255 255 255 / 0.9);
+  --overlay: rgb(16 35 38 / 0.35);
+  --page:
+    radial-gradient(48rem 32rem at 0% 0%, rgb(10 159 135 / 0.1), transparent 70%),
+    radial-gradient(44rem 30rem at 100% 0%, rgb(80 130 230 / 0.06), transparent 70%);
 }

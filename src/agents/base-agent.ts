@@ -8,6 +8,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { createLogger } from '../observability/logger.ts';
 import { getAgentDeskLabel } from '../observability/agent-transcript.ts';
 import { getActiveProvider } from '../llm/index.ts';
+import { failureOf, type AiFailure } from '../llm/provider-health.ts';
 import { config } from '../config/index.ts';
 import { getAgentModel } from './agent-models.ts';
 import type {
@@ -54,6 +55,17 @@ function buildPositionsContext(positions: PositionContext[]): string {
 // 截斷喺尾段時完整決策全丟。依家 filter 認所有 decision 層面 key。
 const DECISION_KEYS = ['"marketTicker"', '"positions"', '"decision"', '"thought"', '"approved"', '"valid"'] as const;
 const hasDecisionSemantics = (s: string): boolean => DECISION_KEYS.some(k => s.includes(k));
+
+/** For the log and for whoever reads the API; the dashboard has its own words. */
+const FAILURE_WORDS: Partial<Record<AiFailure, string>> = {
+  signed_out: 'The AI is not signed in, or its key was refused. Connect it again in the dashboard.',
+  quota: 'The quota of the AI account is used up for now.',
+  timeout: 'The AI took too long to answer.',
+  offline: 'Connection to the AI failed. Check the internet connection, or that Ollama is running if you use it.',
+  too_long: 'The question was too long for this model.',
+  model: 'The chosen AI model is not available. Choose another one in the dashboard.',
+  unreadable: 'The answer of the AI could not be read.',
+};
 
 export abstract class BaseAgent {
   readonly identity: AgentIdentity;
@@ -244,34 +256,8 @@ RULES:
       const rawError = err instanceof Error ? err.message : String(err);
       this.logger.error(`Agent think() failed: ${rawError}`);
 
-      // v2.0.143: Digest the error into a user-friendly reason instead of
-      // dumping the raw error log. Categorize common failure modes so the
-      // UI can show a concise, actionable reason alongside the ⚠️ Fallback badge.
-      const digestError = (error: string): string => {
-        const e = error.toLowerCase();
-        if (e.includes('timeout') || e.includes('timed out')) {
-          return 'LLM response timeout — the model took too long to respond. The system will retry next cycle.';
-        }
-        if (e.includes('connection') || e.includes('econnrefused') || e.includes('fetch failed')) {
-          return 'Connection to LLM provider failed — check if Ollama is running. Using cached data from last successful cycle.';
-        }
-        if (e.includes('rate limit') || e.includes('429') || e.includes('too many requests')) {
-          return 'LLM rate limit hit — too many requests. The system will back off and retry next cycle.';
-        }
-        if (e.includes('model') && (e.includes('not found') || e.includes('not available'))) {
-          return `LLM model not available — check if the assigned model is pulled in Ollama. Using fallback HOLD for safety.`;
-        }
-        if (e.includes('json') || e.includes('parse') || e.includes('syntax')) {
-          return 'LLM returned malformed response — could not parse the output. The system will retry next cycle.';
-        }
-        if (e.includes('context length') || e.includes('token limit') || e.includes('too long')) {
-          return 'Input context too long for the model — the market description was too large. The system will truncate and retry.';
-        }
-        // Generic: show first 100 chars of error as a concise reason
-        return `LLM call failed: ${error.slice(0, 100)}${error.length > 100 ? '...' : ''}`;
-      };
-
-      const digestedReason = digestError(rawError);
+      const failure = failureOf(rawError);
+      const digestedReason = FAILURE_WORDS[failure] ?? `The AI call failed: ${rawError.slice(0, 100)}`;
 
       return {
         agentId: this.identity.id,
@@ -279,7 +265,7 @@ RULES:
         thought: `${digestedReason} Defaulting to HOLD for capital preservation.`,
         confidence: 0.0,
         timestamp: Date.now(),
-        metadata: { error: rawError, fallback: true, digestedReason },
+        metadata: { error: rawError, fallback: true, failure, digestedReason },
       };
     }
   }

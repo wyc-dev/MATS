@@ -24,7 +24,7 @@
 # 可覆寫環境變數:
 #   ENGINEER_UPDATE_CHECK      "1"|"0"     預設 1 —— 啟動前 git fetch + ff-only pull
 #   ENGINEER_READY_TIMEOUT_S               預設 180 —— readiness gate 最長等待(秒)
-#   ENGINEER_READY_PROBE_URL               預設 http://127.0.0.1:3456/api/status
+#   ENGINEER_READY_PROBE_URL               預設 http://127.0.0.1:3456/api/health
 # ═══════════════════════════════════════════════════════════════════════════
 set -uo pipefail
 
@@ -33,7 +33,7 @@ cd "$PROJECT_DIR"
 
 UPDATE_CHECK="${ENGINEER_UPDATE_CHECK:-1}"
 READY_TIMEOUT_S="${ENGINEER_READY_TIMEOUT_S:-180}"
-READY_PROBE_URL="${ENGINEER_READY_PROBE_URL:-http://127.0.0.1:3456/api/status}"
+READY_PROBE_URL="${ENGINEER_READY_PROBE_URL:-http://127.0.0.1:3456/api/health}"
 PROBE_TIMEOUT_S=2
 
 BACKEND_PID=""

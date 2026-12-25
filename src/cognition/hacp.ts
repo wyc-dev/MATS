@@ -1,6 +1,7 @@
 // ─── Hyper-Accelerated Cognition Protocol (HACP) ───
 // The core intelligence engine — parallel thinking, structured debate, fast consensus
 
+import { factsOf } from '../analysis/market-facts.ts';
 import { v4 as uuidv4 } from 'uuid';
 import { createLogger } from '../observability/logger.ts';
 import {
@@ -90,6 +91,37 @@ export interface ExpAction {
 }
 
 export type HACPProgressCallback = (progress: CycleProgress) => void;
+
+/**
+ * The leader decides once after hearing everybody, and is asked a second time
+ * when the team did not agree. If the AI does not answer that second question,
+ * the first decision still stands for waiting and closing: a wish to close must
+ * not get lost. Nothing new is opened without an answer.
+ */
+export function standingDecision(answer: AgentThought, thoughts: readonly AgentThought[]): AgentThought {
+  if (!answer.metadata?.['fallback']) return answer;
+  const first = [...thoughts].reverse().find((t) => t.agentRole === 'meta_agent' && !t.metadata?.['fallback']);
+  if (!first) return answer;
+  const withoutEntry = <T extends TradingDecision | PerSymbolDecision>(d: T): T =>
+    (d.action === 'buy' || d.action === 'sell') && !('closePosition' in d && d.closePosition)
+      ? { ...d, action: 'hold', positionSizePct: 0 }
+      : d;
+  const decision = first.metadata?.['decision'] as TradingDecision | undefined;
+  const perMarket = first.metadata?.['multiSymbolDecision'] as MultiSymbolDecision | undefined;
+  return {
+    ...first,
+    metadata: {
+      ...first.metadata,
+      ...(decision && { decision: withoutEntry(decision) }),
+      ...(perMarket && {
+        multiSymbolDecision: {
+          marketTicker: withoutEntry(perMarket.marketTicker),
+          positions: perMarket.positions.map(withoutEntry),
+        } satisfies MultiSymbolDecision,
+      }),
+    },
+  };
+}
 
 export class HACPEngine {
   private readonly metaAgent: BaseAgent;
@@ -1794,7 +1826,7 @@ export class HACPEngine {
       agentThoughtMap.set(t.agentId, t);
     }
 
-    let currentContext = this.buildDebateContext(allThoughts);
+    let currentContext = factsOf(marketStateDesc) + this.buildDebateContext(allThoughts);
     // v2.0.919 (P9-hacp-adversarial): append adversarial + risk-stance block
     // (bull/bear clash, conflict-not-hold discipline, risk disagreement) so
     // Phase 2 agents weigh the strongest opposing cases, not just summaries.
@@ -2013,7 +2045,8 @@ export class HACPEngine {
             finalConsensus = await this.metaAgentArbitration(
               Array.from(agentThoughtMap.values()),
               debateRounds,
-              voteResults
+              voteResults,
+              factsOf(marketStateDesc),
             );
             consensusReached = true;
             break;
@@ -2055,7 +2088,8 @@ export class HACPEngine {
         finalConsensus = await this.metaAgentArbitration(
           allThoughts,
           debateRounds,
-          null
+          null,
+          factsOf(marketStateDesc),
         );
       } else {
         finalConsensus = this.buildConsensus(allThoughts, debateRounds, true, false, undefined, currentPositions);
@@ -2075,7 +2109,7 @@ export class HACPEngine {
     }
     this.emitProgress('auditing', auditProg);
 
-    const riskAudit = await this.riskAuditorAudit(finalConsensus.decision);
+    const riskAudit = await this.riskAuditorAudit(finalConsensus.decision, factsOf(marketStateDesc));
 
     // Emit audit done
     const auditProg2 = this.makeAgentProgressList();
@@ -2893,16 +2927,21 @@ export class HACPEngine {
   private async metaAgentArbitration(
     thoughts: AgentThought[],
     rounds: DebateRound[],
-    votes: Vote[] | null
+    votes: Vote[] | null,
+    marketFacts: string,
   ): Promise<ConsensusResult> {
     // Meta-agent makes final decision
     log.info('Meta-Agent performing final arbitration...');
 
     const context = this.buildDebateContext(thoughts);
-    const metaDecision = await this.metaAgent.think(
-      `Meta-Agent Arbitration Required.\n\n${context}`,
+    const answer = await this.metaAgent.think(
+      `Meta-Agent Arbitration Required.\n\n${marketFacts}${context}`,
       'Final arbitration context.'
     );
+    const metaDecision = standingDecision(answer, thoughts);
+    if (metaDecision !== answer) {
+      log.warn('Meta-Agent did not answer the arbitration: its decision from earlier in this look stands, without new entries.');
+    }
 
     const decision = normalizeDecision((metaDecision.metadata?.['decision'] as TradingDecision | undefined) ?? undefined);
 
@@ -2951,7 +2990,8 @@ export class HACPEngine {
   }
 
   private async riskAuditorAudit(
-    decision: TradingDecision
+    decision: TradingDecision,
+    marketFacts: string,
   ): Promise<{ veto: boolean; reason: string; adjustedPrice?: number; adjustedStopLossPct?: number; adjustedTakeProfitPct?: number; adjustedPositionSizePct?: number }> {
     try {
       // Build recent-trade-pattern context for choppy-market detection.
@@ -2993,7 +3033,7 @@ export class HACPEngine {
           },
           {
             role: 'user',
-            content: `Audit this trading decision:\n${JSON.stringify(decision, null, 2)}\n\n${tradePattern}\n\n${cooldownPromptSection}\n\nIf the recent trade pattern shows a choppy/whipsaw market (frequent reversals + net losses), strongly consider vetoing new entries OR narrowing TP/SL to the range edges + reducing position size (choppy markets have low win rates — smaller size limits per-trade loss). If profitable/trending, you may widen TP to let profits run. Set adjusted* fields only if you want to override the decision.`,
+            content: `Audit this trading decision:\n${JSON.stringify(decision, null, 2)}\n\n${marketFacts}\n${tradePattern}\n\n${cooldownPromptSection}\n\nIf the recent trade pattern shows a choppy/whipsaw market (frequent reversals + net losses), strongly consider vetoing new entries OR narrowing TP/SL to the range edges + reducing position size (choppy markets have low win rates — smaller size limits per-trade loss). If profitable/trending, you may widen TP to let profits run. Set adjusted* fields only if you want to override the decision.`,
           },
         ],
         temperature: 0.05,

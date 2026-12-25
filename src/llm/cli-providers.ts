@@ -13,6 +13,8 @@ import { join } from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
 import { config } from '../config/index.ts';
 import { AsyncSemaphore } from '../utils/concurrency.ts';
+import { resolveCliBinary } from './cli-path.ts';
+import { CLI_STATUS_TIMEOUT_MS, classifyCliFailure } from './provider-health.ts';
 import type {
   LLMMessage,
   LLMProvider,
@@ -53,7 +55,7 @@ export function setCliMaxConcurrencyForTests(limit: number): void {
 export const defaultCliExecRunner: CliExecRunner = (bin, args, options) =>
   new Promise<CliExecResult>((resolve, reject) => {
     const child = execFile(
-      bin,
+      resolveCliBinary(bin),
       args,
       {
         shell: false,
@@ -98,6 +100,59 @@ export function formatMessagesForCli(
   return parts.join('\n\n').trim();
 }
 
+/**
+ * Node puts the whole command line, our question included, into the message of
+ * a failed call. Keep only what the program said.
+ */
+export function cliCallError(bin: string, loginCommand: string, timeoutMs: number, err: unknown): Error {
+  const say = (message: string) => new Error(message, { cause: err });
+  switch (classifyCliFailure(withoutCommandLine(err))) {
+    case 'not_installed':
+      return say(`${bin} is not installed`);
+    case 'signed_out':
+      return say(`Not signed in. Run \`${loginCommand}\``);
+    case 'timeout':
+      return say(`${bin} timed out after ${Math.round(timeoutMs / 1000)} seconds`);
+    default: {
+      const e = (err ?? {}) as { stdout?: unknown; stderr?: unknown };
+      const lines = `${String(e.stdout ?? '')}\n${String(e.stderr ?? '')}`
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
+      const useful = [...lines].reverse().find((line) => /error|denied|not |invalid|limit|quota|fail/i.test(line)) ?? lines.at(-1);
+      return say(useful ? `${bin}: ${useful.slice(0, 300)}` : `${bin} ended with an error`);
+    }
+  }
+}
+
+/** A cut line is back a moment later. A wrong account or an empty quota is not. */
+const LINE_WAS_CUT =
+  /\bEOF\b|ECONNRESET|ECONNREFUSED|ENETUNREACH|EAI_AGAIN|connection (?:was )?(?:reset|refused|closed)|network is unreachable|handshake timeout|\b50[234]\b|temporarily unavailable/i;
+
+/** Asks the program, and once more if the line was cut and at least half of the time is left. */
+async function askCli(
+  cli: { bin: string; loginCommand: string; semaphore: AsyncSemaphore; timeoutMs: number },
+  ask: (timeout: number) => Promise<CliExecResult>,
+): Promise<string> {
+  const deadline = Date.now() + cli.timeoutMs;
+  try {
+    const { stdout } = await cli.semaphore.run(() => ask(cli.timeoutMs)).catch((err: unknown) => {
+      const { stdout: out, stderr } = (err ?? {}) as { stdout?: unknown; stderr?: unknown };
+      const left = deadline - Date.now();
+      if (!LINE_WAS_CUT.test(`${String(out ?? '')}\n${String(stderr ?? '')}`) || left < cli.timeoutMs / 2) throw err;
+      return cli.semaphore.run(() => ask(left));
+    });
+    return stdout;
+  } catch (err) {
+    throw cliCallError(cli.bin, cli.loginCommand, cli.timeoutMs, err);
+  }
+}
+
+function withoutCommandLine(err: unknown): unknown {
+  const e = (err ?? {}) as { code?: unknown; killed?: unknown; signal?: unknown; stdout?: unknown; stderr?: unknown };
+  return { code: e.code, killed: e.killed, signal: e.signal, stdout: e.stdout, stderr: e.stderr, message: '' };
+}
+
 function extractTextFromJsonEnvelope(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
@@ -112,21 +167,124 @@ function extractTextFromJsonEnvelope(raw: string): string {
   return trimmed;
 }
 
+interface CliStatusSpec {
+  id: LLMProviderType;
+  label: string;
+  bin: string;
+  loginCommand: string;
+  helpUrl: string;
+  defaultModel: string;
+}
+
+/**
+ * One sign-in check for every CLI. The CLI's own answer decides; a check that
+ * was too slow or crashed is reported as "could not check", never as signed out.
+ */
+async function probeCliSignIn(
+  spec: CliStatusSpec,
+  ask: () => Promise<{ signedIn: boolean; account: string | null }>,
+): Promise<ProviderStatus> {
+  const base = {
+    id: spec.id,
+    label: spec.label,
+    authKind: 'cli_oauth' as const,
+    defaultModel: spec.defaultModel,
+    maskedHint: null,
+    loginCommand: spec.loginCommand,
+    helpUrl: spec.helpUrl,
+  };
+  const signedOut: ProviderStatus = {
+    ...base,
+    state: 'signed_out',
+    connected: false,
+    configured: true,
+    accountLabel: null,
+    detail: `Not signed in. Run \`${spec.loginCommand}\``,
+  };
+  try {
+    const { signedIn, account } = await ask();
+    if (!signedIn) return signedOut;
+    return {
+      ...base,
+      state: 'ready',
+      connected: true,
+      configured: true,
+      accountLabel: account,
+      detail: account ?? 'Signed in',
+    };
+  } catch (err) {
+    switch (classifyCliFailure(err)) {
+      case 'signed_out':
+        return signedOut;
+      case 'not_installed':
+        return {
+          ...base,
+          state: 'not_installed',
+          connected: false,
+          configured: false,
+          accountLabel: null,
+          detail: `${spec.bin} CLI not found in PATH`,
+        };
+      case 'timeout':
+        return {
+          ...base,
+          state: 'unknown',
+          connected: false,
+          configured: true,
+          accountLabel: null,
+          detail: `\`${spec.bin}\` did not answer within ${Math.round(CLI_STATUS_TIMEOUT_MS / 1000)} seconds`,
+        };
+      default:
+        return {
+          ...base,
+          state: 'unknown',
+          connected: false,
+          configured: true,
+          accountLabel: null,
+          detail: `\`${spec.bin}\` could not be checked`,
+        };
+    }
+  }
+}
+
+const firstLine = (text: string): string | null =>
+  text
+    .split('\n')
+    .map((line) => line.trim())
+    .find((line) => line.length > 0) ?? null;
+
 // ─── OpenAI Codex CLI ───
 
+/** Used only when the installed CLI cannot list its own models. */
 export const CODEX_CURATED_MODELS: readonly ProviderModelInfo[] = [
-  { id: 'gpt-5.4', label: 'GPT-5.4 (Codex)', provider: 'codex', category: 'strong' },
-  { id: 'gpt-5.4-mini', label: 'GPT-5.4 Mini (Codex)', provider: 'codex', category: 'fast' },
-  { id: 'o3', label: 'o3 (Codex)', provider: 'codex', category: 'strong' },
-  { id: 'o4-mini', label: 'o4-mini (Codex)', provider: 'codex', category: 'default' },
-  { id: 'codex-mini-latest', label: 'Codex Mini Latest', provider: 'codex', category: 'fast' },
+  { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol (Codex)', provider: 'codex', category: 'default' },
+  { id: 'gpt-6-luna', label: 'GPT-6 Luna (Codex)', provider: 'codex', category: 'fast' },
+  { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra (Codex)', provider: 'codex', category: 'strong' },
 ];
+
+const CODEX_MODEL_CACHE_TTL_MS = 10 * 60_000;
+
+function inferCodexCategory(id: string): 'fast' | 'default' | 'strong' {
+  if (/luna|mini|nano/i.test(id)) return 'fast';
+  if (/astra|pro\b/i.test(id)) return 'strong';
+  return 'default';
+}
+
+/**
+ * MATS asks many short questions. Without this it would inherit the thinking
+ * level of the user's own Codex sessions, which can be the slowest one.
+ */
+function codexEffort(): string {
+  const raw = (process.env['CODEX_REASONING_EFFORT'] ?? '').trim().toLowerCase();
+  return /^(?:minimal|low|medium|high|xhigh)$/.test(raw) ? raw : 'low';
+}
 
 export class CodexCliProvider implements LLMProvider {
   readonly name = 'Codex CLI (ChatGPT/OpenAI)';
   readonly providerId: LLMProviderType = 'codex';
   private readonly runner: CliExecRunner;
   private readonly semaphore?: AsyncSemaphore;
+  private modelCache: { models: ProviderModelInfo[]; ts: number } | null = null;
 
   constructor(runner: CliExecRunner = defaultCliExecRunner, semaphore?: AsyncSemaphore) {
     this.runner = runner;
@@ -134,7 +292,7 @@ export class CodexCliProvider implements LLMProvider {
   }
 
   getDefaultModel(): string {
-    return (process.env['CODEX_MODEL_DEFAULT'] ?? config.providers.codex.modelDefault).trim() || 'gpt-5.4';
+    return (process.env['CODEX_MODEL_DEFAULT'] ?? config.providers.codex.modelDefault).trim() || 'gpt-6.2-sol';
   }
 
   async isAvailable(): Promise<boolean> {
@@ -143,40 +301,48 @@ export class CodexCliProvider implements LLMProvider {
   }
 
   async getStatus(): Promise<ProviderStatus> {
-    try {
-      const { stdout, stderr } = await this.runner('codex', ['login', 'status'], { timeout: 5_000 });
-      const accountLine = (stdout.trim() || stderr.trim() || 'Logged in').split('\n')[0]!.trim();
-      return {
+    return probeCliSignIn(
+      {
         id: 'codex',
         label: this.name,
-        authKind: 'cli_oauth',
-        connected: true,
-        configured: true,
-        defaultModel: this.getDefaultModel(),
-        maskedHint: null,
-        accountLabel: accountLine,
+        bin: 'codex',
         loginCommand: 'codex login',
-        detail: accountLine,
-      };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const notInstalled = /ENOENT/i.test(msg);
-      return {
-        id: 'codex',
-        label: this.name,
-        authKind: 'cli_oauth',
-        connected: false,
-        configured: !notInstalled,
+        helpUrl: 'https://developers.openai.com/codex/cli/',
         defaultModel: this.getDefaultModel(),
-        maskedHint: null,
-        accountLabel: null,
-        loginCommand: 'codex login',
-        detail: notInstalled ? 'codex CLI not found in PATH' : 'Not signed in — run `codex login`',
-      };
-    }
+      },
+      async () => {
+        const { stdout, stderr } = await this.runner('codex', ['login', 'status'], { timeout: CLI_STATUS_TIMEOUT_MS });
+        return { signedIn: true, account: firstLine(stdout) ?? firstLine(stderr) };
+      },
+    );
   }
 
   async listModels(): Promise<ProviderModelInfo[]> {
+    if (this.modelCache && Date.now() - this.modelCache.ts < CODEX_MODEL_CACHE_TTL_MS) {
+      return this.modelCache.models;
+    }
+    try {
+      const { stdout } = await this.runner('codex', ['debug', 'models'], { timeout: CLI_STATUS_TIMEOUT_MS });
+      const parsed = JSON.parse(stdout) as {
+        models?: Array<{ slug?: unknown; display_name?: unknown; visibility?: unknown; priority?: unknown }>;
+      };
+      const models = (parsed.models ?? [])
+        .filter((m): m is { slug: string; display_name?: unknown; visibility?: unknown; priority?: unknown } =>
+          typeof m.slug === 'string' && m.slug.length > 0 && m.visibility === 'list')
+        .sort((x, y) => Number(x.priority ?? 99) - Number(y.priority ?? 99))
+        .map((m): ProviderModelInfo => ({
+          id: m.slug,
+          label: typeof m.display_name === 'string' && m.display_name ? m.display_name : m.slug,
+          provider: 'codex',
+          category: inferCodexCategory(m.slug),
+        }));
+      if (models.length > 0) {
+        this.modelCache = { models, ts: Date.now() };
+        return models;
+      }
+    } catch {
+      // An older CLI has no model list: fall back to the short one
+    }
     return [...CODEX_CURATED_MODELS];
   }
 
@@ -187,26 +353,34 @@ export class CodexCliProvider implements LLMProvider {
     const prompt = formatMessagesForCli(request.messages, request.responseFormat ?? 'json');
 
     try {
-      const sem = this.semaphore ?? cliSubprocessSemaphore;
-      const { stdout } = await sem.run(() =>
-        this.runner(
-          'codex',
-          [
-            'exec',
-            '--ephemeral',
-            '--skip-git-repo-check',
-            '--sandbox',
-            'read-only',
-            '--color',
-            'never',
-            '-o',
-            outFile,
-            '-m',
-            model,
-            '-',
-          ],
-          { timeout: request.timeoutMs ?? 90_000, stdin: prompt },
-        ),
+      const stdout = await askCli(
+        {
+          bin: 'codex',
+          loginCommand: 'codex login',
+          semaphore: this.semaphore ?? cliSubprocessSemaphore,
+          timeoutMs: request.timeoutMs ?? 90_000,
+        },
+        (timeout) =>
+          this.runner(
+            'codex',
+            [
+              'exec',
+              '--ephemeral',
+              '--skip-git-repo-check',
+              '--sandbox',
+              'read-only',
+              '--color',
+              'never',
+              '-c',
+              `model_reasoning_effort="${codexEffort()}"`,
+              '-o',
+              outFile,
+              '-m',
+              model,
+              '-',
+            ],
+            { timeout, stdin: prompt },
+          ),
       );
 
       let content = '';
@@ -235,12 +409,13 @@ export class CodexCliProvider implements LLMProvider {
 // ─── Claude Code CLI ───
 
 export const CLAUDE_CODE_CURATED_MODELS: readonly ProviderModelInfo[] = [
-  { id: 'opus', label: 'Claude Opus (alias)', provider: 'claude-code', category: 'strong' },
-  { id: 'sonnet', label: 'Claude Sonnet (alias)', provider: 'claude-code', category: 'default' },
-  { id: 'haiku', label: 'Claude Haiku (alias)', provider: 'claude-code', category: 'fast' },
-  { id: 'claude-opus-4-6', label: 'Claude Opus 4.6', provider: 'claude-code', category: 'strong' },
-  { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', provider: 'claude-code', category: 'default' },
-  { id: 'claude-haiku-4-5-20251001', label: 'Claude Haiku 4.5', provider: 'claude-code', category: 'fast' },
+  { id: 'sonnet', label: 'Claude Sonnet (newest)', provider: 'claude-code', category: 'default' },
+  { id: 'opus', label: 'Claude Opus (newest)', provider: 'claude-code', category: 'strong' },
+  { id: 'haiku', label: 'Claude Haiku (newest)', provider: 'claude-code', category: 'fast' },
+  { id: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6', provider: 'claude-code', category: 'default' },
+  { id: 'claude-opus-5-6', label: 'Claude Opus 5.6', provider: 'claude-code', category: 'strong' },
+  { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', provider: 'claude-code', category: 'fast' },
+  { id: 'claude-fable-5-2', label: 'Claude Fable 5.2', provider: 'claude-code', category: 'strong' },
 ];
 
 export class ClaudeCodeCliProvider implements LLMProvider {
@@ -264,47 +439,30 @@ export class ClaudeCodeCliProvider implements LLMProvider {
   }
 
   async getStatus(): Promise<ProviderStatus> {
-    try {
-      const { stdout } = await this.runner('claude', ['auth', 'status'], { timeout: 5_000 });
-      const parsed = JSON.parse(stdout.trim()) as {
-        loggedIn?: boolean;
-        email?: string;
-        subscriptionType?: string;
-        planTier?: string;
-      };
-      const connected = parsed.loggedIn === true;
-      const tier = parsed.planTier || parsed.subscriptionType || '';
-      const accountLabel = connected
-        ? `${parsed.email ?? 'Claude account'}${tier ? ` (${tier})` : ''}`
-        : null;
-      return {
+    return probeCliSignIn(
+      {
         id: 'claude-code',
         label: this.name,
-        authKind: 'cli_oauth',
-        connected,
-        configured: true,
-        defaultModel: this.getDefaultModel(),
-        maskedHint: null,
-        accountLabel,
+        bin: 'claude',
         loginCommand: 'claude auth login',
-        detail: connected ? (accountLabel ?? 'Connected') : 'Not signed in — run `claude auth login`',
-      };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const notInstalled = /ENOENT/i.test(msg);
-      return {
-        id: 'claude-code',
-        label: this.name,
-        authKind: 'cli_oauth',
-        connected: false,
-        configured: !notInstalled,
+        helpUrl: 'https://code.claude.com/docs/en/setup',
         defaultModel: this.getDefaultModel(),
-        maskedHint: null,
-        accountLabel: null,
-        loginCommand: 'claude auth login',
-        detail: notInstalled ? 'claude CLI not found in PATH' : 'Not signed in — run `claude auth login`',
-      };
-    }
+      },
+      async () => {
+        const { stdout } = await this.runner('claude', ['auth', 'status'], { timeout: CLI_STATUS_TIMEOUT_MS });
+        const parsed = JSON.parse(stdout.trim()) as {
+          loggedIn?: boolean;
+          email?: string;
+          subscriptionType?: string;
+          planTier?: string;
+        };
+        const tier = parsed.planTier || parsed.subscriptionType || '';
+        return {
+          signedIn: parsed.loggedIn === true,
+          account: `${parsed.email ?? 'Claude account'}${tier ? ` (${tier})` : ''}`,
+        };
+      },
+    );
   }
 
   async listModels(): Promise<ProviderModelInfo[]> {
@@ -337,9 +495,14 @@ export class ClaudeCodeCliProvider implements LLMProvider {
     }
     args.push(userPrompt);
 
-    const sem = this.semaphore ?? cliSubprocessSemaphore;
-    const { stdout } = await sem.run(() =>
-      this.runner('claude', args, { timeout: request.timeoutMs ?? 90_000 }),
+    const stdout = await askCli(
+      {
+        bin: 'claude',
+        loginCommand: 'claude auth login',
+        semaphore: this.semaphore ?? cliSubprocessSemaphore,
+        timeoutMs: request.timeoutMs ?? 90_000,
+      },
+      (timeout) => this.runner('claude', args, { timeout }),
     );
     return {
       content: extractTextFromJsonEnvelope(stdout),
@@ -361,7 +524,7 @@ export const ANTIGRAVITY_CURATED_MODELS: readonly ProviderModelInfo[] = [
   { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)', provider: 'antigravity', category: 'strong' },
 ];
 
-const AGY_MODEL_CACHE_TTL_MS = 60_000;
+const AGY_MODEL_CACHE_TTL_MS = 10 * 60_000;
 
 function inferAgyCategory(id: string): 'fast' | 'default' | 'strong' {
   if (id.includes('hydrogen') || id.includes('low')) return 'fast';
@@ -394,40 +557,20 @@ export class AntigravityCliProvider implements LLMProvider {
   }
 
   async getStatus(): Promise<ProviderStatus> {
-    try {
-      const { stdout } = await this.runner('agy', ['login', '--status'], { timeout: 5_000 });
-      const line = stdout
-        .split('\n')
-        .map((l) => l.trim())
-        .find((l) => l.length > 0) ?? 'Signed in';
-      return {
+    return probeCliSignIn(
+      {
         id: 'antigravity',
         label: this.name,
-        authKind: 'cli_oauth',
-        connected: true,
-        configured: true,
-        defaultModel: this.getDefaultModel(),
-        maskedHint: null,
-        accountLabel: line,
+        bin: 'agy',
         loginCommand: 'agy login',
-        detail: line,
-      };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const notInstalled = /ENOENT/i.test(msg);
-      return {
-        id: 'antigravity',
-        label: this.name,
-        authKind: 'cli_oauth',
-        connected: false,
-        configured: !notInstalled,
+        helpUrl: 'https://antigravity.google/docs/cli/install',
         defaultModel: this.getDefaultModel(),
-        maskedHint: null,
-        accountLabel: null,
-        loginCommand: 'agy login',
-        detail: notInstalled ? 'agy CLI not found in PATH' : 'Not signed in — run `agy login`',
-      };
-    }
+      },
+      async () => {
+        const { stdout } = await this.runner('agy', ['login', '--status'], { timeout: CLI_STATUS_TIMEOUT_MS });
+        return { signedIn: true, account: firstLine(stdout) ?? 'Signed in' };
+      },
+    );
   }
 
   async listModels(): Promise<ProviderModelInfo[]> {
@@ -436,7 +579,7 @@ export class AntigravityCliProvider implements LLMProvider {
     }
 
     try {
-      const { stdout } = await this.runner('agy', ['models'], { timeout: 8_000 });
+      const { stdout } = await this.runner('agy', ['models'], { timeout: CLI_STATUS_TIMEOUT_MS });
       const parsed: ProviderModelInfo[] = [];
       for (const rawLine of stdout.split('\n')) {
         const line = rawLine.trim();
@@ -466,13 +609,19 @@ export class AntigravityCliProvider implements LLMProvider {
     const model = request.model?.trim() || this.getDefaultModel();
     const prompt = formatMessagesForCli(request.messages, request.responseFormat ?? 'json');
 
-    const sem = this.semaphore ?? cliSubprocessSemaphore;
-    const { stdout } = await sem.run(() =>
-      this.runner(
-        'agy',
-        ['--output-format', 'json', '--disable-slash-commands', '--model', model, '-p', prompt],
-        { timeout: request.timeoutMs ?? 90_000 },
-      ),
+    const stdout = await askCli(
+      {
+        bin: 'agy',
+        loginCommand: 'agy login',
+        semaphore: this.semaphore ?? cliSubprocessSemaphore,
+        timeoutMs: request.timeoutMs ?? 90_000,
+      },
+      (timeout) =>
+        this.runner(
+          'agy',
+          ['--output-format', 'json', '--disable-slash-commands', '--model', model, '-p', prompt],
+          { timeout },
+        ),
     );
 
     return {

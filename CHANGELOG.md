@@ -2,9 +2,48 @@
 
 All notable changes to MATS are documented in this. See [ARCHITECTURE.md](ARCHITECTURE.md) for full technical details.
 
-# Changelog
+## v2.1.0 (2026-12-26): easy to start, true sign-in states, safer real money
 
-All notable changes to MATS are documented in this. See [ARCHITECTURE.md](ARCHITECTURE.md) for full technical details.
+**Start**
+- One command, `npm start`, or a double click on `start.command` or `start.bat`: it installs, builds, opens the dashboard and starts MATS again after a crash. If the port is taken, MATS says so and stops.
+- No settings file is needed. The dashboard connects everything and `.env.example` lists the rest.
+- Ctrl+C, closing the window and the power button save first and let a running order finish. Nothing called this before.
+- 98 MB to install instead of 370 MB.
+
+**Dashboard**
+- Rebuilt after the earlier version and in the style of mats.trading: practice money first, plain words, English and Traditional Chinese, light and dark, phone and desktop.
+- The state of every AI is asked from the AI itself. "Connected" is shown only when it is true.
+- Google AI, ChatGPT and Claude are installed and signed in with one press. API keys are tested before they are saved.
+- Every decision is explained in plain words, and an AI that gives no answer says why: signed out, quota used up, too slow or offline.
+- A look every 1 to 60 minutes. Stops, targets and limits are still watched at least every five minutes.
+
+**Slow and steady**
+- A second way to trade: a fixed rule that follows the long trend and asks no AI. `npm run history` works out what it earned and lost since 2008.
+
+**Hyperliquid**
+- Connecting takes one signature in a browser wallet. The permission can trade, cannot withdraw and ends after 179 days.
+- The limits of 5% within 24 hours and 20% from the best moment now hold for real money too. Before, they only held for practice.
+- A stop-loss is never missing: the new one is placed before the old one goes, and a trade that cannot get one is closed. Before, a refused stop-loss left the trade open without any.
+- The size of a real order comes from the real account, not from the practice account. No order is sent when Hyperliquid refuses the leverage.
+- Orders you placed yourself on Hyperliquid are never cancelled. Half-filled orders count as half filled. "No answer" no longer counts as "no open trades".
+- Fees are those of each market and count for the whole trade.
+
+**What the AI is told**
+- Spread, volatility, range, change of the day and funding are now the true figures. Several were missing or wrong before, so the AI could hardly do anything but wait.
+- With true figures it can open trades. The present instructions lost money in the last simulation ([record](docs/prompt-evolution-log.md)), so let it practise first.
+
+**Fixed**
+- A price more than 10% away from the last one was refused for ever, so practice stops never came after a jump.
+- `.env` settings such as `false` and `0` were read as "on" for ten settings.
+- `npm test` no longer touches your saved choices.
+
+**Hardening and clean-up (25 December)**
+- MATS answers this computer only, with a check of origins, an optional token for everything and a limit on request size. System Engineer is off unless you turn it on.
+- Seven ways to connect an AI, a simulator on real Hyperliquid prices, and a log of every attempt to improve the instructions.
+- Removed: bStocks, x402, `@xenova/transformers`, old demo videos, unused scripts and 19 small gate files, now three.
+
+**Not tested**
+- A real order with real money, Windows, Linux and Docker.
 
 ## v2.0.919-P9-hacp-adversarial（2026-09-19：HACP 對抗辯論 + 5-tier + 風險三 stance——主神批 PLAN_hacp-adversarial）
 

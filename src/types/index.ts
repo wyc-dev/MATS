@@ -234,6 +234,8 @@ export interface TradingDecision {
    *  Position.entryThesis when the position opens. Re-validated by Skeptics
    *  each cycle. Format: "[1h: <reason>] [1d: <reason>]" */
   entryThesis?: string;
+  /** Opened by a fixed rule: size, stop and target are used exactly as given. */
+  exact?: boolean;
 }
 
 // ─── Order & Position ───
@@ -478,19 +480,29 @@ export interface RealTradingConfig {
   preferredOrderType: 'market' | 'limit';
 }
 
+export interface OrderAnswer {
+  success: boolean;
+  orderId?: string;
+  error?: string;
+  /** What was really bought or sold, and at which average price. */
+  filled?: { size: number; price: number };
+}
+
 export interface RealTradingEngine {
   readonly name: string;
   /** Check if the exchange connection is active */
   isConnected(): Promise<boolean>;
   /** Place a real order on the exchange */
-  placeOrder(order: Order): Promise<{ success: boolean; orderId?: string; error?: string }>;
+  placeOrder(order: Order): Promise<OrderAnswer>;
   /** Cancel an existing order */
   cancelOrder(orderId: string): Promise<boolean>;
   /** Get current positions from exchange */
   getPositions(): Promise<Position[]>;
   /** v2.0.873-P9-sltp-watch: Get open orders (incl. SL/TP trigger orders) —
    *   local watcher uses it to detect unprotected positions */
-  getOpenOrders(): Promise<Array<{ coin?: unknown; reduceOnly?: unknown; triggerPx?: unknown; orderType?: unknown }>>;
+  getOpenOrders(): Promise<
+    Array<{ coin?: unknown; reduceOnly?: unknown; triggerPx?: unknown; orderType?: unknown; sz?: unknown; limitPx?: unknown }>
+  >;
   /** v2.0.873-P9-sltp-watch: 批量 mid price（逐 dex allMids——xyz 資產權威價）
    *  optional——唔支援嘅 engine 可唔實作（caller 有 fallback） */
   getMidPrices?(symbols: string[]): Promise<Map<string, number>>;
@@ -581,7 +593,7 @@ export interface TradeRecord {
   /** 'open' = position opened; 'closed' = position closed */
   status: 'open' | 'closed';
   /** v2.0.30: How the position was closed — lets agents know if it was system or manual */
-  closeReason?: 'sl_tp' | 'tp_hit' | 'consensus' | 'consensus_reversal' | 'manual' | 'reconciliation' | 'exchange_closed' | 'thesis_invalidation' | 'exit_price_lock' | 'regime_reversal_lock' | 'reversal_point' | 'reversal_point_exit' | 'profit_lock';
+  closeReason?: 'sl_tp' | 'tp_hit' | 'consensus' | 'consensus_reversal' | 'manual' | 'reconciliation' | 'exchange_closed' | 'thesis_invalidation' | 'exit_price_lock' | 'regime_reversal_lock' | 'reversal_point' | 'reversal_point_exit' | 'profit_lock' | 'trend_turned';
   /** v2.0.138: Frozen entryThesis captured from the position at close time,
    *  fed to the EXP thesis-experience memory so Skeptics can match rationale
    *  combinations against historical win/loss outcomes. Source: pos.entryThesis
@@ -1129,9 +1141,17 @@ export type TradeMode = 'paper' | 'real';
 export type ExchangeType = 'binance' | 'hyperliquid';
 export type HyperliquidAssetType = 'crypto_perps' | 'tradfi' | 'indices' | 'stocks' | 'commodities' | 'fx';
 
+/** Who decides: the AI team (short trades), or the weekly rule that goes with the long trend and asks no AI. */
+export type TradingWay = 'ai' | 'trend';
+export type RiskLevel = 'calm' | 'balanced' | 'bold';
+
 export interface MarketAgentConfig {
   /** Paper trading vs real exchange trading */
   tradeMode: TradeMode;
+  /** Missing until the user has chosen. */
+  way?: TradingWay;
+  /** Missing once the user has set the amounts by hand. */
+  risk?: RiskLevel;
   /** Which exchange to trade on */
   exchange: ExchangeType;
   /** Hyperliquid perp category filter */
@@ -1182,14 +1202,19 @@ export interface TopVolumePair {
   exchange: ExchangeType;
 }
 
-/** A selectable market symbol with its category — NO volume/price data.
- *  Used by the fast market-picker endpoint so the admin can select markets
- *  instantly without waiting for the volume background scan. */
+/** A market the user can pick. */
 export interface AllSymbolEntry {
-  symbol: string;          // Tradeable symbol (bare 'BTC' or prefixed 'xyz:SILVER')
-  name: string;            // Bare asset name without DEX prefix ('BTC', 'SILVER')
-  category: string;        // perpCategories category ('crypto','stocks','commodities','FX','indices','preipo','unknown')
-  dex: number;             // DEX index (0 = perps, 1-8 = DEX 1-8 synthetics)
+  symbol: string;          // Tradeable symbol ('BTC' or 'xyz:SILVER')
+  name: string;            // Without the exchange prefix ('BTC', 'SILVER')
+  category: string;        // 'crypto' | 'stocks' | 'indices' | 'commodities' | 'fx' | 'other'
+  keywords: string[];      // Words to find it by ('anthropic', 'claude')
+  dex: number;             // 0 = main exchange, 1 = xyz
+  price: number;
+  priceChangePercent: number;
+  volume24h: number;       // in dollars
+  funding: number | null;   // per hour, as a fraction; buyers pay when positive
+  spreadPct: number | null; // between buying and selling an order of normal size, as a fraction
+  feeRate: number;         // what Hyperliquid takes from one order, as a fraction of its value
 }
 
 // ─── v2.0.822: Analysis Matrix — per-asset recommendation grid ──────────

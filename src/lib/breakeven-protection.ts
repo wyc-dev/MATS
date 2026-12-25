@@ -27,6 +27,8 @@ export interface BreakevenInput {
   currentStopLoss: number | null | undefined;
   /** 入場價 */
   entryPrice: number;
+  /** The fee of one order in this market. */
+  feeRate?: number;
 }
 
 export interface BreakevenResult {
@@ -66,7 +68,7 @@ export function shouldApplyBreakeven(i: BreakevenInput): BreakevenResult {
       return { shouldMove: false, newStopLoss: null, reason: 'invalid current SL — cannot blind-overwrite' };
     }
   }
-  const roundTripFeeBuffer = 2 * HL_TAKER_FEE_RATE;
+  const roundTripFeeBuffer = 2 * (i.feeRate ?? HL_TAKER_FEE_RATE);
   const newSL = entry * (1 + (i.side === 'buy' ? 1 : -1) * roundTripFeeBuffer);
   if (i.side === 'buy' && sl !== null && sl >= newSL) {
     return { shouldMove: false, newStopLoss: null, reason: 'SL already at/above fee-adjusted breakeven (protected)' };

@@ -3,6 +3,7 @@
 
 import { config } from '../config/index.ts';
 import { rootLogger } from '../observability/logger.ts';
+import { findCliBinary } from './cli-path.ts';
 import type {
   LLMProvider,
   LLMProviderType,
@@ -185,38 +186,83 @@ export class OllamaProvider implements LLMProvider {
     return resolveActiveOllamaModel(raw || DEFAULT_OLLAMA_MODEL).model;
   }
 
-  async getStatus(): Promise<ProviderStatus> {
-    const apiKey = (process.env['OLLAMA_API_KEY'] ?? '').trim();
-    const ok = await this.isAvailable();
-    let detail = ok ? 'Connected to Ollama' : `Unreachable at ${this.baseUrl}`;
-    let accountLabel: string | null = null;
-    if (ok) {
-      try {
-        const res = await fetch(`${this.baseUrl}/api/tags`, { signal: AbortSignal.timeout(3000) });
-        if (res.ok) {
-          const data = (await res.json()) as { models?: Array<{ name: string }> };
-          const count = data.models?.length ?? 0;
-          const hasCloud = data.models?.some((m) => m.name.includes(':cloud')) ?? false;
-          accountLabel = `${count} model(s)${hasCloud ? ' + cloud' : ''}`;
-          detail = `Running (${accountLabel})`;
-        }
-      } catch {
-        /* ignore tags metadata error */
-      }
-    }
-    return {
-      id: 'ollama',
+  /**
+   * "Running" is not enough: the chosen model must be there, and a cloud model
+   * also needs an ollama.com account.
+   */
+  async getStatus(chosenModel?: string): Promise<ProviderStatus> {
+    const model = resolveActiveOllamaModel(chosenModel?.trim() || this.getDefaultModel()).model;
+    const base = {
+      id: 'ollama' as const,
       label: this.name,
-      authKind: 'local',
-      connected: ok,
-      configured: true,
-      defaultModel: this.getDefaultModel(),
-      maskedHint: maskSecret(apiKey),
-      accountLabel,
-      loginCommand: null,
+      authKind: 'local' as const,
+      defaultModel: model,
+      maskedHint: maskSecret(process.env['OLLAMA_API_KEY'] ?? ''),
+      accountLabel: null,
+      loginCommand: 'ollama signin',
       baseUrl: this.baseUrl,
-      detail,
+      helpUrl: 'https://ollama.com/download',
     };
+    const notReady = (state: ProviderStatus['state'], detail: string, configured = true): ProviderStatus => ({
+      ...base,
+      state,
+      connected: false,
+      configured,
+      detail,
+    });
+
+    let localModels = 0;
+    try {
+      const res = await fetch(`${this.baseUrl}/api/tags`, { signal: AbortSignal.timeout(5_000) });
+      if (!res.ok) return notReady('unknown', `Ollama answered HTTP ${res.status}`);
+      const data = (await res.json()) as { models?: unknown[] };
+      localModels = data.models?.length ?? 0;
+      this.available = true;
+    } catch (err) {
+      this.available = false;
+      const slow = err instanceof Error && /timeout/i.test(`${err.name} ${err.message}`);
+      if (slow) return notReady('unknown', 'Ollama did not answer in time');
+      const onThisComputer = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/i.test(this.baseUrl);
+      if (onThisComputer && !findCliBinary('ollama')) {
+        return notReady('not_installed', 'Ollama is not installed on this computer', false);
+      }
+      return notReady('offline', `Ollama is not running at ${this.baseUrl}`);
+    }
+
+    const isCloud = /[:-]cloud$/i.test(model);
+    if (isCloud) {
+      const signedIn = await this.isSignedInToCloud();
+      if (signedIn === false) return notReady('signed_out', 'Cloud models need an ollama.com account. Run `ollama signin`');
+    }
+
+    try {
+      const res = await fetch(`${this.baseUrl}/api/show`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (res.status === 404 || res.status === 410) return notReady('no_model', `The model ${model} is not available`);
+      if (res.status === 401 || res.status === 403) return notReady('signed_out', 'Cloud models need an ollama.com account. Run `ollama signin`');
+      if (!res.ok) return notReady('unknown', `Ollama answered HTTP ${res.status} for ${model}`);
+    } catch {
+      return notReady('unknown', `Ollama did not answer about ${model} in time`);
+    }
+
+    const label = isCloud ? 'Ollama cloud' : `${localModels} model${localModels === 1 ? '' : 's'} on this computer`;
+    return { ...base, state: 'ready', connected: true, configured: true, accountLabel: label, detail: `Running (${label})` };
+  }
+
+  /** null = this Ollama is too old to say. */
+  private async isSignedInToCloud(): Promise<boolean | null> {
+    try {
+      const res = await fetch(`${this.baseUrl}/api/me`, { method: 'POST', signal: AbortSignal.timeout(10_000) });
+      if (res.ok) return true;
+      if (res.status === 401 || res.status === 403) return false;
+      return null;
+    } catch {
+      return null;
+    }
   }
 
   async listModels(): Promise<ProviderModelInfo[]> {

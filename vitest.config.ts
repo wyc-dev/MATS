@@ -1,4 +1,10 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { defineConfig } from 'vitest/config';
+
+// The tests must neither read the owner's keys nor change the owner's choices.
+const sandbox = mkdtempSync(join(tmpdir(), 'mats-tests-'));
 
 export default defineConfig({
   test: {
@@ -6,6 +12,7 @@ export default defineConfig({
     // vitest 2.1 defaults to `pool: 'forks'` with maxWorkers = CPU core count,
     // which spawns 8+ node processes on modern machines. Locking maxWorkers and
     // minWorkers to 1 keeps a single vitest node process.
+    env: { MATS_ENV_FILE: join(sandbox, '.env'), MATS_DATA_DIR: join(sandbox, 'data') },
     pool: 'threads',
     maxWorkers: 1,
     minWorkers: 1,

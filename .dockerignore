@@ -4,22 +4,18 @@ node_modules/
 # Build output
 dist/
 ui/dist/
+*.tsbuildinfo
 
-# Environment
+# Settings, trades, logs
 .env
-.env.local
-
-# OS
-.DS_Store
-Thumbs.db
-
-# IDE
-.idea/
-.vscode/
-
-# Logs
+.env.*
+!.env.example
+data/
 logs/
 *.log
 
-# Temp files
-*.tmp
+# Everything the program does not need
+.git/
+.DS_Store
+tests/
+*.md

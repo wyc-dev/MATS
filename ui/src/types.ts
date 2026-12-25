@@ -1,300 +1,271 @@
-export type LLMProviderType =
-  | 'ollama'
-  | 'openai'
-  | 'codex'
-  | 'claude-code'
-  | 'anthropic'
-  | 'antigravity'
-  | 'gemini';
+// What the MATS server sends. Only the fields this screen uses are listed.
 
-export type ProviderAuthKind = 'local' | 'api_key' | 'cli_oauth';
+export type ProviderId = 'antigravity' | 'codex' | 'claude-code' | 'ollama' | 'openai' | 'anthropic' | 'gemini';
+
+export type ProviderState =
+  | 'ready'
+  | 'checking'
+  | 'signed_out'
+  | 'not_installed'
+  | 'no_key'
+  | 'key_rejected'
+  | 'no_model'
+  | 'offline'
+  | 'unknown';
 
 export interface ProviderStatus {
-  id: LLMProviderType;
+  id: ProviderId;
   label: string;
-  authKind: ProviderAuthKind;
+  authKind: 'local' | 'api_key' | 'cli_oauth';
+  state: ProviderState;
   connected: boolean;
-  configured: boolean;
   defaultModel: string;
   maskedHint: string | null;
   accountLabel: string | null;
   loginCommand: string | null;
   baseUrl?: string;
   detail: string;
+  checkedAt?: number;
+  checkNote?: string;
+  helpUrl?: string;
+  /** MATS can run the provider's own installer on this computer. */
+  canInstall?: boolean;
 }
 
-export interface ProviderTelemetry {
-  calls: number;
-  errors: number;
-  totalLatencyMs: number;
-  avgLatencyMs: number;
-  lastUsedAt: number | null;
-  lastError: string | null;
-}
-
-export interface ProvidersResponse {
-  defaultProvider: LLMProviderType;
+export interface ProvidersReply {
+  defaultProvider: ProviderId;
   defaultModel: string;
+  chosenByUser: boolean;
   providers: ProviderStatus[];
-  telemetry: {
-    byProvider: Record<string, ProviderTelemetry>;
-    byRole: Record<string, ProviderTelemetry>;
-  };
 }
 
-export interface ModelDefinition {
+export interface LoginState {
+  provider: ProviderId;
+  phase: 'installing' | 'starting' | 'waiting' | 'done' | 'failed' | 'cancelled' | 'timed_out';
+  step: 'install' | 'sign_in';
+  url: string | null;
+  acceptsCode: boolean;
+  startedAt: number;
+  finishedAt: number | null;
+  message: string | null;
+}
+
+export interface TestReply {
+  ok: boolean;
+  model: string;
+  asked: boolean;
+  latencyMs: number;
+  detail: string;
+}
+
+export interface ModelInfo {
   id: string;
   label: string;
-  provider: LLMProviderType;
-  category: 'fast' | 'default' | 'strong';
+  provider: ProviderId;
+  category: string;
 }
 
-export interface AgentModelConfig {
+export interface RoleModel {
   role: string;
-  title: string;
-  department: string;
-  description: string;
-  provider: LLMProviderType;
+  provider: ProviderId;
   model: string;
   label: string;
   inherited: boolean;
 }
 
-export interface ModelsResponse {
-  defaultProvider: LLMProviderType;
-  defaultModel: string;
-  available: ModelDefinition[];
-  assignments: AgentModelConfig[];
+export type Category = 'crypto' | 'stocks' | 'indices' | 'commodities' | 'fx' | 'other';
+
+export interface Market {
+  symbol: string;
+  name: string;
+  category: Category;
+  keywords: string[];
+  price: number;
+  priceChangePercent: number;
+  volume24h: number;
+  /** Hyperliquid's share of every order in this market. */
+  feeRate?: number;
 }
 
-export interface ReplyGuardSummary {
-  executionClaim: string | null;
-  unsuppliedFigures: string[];
+export interface Candle {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
 }
 
-export interface ArchitectureResponse {
-  execution: {
-    marginMode: 'isolated' | 'cross';
-    hlNonceStore: string;
-    cloidPrefix: string;
-    frontendOpenOrders: boolean;
-    noBlindExchangeRetry: boolean;
-    costModel: {
-      takerFeeBps: number;
-      fundingSettlementHours: number;
-    };
-  };
-  quant: {
-    givebackCutEnabled: boolean;
-    breakevenProtectionEnabled: boolean;
-    researchGates: {
-      minTrades: number;
-      falseDiscoveryRate: number;
-      deflatedSharpeMin: number;
-      costMultiple: number;
-      permutations: number;
-      blockHours: number;
-    };
-    halfYearProof: {
-      minWeeks: number;
-      minWeeklyT: number;
-    };
-  };
-  governance: {
-    systemEngineerEnabled: boolean;
-    systemEngineerSelfMod: boolean;
-    systemEngineerAutoCommit: boolean;
-    judgeLayerIntact: boolean;
-    allowedPrefixes: string[];
-    forbiddenPrefixes: string[];
-    recentRecommendations: Array<{
-      title?: string;
-      file?: string;
-      applied?: boolean;
-      rolledBack?: boolean;
-      reason?: string;
-      timestamp?: number;
-    }>;
-  };
-  replyGuard: ReplyGuardSummary | null;
-  evolution?: {
-    activeVersion: number;
-    promptRevision: string;
-    episodeCount: number;
-    episodeDim: number;
-    externalVectorDb: boolean;
-    cliConcurrency: {
-      maxConcurrency: number;
-      active: number;
-      queued: number;
-    };
-  };
-  defaultProvider: LLMProviderType;
-  defaultModel: string;
-  telemetry: {
-    byProvider: Record<string, ProviderTelemetry>;
-    byRole: Record<string, ProviderTelemetry>;
+export type TradeMode = 'paper' | 'real';
+/** The AI team's short trades, or the slow rule that follows the long trend. */
+export type Way = 'ai' | 'trend';
+export type Risk = 'calm' | 'balanced' | 'bold';
+export type Side = 'buy' | 'sell';
+
+export interface Position {
+  id: string;
+  symbol: string;
+  side: Side;
+  quantity: number;
+  averageEntryPrice: number;
+  currentPrice: number;
+  unrealizedPnl: number;
+  unrealizedPnlPct: number;
+  stopLossPrice?: number | null;
+  takeProfitPrice?: number | null;
+  leverage?: number;
+  openedAt: number;
+  agentId?: string;
+  entryThesis?: string;
+  holdReason?: string;
+}
+
+export interface TradeRecord {
+  id: string;
+  symbol: string;
+  side: Side;
+  entryPrice: number;
+  exitPrice: number;
+  quantity: number;
+  leverage: number;
+  pnl: number;
+  pnlPct: number;
+  openedAt: number;
+  closedAt: number;
+  status: 'open' | 'closed' | 'hl-fill';
+  agentId?: string;
+  entryThesis?: string;
+  exitThesis?: string;
+  postReview?: string;
+  closeReason?: string | null;
+}
+
+export interface AgentThought {
+  agentRole: string;
+  thought: string;
+  confidence: number;
+  timestamp: number;
+  metadata?: {
+    model?: string;
+    latency?: number;
+    error?: unknown;
+    fallback?: unknown;
+    failure?: string;
+    digestedReason?: string;
   };
 }
 
-export interface APIData {
+export interface MarketVerdict {
+  symbol: string;
+  action: string;
+  confidence: number;
+  rationale?: string;
+  entryThesis?: string;
+}
+
+export interface AuditEntry {
+  symbol: string;
+  action: Side;
+  gates: Array<{ gate: string; passed: boolean; reason: string }>;
+  executed: boolean;
+  timestamp: number;
+}
+
+/** Higher than then (1), lower (-1), the same (0), or not that old (null). */
+export type Sign = 1 | 0 | -1 | null;
+
+export interface TrendMarket {
+  symbol: string;
+  month: Sign;
+  quarter: Sign;
+  year: Sign;
+  side: Side | null;
+  swing: number;
+  week: number;
+}
+
+export interface LiveData {
+  /** Why nothing new is opened now, and at which losses that happens. */
+  lossLimit?: { stop: 'daily_loss' | 'fall' | 'unknown' | null; dailyPct: number; fallPct: number };
+  trend?: TrendMarket[];
+  systemPaused?: boolean;
+  everStarted?: boolean;
+  nextCycleAt?: number | null;
   status?: {
     cycles: number;
     balance: number | null;
     equity: number | null;
     totalPnl: number | null;
-    totalPnlPct: number;
-    drawdownPct: number;
-    positions: number;
-    wsConnected: boolean;
-    tradeCount: number;
-    winCount: number;
-    lossCount: number;
-    recent20WinRate: number;
-    recent20Count: number;
-    currentPrice: number;
-    regime: string;
-    trend: string;
-    volatility: number;
+    totalPnlPct: number | null;
     cycleInProgress: boolean;
+    /** When the look that is running began. */
+    cycleStartedAt?: number | null;
     lastCycleDuration: number;
   };
-  agentStatuses?: Array<{
-    role: string;
-    status: string;
-    lastLatencyMs?: number;
-    confidence?: number;
-  }>;
-  agentThoughts?: Array<{
-    agentRole: string;
-    thought: string;
-    confidence: number;
-    timestamp: number;
-    metadata?: Record<string, unknown>;
-  }>;
+  portfolio?: { initialBalance: number; positions?: Record<string, Position> } | null;
+  tradeRecords?: TradeRecord[];
+  tradingMarkets?: string[];
+  agentThoughts?: AgentThought[];
   consensus?: {
+    decision?: { action: string; symbol?: string; rationale?: string };
+    perSymbolConsensus?: MarketVerdict[];
     confidence: number;
-    reasoning: string;
-    decision?: {
-      action: string;
-      symbol?: string;
-      positionSizePct?: number;
-      leverage?: number;
-    };
-    replyGuard?: ReplyGuardSummary;
+    votes?: Array<{ agentRole: string; decision?: { action?: string } | string }>;
     timestamp: number;
   } | null;
-  debateRounds?: Array<{
-    roundNumber: number;
-    phase: string;
-    statements: Array<{
-      agentRole: string;
-      content: string;
-      confidence: number;
-      type: string;
-    }>;
-  }>;
-  portfolio?: {
-    positions?: Record<string, {
-      symbol: string;
-      side: string;
-      quantity: number;
-      averageEntryPrice: number;
-      currentPrice: number;
-      leverage?: number;
-      stopLossPrice?: number;
-      takeProfitPrice?: number;
-      unrealizedPnl?: number;
-    }>;
-  } | null;
-  tradeRecords?: Array<{
-    id: string;
-    symbol: string;
-    side: string;
-    entryPrice: number;
-    exitPrice: number;
-    quantity: number;
-    leverage: number;
-    pnl: number;
-    pnlPct: number;
-    status: string;
-    openedAt: number;
-    closedAt: number;
-  }>;
-  executionStats?: {
-    totalTrades: number;
-    totalFees: number;
-    avgSlippageBps: number;
-    maxSlippageBps: number;
+  decisionAudit?: AuditEntry[];
+  marketAgent?: {
+    config?: {
+      tradeMode: TradeMode;
+      positionSizePct: number;
+      maxPortionPct: number;
+      leverage: number;
+      cyclePeriodMinutes: number;
+      /** Missing until the user has chosen. */
+      way?: Way;
+      /** Missing when the amounts were set by hand. */
+      risk?: Risk;
+    };
   };
   cycleProgress?: {
-    phase?: string;
-    round?: number;
-    agents?: Array<{
-      agentRole: string;
-      status: string;
-      confidence?: number;
-    }>;
+    phase: 'thinking' | 'debating' | 'voting' | 'auditing' | 'complete';
+    agentProgress: Array<{ agentRole: string; status: 'waiting' | 'thinking' | 'done' | 'error'; thought?: string; completedAt?: number }>;
   } | null;
-  systemPaused?: boolean;
+  rootCommandPrompt?: string;
+  terminalSideGuide?: string;
+  executionStats?: { totalFees: number };
+  rilState?: { patternCount: number; tradeCount: number };
+  patternTagStats?: { totalRecords: number; uniqueTags: number };
+  olrState?: {
+    symbols: Array<{ symbol: string; longSamples: number; shortSamples: number }>;
+    shadowStats?: Array<{ totalOpened: number; openCount: number }>;
+  };
+  advancedLearning?: {
+    antiPattern?: { clusterCount: number; totalMembers: number };
+    replay?: { totalSamples: number };
+  };
 }
 
-export interface StrategyGenome {
-  version: number;
-  parentVersion: number | null;
-  label: string;
-  promptRevision: string;
-  createdAt: number;
-  params: Record<string, number>;
-  sourceCandidateId: string | null;
-  status: 'active' | 'superseded' | 'rolled_back';
+export interface AccountView {
+  connected: boolean;
+  address: string | null;
+  isApiWallet: boolean | null;
+  equity: number | null;
+  /** A key is saved, but Hyperliquid no longer takes it. */
+  refused: boolean;
+  /** When the permission given with the wallet ends. */
+  validUntil: number | null;
 }
 
-export interface EvolutionLedgerEntry {
-  ts: number;
-  event: 'proposed' | 'evaluated_pass' | 'rejected' | 'shadow_started' | 'promoted' | 'auto_rollback' | 'manual_rollback';
-  candidateId?: string;
-  fromVersion: number;
-  toVersion: number;
-  summary: string;
+export interface VersionState {
+  activeGenome: { version: number; parentVersion: number | null; promptRevision: string; createdAt: number };
+  liveMonitor: { trades: number; wins: number; cumulativeReturnBps: number; currentDrawdownPct: number };
+  rollbackPolicy: { minLiveTrades: number; minMeanReturnBps: number; maxDrawdownPct: number };
+  ledger: Array<{ ts: number; event: string; fromVersion: number; toVersion: number; summary: string }>;
 }
 
-export interface EvolutionStateResponse {
-  activeGenome: StrategyGenome;
-  genomeHistory: StrategyGenome[];
-  safetyRails: Record<string, { min: number; max: number; default: number }>;
-  immutableInvariants: string[];
-  rollbackPolicy: {
-    minLiveTrades: number;
-    minMeanReturnBps: number;
-    maxDrawdownPct: number;
-  };
-  minShadowTrades: number;
-  maxCandidateDrawdownPct: number;
-  liveMonitor: {
-    trades: number;
-    wins: number;
-    cumulativeReturnBps: number;
-    currentDrawdownPct: number;
-  };
-  candidates: Array<{
-    id: string;
-    label: string;
-    promptRevision: string;
-    status: string;
-    reason?: string;
-    shadowStats: { trades: number; wins: number; cumulativeReturnBps: number; maxDrawdownPct: number };
-  }>;
-  ledger: EvolutionLedgerEntry[];
-  episodeStore: {
-    count: number;
-    dim: number;
-    maxRecords: number;
-    bySide: { buy: number; sell: number };
-    byRegime: Record<string, number>;
-    avgNetReturnBps: number | null;
-    oldestTs: number | null;
-    newestTs: number | null;
-  };
-  externalVectorDb: boolean;
+export interface TelegramSettings {
+  chatId: string;
+  openEnabled: boolean;
+  closeEnabled: boolean;
+  profitOnlyClose: boolean;
 }

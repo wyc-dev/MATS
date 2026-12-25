@@ -1,6 +1,7 @@
 // ─── MATS API Server ───
 // Lightweight HTTP server exposing system state via REST + SSE for the React UI
 
+import { MAX_NOTE_CHARS, MAX_NOTES, type PlainLanguage } from './llm/plain-words.ts';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -18,12 +19,11 @@ import {
   type AgentModelConfig,
   type ModelDefinition,
 } from './agents/agent-models.ts';
-import {
-  getLLMRouter,
-  isValidProviderType,
-  saveProviderApiKey,
-  type LLMProviderType,
-} from './llm/index.ts';
+import { getLLMRouter, isValidProviderType, type LLMProviderType } from './llm/index.ts';
+import { handleProviderRoute } from './llm/provider-routes.ts';
+import type { TypedData } from './trading/hyperliquid-approval.ts';
+import type { RealMoneyView, RealStop } from './trading/real-money-guard.ts';
+import type { TrendMarket } from './strategy/slow-trend.ts';
 import { HL_TAKER_FEE_RATE, FUNDING_SETTLEMENT_HOURS } from './trading/cost-model.ts';
 import { RESEARCH_GATES } from './edge/research-gates.ts';
 import { assertBootstrappedSource, selfModEnabled } from './evolution/se-bootstrap-guard.ts';
@@ -31,7 +31,7 @@ import { getCliConcurrencyStats } from './llm/cli-providers.ts';
 import { openBrowserUrl, shouldAutoOpenBrowser } from './utils/open-browser.ts';
 import { ALLOWED_PREFIXES, FORBIDDEN_PREFIXES } from './evolution/system-engineer.ts';
 import type { EvolutionGovernanceState, RollbackResult } from './evolution/index.ts';
-import type { AgentThought, ConsensusResult, DebateRound, Portfolio, MarketState, AgentStatus, CycleProgress, MarketAgentConfig, TopVolumePair, AllSymbolEntry, TradeMode, ExchangeType, HyperliquidAssetType, RiskProfile } from './types/index.ts';
+import type { AgentThought, ConsensusResult, DebateRound, Portfolio, MarketState, AgentStatus, CycleProgress, MarketAgentConfig, TopVolumePair, AllSymbolEntry, TradeMode, ExchangeType, HyperliquidAssetType, RiskLevel, RiskProfile, TradingWay } from './types/index.ts';
 import type { BacktestResult, BacktestProgress } from './backtest/index.ts';
 
 const log = createLogger({ phase: 'api' });
@@ -57,6 +57,8 @@ export interface SystemSnapshot {
   trend: string;
   volatility: number;
   cycleInProgress: boolean;
+  /** When the look that is running began, null between looks. */
+  cycleStartedAt: number | null;
   lastCycleDuration: number;
 }
 
@@ -228,6 +230,10 @@ export interface APIData {
     }>;
   };
   systemPaused?: boolean;
+  /** Why nothing new may be opened now; in real mode also what the account won or lost. */
+  lossLimit?: { stop: RealStop | null; dailyPct: number; fallPct: number } & Partial<RealMoneyView>;
+  /** What the long-trend rule decided this week. */
+  trend?: TrendMarket[];
   /** v2.0.128: Decision audit log — tracks every Meta-Agent BUY/SELL decision
    *  and which gate blocked or allowed it. For periodic review of whether
    *  Meta-Agent's decisions are being executed. */
@@ -267,7 +273,41 @@ export interface APIData {
   };
 }
 
-type SSECallback = (data: APIData) => void;
+/** The answer to something the user pressed. `code` lets the screen use its own words. */
+export interface ActionResult {
+  success: boolean;
+  code?: string;
+  error?: string;
+}
+
+export interface AccountView {
+  connected: boolean;
+  /** Public address of the Hyperliquid account. */
+  address: string | null;
+  /** False when the saved key is the key of the wallet itself. Null when not known. */
+  isApiWallet: boolean | null;
+  /** Account value in dollars, null when Hyperliquid did not answer. */
+  equity: number | null;
+  /** Hyperliquid no longer accepts the saved key: it ran out, or was removed there. */
+  refused: boolean;
+  /** Until when it is accepted. Null when it does not end or is not known. */
+  validUntil: number | null;
+}
+
+export interface AccountHandlers {
+  get(): AccountView;
+  connect(privateKey: string): Promise<ActionResult & { account?: AccountView }>;
+  /** Connecting with the browser's wallet, first half: the text it has to sign. */
+  beginWallet(address: string, chainId: string): Promise<ActionResult & { typedData?: TypedData }>;
+  /** Second half: the signature. */
+  finishWallet(signature: string): Promise<ActionResult & { account?: AccountView }>;
+  remove(): Promise<ActionResult>;
+}
+
+function sendJson(res: http.ServerResponse, status: number, body: Record<string, unknown>): void {
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(body));
+}
 
 const MAX_REQUEST_BODY_BYTES = 65_536;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
@@ -276,6 +316,12 @@ const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 export function isLoopbackHost(host: string): boolean {
   const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
   return LOOPBACK_HOSTS.has(normalized);
+}
+
+/** `Host: localhost:3456` and the like; a request without the header is not from a browser. */
+export function isLocalHostHeader(header: string | undefined): boolean {
+  if (!header) return true;
+  return isLoopbackHost(header.replace(/:\d+$/, ''));
 }
 
 export function verifyBearerToken(authHeader: string | undefined, expectedToken: string): boolean {
@@ -338,14 +384,17 @@ export class APIServer {
   private data: APIData | null = null;
   private uiDir: string;
   private onShutdown: (() => void) | null = null;
-  private onTriggerCycle: (() => void) | null = null;
+  private onTriggerCycle: (() => ActionResult) | null = null;
   private profitabilityProvider: (() => { holdTime: Record<string, unknown>; bias: Record<string, unknown>; fee: { totalFees: number; trades: number; avgFeePerTrade: number } }) | null = null;
   private dailyPnlProvider: (() => { today: { date: string; paper: unknown; real: unknown }; yesterday: { date: string; paper: unknown; real: unknown }; weekly: { date: string; paper: unknown; real: unknown } }) | null = null;
   private onBacktest: ((params: { years: number; symbol: string; interval: string; maxCandles: number; model?: string; reverse?: boolean }) => void) | null = null;
   private onBacktestPause: (() => void) | null = null;
   private onBacktestResume: (() => void) | null = null;
   private onBacktestStop: (() => void) | null = null;
-  private onMarketAgentSetTradeMode: ((mode: TradeMode) => void) | null = null;
+  private onMarketAgentSetTradeMode: ((mode: TradeMode) => Promise<ActionResult>) | null = null;
+  private accountHandlers: AccountHandlers | null = null;
+  private onSetWay: ((way: TradingWay) => Promise<ActionResult>) | null = null;
+  private onSetRisk: ((risk: RiskLevel) => void) | null = null;
   private onMarketAgentSetExchange: ((exchange: ExchangeType) => void) | null = null;
   private onMarketAgentSetAssetType: ((assetType: HyperliquidAssetType) => void) | null = null;
   private onMarketAgentFetchPairs: (() => void) | null = null;
@@ -381,8 +430,9 @@ export class APIServer {
   private onResume: (() => void) | null = null;
   /** v2.0.116: Settings modal — get/update env vars */
   private onGetEnvSettings: (() => Record<string, string>) | null = null;
-  private onUpdateEnvSettings: ((settings: Record<string, string>) => Promise<{ success: boolean; error?: string }>) | null = null;
+  private onUpdateEnvSettings: ((settings: Record<string, string>) => Promise<ActionResult>) | null = null;
   /** Terminal Agent — user input → LLM integration → Root Command Prompt */
+  private onPlainWords: ((notes: string[], language: PlainLanguage) => Promise<string[]>) | null = null;
   private onTerminalAgentInput: ((input: string, currentPrompt: string) => Promise<{ success: boolean; prompt?: string; error?: string }>) | null = null;
 
   constructor(port = 3456, host?: string) {
@@ -397,6 +447,17 @@ export class APIServer {
       path.resolve(import.meta.dirname ?? process.cwd(), '../ui/dist'),
     ];
     this.uiDir = candidates.find(p => fs.existsSync(p)) ?? candidates[0] ?? '';
+  }
+
+  /** A reverse proxy the owner named in CORS_ALLOWED_ORIGINS. */
+  private isAllowedProxyHost(header: string | undefined): boolean {
+    return [...this.allowedOrigins].some((origin) => {
+      try {
+        return new URL(origin).host === header?.toLowerCase();
+      } catch {
+        return false;
+      }
+    });
   }
 
   private async readBodyText(req: http.IncomingMessage, maxBytes = MAX_REQUEST_BODY_BYTES): Promise<string> {
@@ -471,7 +532,7 @@ export class APIServer {
   }
 
   /** Register a callback for triggering an immediate cycle */
-  setTriggerCycleHandler(cb: () => void): void {
+  setTriggerCycleHandler(cb: () => ActionResult): void {
     this.onTriggerCycle = cb;
   }
 
@@ -506,8 +567,18 @@ export class APIServer {
   }
 
   /** Register a callback for setting trade mode */
-  setMarketAgentSetTradeModeHandler(cb: (mode: TradeMode) => void): void {
+  setMarketAgentSetTradeModeHandler(cb: (mode: TradeMode) => Promise<ActionResult>): void {
     this.onMarketAgentSetTradeMode = cb;
+  }
+
+  /** Connect, show and remove the Hyperliquid account used for real trading */
+  setWayHandlers(way: (way: TradingWay) => Promise<ActionResult>, risk: (risk: RiskLevel) => void): void {
+    this.onSetWay = way;
+    this.onSetRisk = risk;
+  }
+
+  setAccountHandlers(handlers: AccountHandlers): void {
+    this.accountHandlers = handlers;
   }
 
   /** Register a callback for setting exchange */
@@ -590,7 +661,7 @@ export class APIServer {
   }
 
   /** v2.0.116: Register callback for updating env settings */
-  setUpdateEnvSettingsHandler(cb: (settings: Record<string, string>) => Promise<{ success: boolean; error?: string }>): void {
+  setUpdateEnvSettingsHandler(cb: (settings: Record<string, string>) => Promise<ActionResult>): void {
     this.onUpdateEnvSettings = cb;
   }
 
@@ -600,6 +671,11 @@ export class APIServer {
   }
 
   /** Register callback for Terminal Agent user input → Root Command Prompt */
+  /** Explains notes of the AI team in everyday words. */
+  setPlainWordsHandler(cb: (notes: string[], language: PlainLanguage) => Promise<string[]>): void {
+    this.onPlainWords = cb;
+  }
+
   setTerminalAgentInputHandler(cb: (input: string, currentPrompt: string) => Promise<{ success: boolean; prompt?: string; error?: string }>): void {
     this.onTerminalAgentInput = cb;
   }
@@ -685,6 +761,14 @@ export class APIServer {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
       const pathname = url.pathname;
 
+      // A web page can point its own domain name at 127.0.0.1 and then read this
+      // server as if it were its own. On a loopback address only the computer's
+      // own names are answered.
+      if (isLoopbackHost(this.host) && !isLocalHostHeader(req.headers.host) && !this.isAllowedProxyHost(req.headers.host)) {
+        sendJson(res, 403, { success: false, error: 'Forbidden host' });
+        return;
+      }
+
       // Strict CORS allowlist (never emit wildcard '*')
       const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
       const originAllowed = !origin || this.allowedOrigins.has(origin);
@@ -709,18 +793,15 @@ export class APIServer {
         return;
       }
 
-      // Require Bearer auth on all mutating routes and sensitive GET routes
-      // (always enforced when MATS_API_TOKEN is set or bound to a non-loopback host).
-      const isSensitiveGet =
-        pathname.startsWith('/api/settings/') ||
-        pathname === '/api/providers' ||
-        pathname === '/api/architecture' ||
-        pathname === '/api/evolution/state' ||
-        pathname === '/api/tg-signal' ||
-        pathname === '/api/trades' ||
-        pathname === '/api/portfolio' ||
-        pathname === '/api/pnl';
-      if ((isMutating || isSensitiveGet) && !this.isAuthorized(req, res)) {
+      // Is MATS up? Answers without a token, and tells nothing else.
+      if (pathname === '/api/health') {
+        sendJson(res, 200, { app: 'mats' });
+        return;
+      }
+
+      // With MATS_API_TOKEN set, or when MATS can be reached from other computers,
+      // everything else asks for the token: the live data holds balances and trades.
+      if (pathname.startsWith('/api/') && !this.isAuthorized(req, res)) {
         return;
       }
 
@@ -733,6 +814,8 @@ export class APIServer {
           'Cache-Control': 'no-cache',
           Connection: 'keep-alive',
         });
+        // The dashboard is connected from now on, not only when the first data is there.
+        res.flushHeaders();
 
         // Send initial data if available
         if (this.data) {
@@ -901,147 +984,67 @@ export class APIServer {
         return;
       }
 
-      // ── Multi-Provider AI Auth & Routing APIs ──
-      if (pathname === '/api/providers' && req.method === 'GET') {
-        const router = getLLMRouter();
-        const defaultProvider = router.getDefaultProvider();
-        const providers = await router.getAllProviderStatuses();
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({
-          defaultProvider,
-          defaultModel: router.getDefaultModelForProvider(defaultProvider),
-          providers,
-          telemetry: router.getTelemetry(),
-        }));
+      // ── Connecting an AI ──
+      const providerReply = await handleProviderRoute(req.method ?? 'GET', pathname, url.searchParams, () =>
+        this.readJsonBody<Record<string, unknown>>(req, res),
+      );
+      if (providerReply !== null) {
+        if (providerReply !== 'answered') sendJson(res, providerReply.status, providerReply.body);
         return;
       }
 
-      if (pathname === '/api/providers/default' && req.method === 'POST') {
-        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
-        if (parsedBody === null) return;
-        const provider = parsedBody['provider'];
-        const defaultModel = parsedBody['defaultModel'];
-        if (!isValidProviderType(provider)) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: false, error: 'Invalid provider ID' }));
+      // ── How MATS trades: the AI team or the long trend, and with how much ──
+      if (pathname === '/api/way' && req.method === 'POST') {
+        const body = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (body === null) return;
+        const { way, risk } = body;
+        const known = (way === undefined || way === 'ai' || way === 'trend') && (risk === undefined || risk === 'calm' || risk === 'balanced' || risk === 'bold');
+        if (!known || !this.onSetWay || !this.onSetRisk) {
+          sendJson(res, 400, { success: false, code: 'bad_value' });
           return;
         }
-        if (defaultModel !== undefined && (typeof defaultModel !== 'string' || /[\r\n]/.test(defaultModel))) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: false, error: 'Invalid defaultModel' }));
-          return;
-        }
-        const router = getLLMRouter();
-        router.setDefaultProvider(provider, typeof defaultModel === 'string' ? defaultModel : undefined);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({
-          success: true,
-          defaultProvider: router.getDefaultProvider(),
-          defaultModel: router.getDefaultModelForProvider(provider),
-          assignments: getAllAgentModels(),
-        }));
+        if (risk) this.onSetRisk(risk);
+        const result = way ? await this.onSetWay(way) : { success: true };
+        sendJson(res, result.success ? 200 : 409, { ...result });
         return;
       }
 
-      if (pathname === '/api/providers/configure' && req.method === 'POST') {
-        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
-        if (parsedBody === null) return;
-        const provider = parsedBody['provider'];
-        if (!isValidProviderType(provider)) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: false, error: 'Invalid provider ID' }));
+      // ── The Hyperliquid account for real trading ──
+      if (pathname === '/api/account') {
+        if (!this.accountHandlers) {
+          sendJson(res, 503, { success: false, code: 'not_ready', error: 'MATS is still starting' });
           return;
         }
-        const apiKeyRaw = parsedBody['apiKey'];
-        const baseUrlRaw = parsedBody['baseUrl'];
-        const defaultModelRaw = parsedBody['defaultModel'];
-
-        const router = getLLMRouter();
-        try {
-          if (apiKeyRaw !== undefined) {
-            const keyMap: Partial<Record<LLMProviderType, string>> = {
-              openai: 'OPENAI_API_KEY',
-              anthropic: 'ANTHROPIC_API_KEY',
-              gemini: 'GEMINI_API_KEY',
-              ollama: 'OLLAMA_API_KEY',
-            };
-            const envKey = keyMap[provider];
-            if (!envKey) {
-              res.writeHead(400, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify({ success: false, error: `Provider "${provider}" uses official CLI login, not an API key` }));
-              return;
-            }
-            if (typeof apiKeyRaw !== 'string' || /[\r\n]/.test(apiKeyRaw) || apiKeyRaw.trim().startsWith('!')) {
-              res.writeHead(400, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify({ success: false, error: 'Invalid apiKey (newlines and ! prefixes are forbidden)' }));
-              return;
-            }
-            saveProviderApiKey(envKey, apiKeyRaw, true);
-          }
-
-          if (baseUrlRaw !== undefined) {
-            if (provider !== 'ollama' && provider !== 'openai') {
-              res.writeHead(400, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify({ success: false, error: `baseUrl is only configurable for ollama or openai` }));
-              return;
-            }
-            if (typeof baseUrlRaw !== 'string' || /[\r\n]/.test(baseUrlRaw)) {
-              res.writeHead(400, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify({ success: false, error: 'Invalid baseUrl' }));
-              return;
-            }
-            let parsedUrl: URL;
-            try {
-              parsedUrl = new URL(baseUrlRaw.trim());
-            } catch {
-              res.writeHead(400, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify({ success: false, error: 'baseUrl must be a valid http/https URL' }));
-              return;
-            }
-            if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-              res.writeHead(400, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify({ success: false, error: 'baseUrl protocol must be http: or https:' }));
-              return;
-            }
-            router.setProviderBaseUrl(provider, parsedUrl.toString());
-          }
-
-          if (defaultModelRaw !== undefined) {
-            if (typeof defaultModelRaw !== 'string' || defaultModelRaw.trim().length === 0 || /[\r\n]/.test(defaultModelRaw)) {
-              res.writeHead(400, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify({ success: false, error: 'Invalid defaultModel' }));
-              return;
-            }
-            router.setProviderDefaultModel(provider, defaultModelRaw.trim());
-          }
-
-          const probe = await router.testProvider(provider);
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({
-            success: true,
-            status: probe.status,
-            assignments: getAllAgentModels(),
-          }));
-        } catch (err) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: false, error: err instanceof Error ? err.message : String(err) }));
+        if (req.method === 'GET') {
+          sendJson(res, 200, { success: true, account: this.accountHandlers.get() });
+          return;
         }
+        if (req.method === 'POST') {
+          const body = await this.readJsonBody<Record<string, unknown>>(req, res);
+          if (body === null) return;
+          const key = body['privateKey'];
+          if (typeof key !== 'string') {
+            sendJson(res, 400, { success: false, code: 'not_a_key', error: 'privateKey is required' });
+            return;
+          }
+          const result = await this.accountHandlers.connect(key);
+          sendJson(res, result.success ? 200 : 400, { ...result });
+          return;
+        }
+      }
+      if ((pathname === '/api/account/wallet' || pathname === '/api/account/wallet/finish') && req.method === 'POST') {
+        const body = await this.readJsonBody<Record<string, unknown>>(req, res);
+        if (body === null) return;
+        const text = (name: string): string => (typeof body[name] === 'string' ? (body[name] as string) : '');
+        const result = pathname.endsWith('finish')
+          ? await this.accountHandlers?.finishWallet(text('signature'))
+          : await this.accountHandlers?.beginWallet(text('address'), text('chainId'));
+        sendJson(res, result?.success ? 200 : 400, { ...(result ?? { success: false, code: 'not_ready' }) });
         return;
       }
-
-      if (pathname === '/api/providers/test' && req.method === 'POST') {
-        const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
-        if (parsedBody === null) return;
-        const provider = parsedBody['provider'];
-        if (!isValidProviderType(provider)) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: false, error: 'Invalid provider ID' }));
-          return;
-        }
-        const router = getLLMRouter();
-        const result = await router.testProvider(provider);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ success: result.ok, ...result }));
+      if (pathname === '/api/account/remove' && req.method === 'POST') {
+        const result = await this.accountHandlers?.remove();
+        sendJson(res, result?.success ? 200 : 400, { ...(result ?? { success: false, code: 'not_ready' }) });
         return;
       }
 
@@ -1206,14 +1209,8 @@ export class APIServer {
 
       // POST: trigger immediate decision cycle
       if (pathname === '/api/cycle/trigger' && req.method === 'POST') {
-        if (this.onTriggerCycle) {
-          this.onTriggerCycle();
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: true, message: 'Cycle triggered' }));
-        } else {
-          res.writeHead(503, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ success: false, message: 'Cycle handler not available' }));
-        }
+        const result = this.onTriggerCycle?.() ?? { success: false, code: 'not_ready' };
+        sendJson(res, result.success ? 200 : 409, { ...result });
         return;
       }
 
@@ -1422,16 +1419,14 @@ export class APIServer {
           try {
             const { mode } = parsedBody as { mode: string };
             if (mode === 'paper' || mode === 'real') {
-              if (this.onMarketAgentSetTradeMode) this.onMarketAgentSetTradeMode(mode);
-              res.writeHead(200, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify({ success: true, message: `Trade mode set to ${mode}` }));
+              const result = (await this.onMarketAgentSetTradeMode?.(mode)) ?? { success: false, code: 'not_ready' };
+              sendJson(res, result.success ? 200 : 409, { ...result });
             } else {
               res.writeHead(400, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ success: false, message: 'Invalid trade mode. Use "paper" or "real".' }));
             }
-          } catch {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ success: false, message: 'Invalid JSON' }));
+          } catch (err) {
+            sendJson(res, 500, { success: false, error: err instanceof Error ? err.message : String(err) });
           }
         return;
       }
@@ -1605,7 +1600,7 @@ export class APIServer {
         if (parsedBody === null) return;
           try {
             const { minutes } = parsedBody as { minutes: number };
-            const clamped = Math.max(1, Math.min(10, Math.round(minutes)));
+            const clamped = Math.max(1, Math.min(60, Math.round(minutes)));
             if (this.onSetCyclePeriod) this.onSetCyclePeriod(clamped);
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: true, message: `Cycle period set to ${clamped}m` }));
@@ -1649,6 +1644,35 @@ export class APIServer {
       }
 
       // POST: Terminal Agent — user input → LLM integration → Root Command Prompt
+      if (pathname === '/api/plain-words' && req.method === 'POST') {
+        const body = await this.readJsonBody<{ notes?: unknown; language?: unknown }>(req, res);
+        if (body === null) return;
+        const reply = (status: number, content: Record<string, unknown>) => {
+          res.writeHead(status, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(content));
+        };
+        const { notes, language } = body;
+        const usable =
+          Array.isArray(notes) &&
+          notes.length > 0 &&
+          notes.length <= MAX_NOTES &&
+          notes.every((n): n is string => typeof n === 'string' && n.length > 0 && n.length <= MAX_NOTE_CHARS);
+        if (!usable || (language !== 'en' && language !== 'zh')) {
+          reply(400, { success: false, code: 'bad_value', error: 'Expected 1 to 20 notes and a language (en or zh)' });
+          return;
+        }
+        if (!this.onPlainWords) {
+          reply(503, { success: false, code: 'not_ready', error: 'MATS is still starting' });
+          return;
+        }
+        try {
+          reply(200, { success: true, notes: await this.onPlainWords(notes, language) });
+        } catch (err) {
+          reply(502, { success: false, code: 'ai_failed', error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
       if (pathname === '/api/terminal-agent/input' && req.method === 'POST') {
         const parsedBody = await this.readJsonBody<Record<string, unknown>>(req, res);
         if (parsedBody === null) return;
@@ -1955,8 +1979,7 @@ export class APIServer {
             }
             if (this.onUpdateEnvSettings) {
               this.onUpdateEnvSettings(settings).then(result => {
-                res.writeHead(result.success ? 200 : 500, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify(result));
+                sendJson(res, result.success ? 200 : 400, { ...result });
               }).catch(err => {
                 res.writeHead(500, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ success: false, message: err instanceof Error ? err.message : String(err) }));
@@ -2004,10 +2027,7 @@ export class APIServer {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ success: true, message: 'Shutting down...' }));
         // Delay slightly so the response can be sent before process exits
-        setTimeout(() => {
-          if (this.onShutdown) this.onShutdown();
-          process.exit(0);
-        }, 100);
+        setTimeout(() => (this.onShutdown ? this.onShutdown() : process.exit(0)), 100);
         return;
       }
 
@@ -2033,6 +2053,8 @@ export class APIServer {
           '.jpg': 'image/jpg',
           '.svg': 'image/svg+xml',
           '.ico': 'image/x-icon',
+          '.woff2': 'font/woff2',
+          '.webp': 'image/webp',
         };
 
         try {
@@ -2082,13 +2104,9 @@ export class APIServer {
       }
     });
 
-    // Fail cleanly on EADDRINUSE instead of SIGKILLing an unknown process mid-write.
+    // A taken port is found before MATS loads anything (src/utils/port.ts).
     this.server.on('error', (err: NodeJS.ErrnoException) => {
-      if (err.code === 'EADDRINUSE') {
-        log.error(`Port ${this.port} on ${this.host} is already in use. Stop the existing server cleanly or set API_PORT.`);
-      } else {
-        log.error(`API Server error: ${err.message}`);
-      }
+      log.error(`API Server error: ${err.message}`);
     });
   }
 
@@ -2102,6 +2120,8 @@ export class APIServer {
 
       if (this.server) {
         this.server.close(() => resolve());
+        // An open dashboard keeps its connections; nobody has to wait for them.
+        setTimeout(() => this.server?.closeAllConnections(), 300).unref();
       } else {
         resolve();
       }

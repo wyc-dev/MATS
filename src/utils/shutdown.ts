@@ -12,6 +12,9 @@ type ShutdownHandler = {
 const handlers: ShutdownHandler[] = [];
 let shuttingDown = false;
 
+/** Long enough for an order on its way to be answered and to get its stop. */
+const HANDLER_LIMIT_MS = 40_000;
+
 export function isShuttingDown(): boolean {
   return shuttingDown;
 }
@@ -25,6 +28,7 @@ export function registerShutdownHandler(
   handlers.sort((a, b) => a.priority - b.priority);
 }
 
+/** Saves everything, then ends the program: exit code 0 tells `npm start` not to start it again. */
 export async function gracefulShutdown(signal: string): Promise<void> {
   if (shuttingDown) {
     rootLogger.warn(`Shutdown already in progress, ignoring signal: ${signal}`);
@@ -42,7 +46,7 @@ export async function gracefulShutdown(signal: string): Promise<void> {
       await Promise.race([
         handler(),
         new Promise<void>((_, reject) =>
-          setTimeout(() => reject(new Error('Shutdown timeout')), 10_000)
+          setTimeout(() => reject(new Error('Shutdown timeout')), HANDLER_LIMIT_MS)
         ),
       ]);
       rootLogger.info(`  ✓ [${name}] shutdown complete.`);
@@ -57,22 +61,11 @@ export async function gracefulShutdown(signal: string): Promise<void> {
 }
 
 export function setupShutdownHandlers(): void {
-  // SIGINT (Ctrl+C) and SIGTERM (kill)
-  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  // Ctrl+C, a normal kill, and closing the window MATS runs in.
+  // (Unexpected errors are written down by the logger; they do not end the program.)
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
     process.on(signal, () => {
       void gracefulShutdown(signal);
     });
   }
-
-  // Unhandled errors — log and attempt shutdown
-  process.on('uncaughtException', (error) => {
-    rootLogger.error(`Uncaught exception: ${error.message}`, { stack: error.stack });
-    void gracefulShutdown('uncaughtException');
-  });
-
-  process.on('unhandledRejection', (reason) => {
-    rootLogger.error(`Unhandled rejection: ${reason instanceof Error ? reason.message : String(reason)}`);
-  });
-
-  rootLogger.info('Shutdown handlers registered.');
 }

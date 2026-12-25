@@ -17,13 +17,14 @@ import {
   type RoundingDirection,
 } from './hl-rounding.ts';
 import { hlNonceStore } from './hl-nonce.ts';
-import { HL_TAKER_FEE_RATE } from './cost-model.ts';
+import { takerFeeRate } from './cost-model.ts';
 import { HL_STOP_LOSS_BPS } from '../risk/volatility-protection.ts';
 import { halfInitialMarginBps, safePerpLeverage } from '../risk/perp-leverage-safety.ts';
 import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { encode as msgpackEncode } from '@msgpack/msgpack';
 import type {
+  OrderAnswer,
   Order,
   OrderSide,
   Position,
@@ -103,6 +104,9 @@ function makeMatsCloid(): string {
 function isMatsCloid(cloid?: string): boolean {
   return typeof cloid === 'string' && cloid.toLowerCase().startsWith(MATS_CLOID_PREFIX);
 }
+
+/** The size of a stop that was set on Hyperliquid's own page for the position as a whole. */
+const WHOLE_POSITION = 0;
 
 function within5Bps(a: number, b: number): boolean {
   return Math.abs(a - b) / Math.max(Math.abs(a), Math.abs(b), 1e-12) < SLTP_DEDUP_REL_TOLERANCE;
@@ -414,6 +418,9 @@ export class HyperliquidEngine implements RealTradingEngine {
       let totalWithdrawable = 0;
       let totalMarginUsed = 0;
       let totalUnrealizedPnl = 0;
+      // A part that did not answer is unknown, not zero: adding the rest up
+      // would show, and size orders from, a wrong balance.
+      const unanswered: string[] = [];
 
       // Query each perp DEX clearinghouse
       for (const dex of HyperliquidEngine.PERP_DEX_NAMES) {
@@ -426,7 +433,10 @@ export class HyperliquidEngine implements RealTradingEngine {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
           });
-          if (!res.ok) continue;
+          if (!res.ok) {
+            unanswered.push(dex || 'main');
+            continue;
+          }
           const data = await res.json() as {
             marginSummary?: { accountValue?: string; totalMarginUsed?: string };
             withdrawable?: string;
@@ -452,6 +462,7 @@ export class HyperliquidEngine implements RealTradingEngine {
           log.info(`[getBalance] DEX ${dex}: accountValue=${acctVal}, withdrawable=${wdrl}, marginUsed=${mgnUsed}`);
         } catch (err) {
           log.warn(`[getBalance] DEX ${dex} fetch failed: ${err instanceof Error ? err.message : String(err)}`);
+          unanswered.push(dex || 'main');
         }
       }
 
@@ -471,8 +482,13 @@ export class HyperliquidEngine implements RealTradingEngine {
           if (usdcBalance) {
             spotUsdc = parseFloat(usdcBalance.total) - parseFloat(usdcBalance.hold);
           }
+        } else {
+          unanswered.push('spot');
         }
-      } catch { /* non-critical */ }
+      } catch {
+        unanswered.push('spot');
+      }
+      if (unanswered.length > 0) throw new Error(`no answer about: ${unanswered.join(', ')}`);
 
       // v2.0.32: total = perp accountValue + spot USDC (both are real assets).
       // free = perp withdrawable + spot USDC (total available across both wallets).
@@ -492,8 +508,7 @@ export class HyperliquidEngine implements RealTradingEngine {
       this.balanceCache = { value: result, ts: Date.now() };
       return result;
     } catch (err) {
-      log.error(`_fetchBalance failed: ${err instanceof Error ? err.message : String(err)}`);
-      return { free: 0, locked: 0, total: 0, unrealizedPnl: 0, marginUsed: 0 };
+      throw new Error(`Balance not available: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -519,10 +534,10 @@ export class HyperliquidEngine implements RealTradingEngine {
     }
   }
 
+  /** Every open position. Throws when a part of the exchange does not answer: half a list looks like closed trades. */
   private async _fetchPositions(): Promise<Position[]> {
-    try {
       const allPositions: Position[] = [];
-      let dexFetchFailures = 0;
+      const silent: string[] = [];
 
       // v2.0.33: Fetch recent fills to get actual open timestamps.
       // HL clearinghouseState doesn't include position open time, so we
@@ -559,7 +574,7 @@ export class HyperliquidEngine implements RealTradingEngine {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
           });
-          if (!res.ok) continue;
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const data = await res.json() as {
             assetPositions?: Array<{
               position?: {
@@ -645,10 +660,12 @@ export class HyperliquidEngine implements RealTradingEngine {
             } as Position);
           }
         } catch (err) {
-          dexFetchFailures++;
-          log.warn(`[getPositions] DEX ${dex} fetch failed: ${err instanceof Error ? err.message : String(err)}`);
+          silent.push(dex || 'main');
+          log.warn(`[getPositions] ${dex || 'main'} exchange did not answer: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
+
+      if (silent.length > 0) throw new Error(`Hyperliquid did not give the open positions (${silent.join(', ')})`);
 
       // v2.0.869-P2(主神 TG entry=cur 調查):用 allMids 批量更新 currentPrice——
       // 舊邏輯 currentPrice = entryPx(冇更新)——TG 顯示 entry=cur 但 PnL≠0(矛盾)
@@ -679,18 +696,8 @@ export class HyperliquidEngine implements RealTradingEngine {
         }
       } catch { /* 非致命——用 entryPx fallback */ }
 
-      // v2.0.79: Only cache if ALL DEXes succeeded — a partial result (missing
-      // xyz DEX) would be cached and prevent the next caller from getting full data.
-      if (dexFetchFailures === 0) {
-        this.positionsCache = { value: allPositions, ts: Date.now() };
-      } else {
-        log.warn(`[getPositions] ${dexFetchFailures} DEX fetch(es) failed — NOT caching (partial data)`);
-      }
+      this.positionsCache = { value: allPositions, ts: Date.now() };
       return allPositions;
-    } catch (err) {
-      log.error(`_fetchPositions failed: ${err instanceof Error ? err.message : String(err)}`);
-      return [];
-    }
   }
 
   /**
@@ -888,11 +895,11 @@ export class HyperliquidEngine implements RealTradingEngine {
     }
   }
 
-  async placeOrder(order: Order): Promise<{ success: boolean; orderId?: string; error?: string }> {
+  async placeOrder(order: Order): Promise<OrderAnswer> {
     return this.symbolLock.run(normalizeSymbol(order.symbol), () => this.placeOrderUnlocked(order));
   }
 
-  private async placeOrderUnlocked(order: Order): Promise<{ success: boolean; orderId?: string; error?: string }> {
+  private async placeOrderUnlocked(order: Order): Promise<OrderAnswer> {
     try {
       const asset = await getAssetIndex(order.symbol);
       if (!asset) {
@@ -918,7 +925,7 @@ export class HyperliquidEngine implements RealTradingEngine {
           requested: requestedLeverage,
           maxLeverage: asset.maxLeverage,
           maintenanceMarginBps: halfInitialMarginBps(asset.maxLeverage),
-          takerFeeBps: Math.ceil(HL_TAKER_FEE_RATE * 10_000),
+          takerFeeBps: Math.ceil(takerFeeRate(order.symbol) * 10_000),
           stopLossBps,
         });
         if (!safe) {
@@ -930,7 +937,13 @@ export class HyperliquidEngine implements RealTradingEngine {
         if (safe.lowered !== null) {
           log.warn(`[placeOrder] Leverage lowered for ${order.symbol}: ${requestedLeverage}x -> ${safe.leverage}x (${safe.lowered})`);
         }
-        await this.updateLeverage(order.symbol, safe.leverage, useCross);
+        // Hyperliquid would otherwise use the account's old setting: up to 40x, with the whole account as deposit.
+        if (!(await this.updateLeverage(order.symbol, safe.leverage, useCross))) {
+          return {
+            success: false,
+            error: `Refused ${order.symbol}: Hyperliquid did not accept ${safe.leverage}x with ${useCross ? 'a shared' : 'its own'} deposit, so no order was sent`,
+          };
+        }
       }
 
       // Build order spec with exact Hyperliquid tick/lot rules and MATS cloid
@@ -1063,8 +1076,13 @@ export class HyperliquidEngine implements RealTradingEngine {
       // phantom paper mirrors to be created without real exchange positions.
       if (status?.filled?.oid) {
         this.ownedOrderIds.add(status.filled.oid);
+        this.positionsCache = null;
         log.info(`Order filled: ${order.side} ${order.quantity} ${order.symbol} oid=${status.filled.oid} avgPx=${status.filled.avgPx}`);
-        return { success: true, orderId: String(status.filled.oid) };
+        return {
+          success: true,
+          orderId: String(status.filled.oid),
+          filled: { size: Number(status.filled.totalSz), price: Number(status.filled.avgPx) },
+        };
       }
 
       if (status?.resting?.oid) {
@@ -1123,15 +1141,6 @@ export class HyperliquidEngine implements RealTradingEngine {
       log.error(`cancelOrder failed: ${err instanceof Error ? err.message : String(err)}`);
       return false;
     }
-  }
-
-  /**
-   * v2.0.32: Get the asset index for a given symbol (public method).
-   * Used by tradingManager to get the correct asset index for cancelling orders.
-   */
-  async getAssetIndexForSymbol(symbol: string): Promise<number> {
-    const asset = await getAssetIndex(symbol);
-    return asset?.index ?? 0;
   }
 
   /**
@@ -1255,7 +1264,10 @@ export class HyperliquidEngine implements RealTradingEngine {
 
     // HL supports native trigger orders — place them if we have the position details
     try {
-      const positions = await this.getPositions();
+      const positions = await this.getPositions().catch((err: unknown) => {
+        if (knownPosition) return [];
+        throw err;
+      });
       // v2.0.31: Match by symbol (passed from tradingManager) or by positionId
       let pos = positions.find(p => p.id === positionId)
         ?? positions.find(p => p.symbol.toLowerCase() === positionId.toLowerCase());
@@ -1341,181 +1353,79 @@ export class HyperliquidEngine implements RealTradingEngine {
         return true;
       }
 
-      // v2.0.64: CANCEL existing trigger orders BEFORE placing new ones.
-      // Without this, every SL/TP adjustment adds a NEW pair of trigger orders
-      // on HL while the old ones remain — causing duplicate/stale orders to
-      // accumulate (e.g. 5 SL + 5 TP for the same position).
-      // We cancel all existing reduce-only orders for this coin + close side,
-      // then place fresh SL + TP orders.
-      //
-      // v2.0.65: DEDUP GUARD — before cancelling, check if the orders we want
-      // to place ALREADY EXIST at the target prices. If both SL and TP are
-      // already present (within tolerance), skip the entire cancel+replace
-      // cycle. This prevents race conditions where syncSLTP() and
-      // adjustPositions() run concurrently and both try to place orders.
-      //
-      // Also check the local pending-orders cache — if we just placed these
-      // orders within PENDING_TTL_MS, skip to avoid race-condition duplicates.
-      let skipPlacement = false;
-      try {
-        const existingOrders = await this.getOpenOrders();
-        const closeSide = pos.side === 'buy' ? 'A' : 'B'; // HL: 'A'=Ask(sell), 'B'=Bid(buy). Sell to close long, buy to close short.
-        const symbolSideOrders = existingOrders.filter(o =>
-          o.coin.toLowerCase() === pos.symbol.toLowerCase() &&
-          o.side === closeSide
-        );
-        const myOrders = symbolSideOrders.filter(o => this.isMatsOrder(o));
-        if (symbolSideOrders.length > myOrders.length) {
-          log.warn(`⏭️ Skipping ${symbolSideOrders.length - myOrders.length} non-MATS trigger order(s) for ${pos.symbol}`);
-        }
-
-        // Check pending cache first (fast path, no API call needed)
-        const pending = this.pendingOrders.get(pos.symbol.toLowerCase());
-        if (pending && (Date.now() - pending.ts) < this.PENDING_TTL_MS) {
-          const slMatch = sl === undefined || (pending.sl !== undefined && within5Bps(pending.sl, sl));
-          const tpMatch = tp === undefined || (pending.tp !== undefined && within5Bps(pending.tp, tp));
-          if (slMatch && tpMatch) {
-            log.info(`⏭️ SL/TP pending in local cache for ${pos.symbol} — skipping placement (age=${Date.now() - pending.ts}ms)`);
-            skipPlacement = true;
-          }
-        }
-
-        if (!skipPlacement) {
-          // Dedup check: 5 bps relative tolerance (handles sub-dollar and high-priced assets alike)
-          const slTarget = sl;
-          const tpTarget = tp;
-          const hasSL = slTarget !== undefined && slTarget > 0 && myOrders.some(o => {
-            const px = o.triggerPx ? parseFloat(o.triggerPx) : NaN;
-            return Number.isFinite(px) && px > 0 && within5Bps(px, slTarget);
-          });
-          const hasTP = tpTarget !== undefined && tpTarget > 0 && myOrders.some(o => {
-            const px = o.triggerPx ? parseFloat(o.triggerPx) : NaN;
-            return Number.isFinite(px) && px > 0 && within5Bps(px, tpTarget);
-          });
-          const slNeeded = sl !== undefined && sl > 0;
-          const tpNeeded = tp !== undefined && tp > 0;
-          // v2.0.66: Only skip if prices match AND we have at most 2 orders
-          // (1 SL + 1 TP). If myOrders.length > 2, there are DUPLICATES from
-          // previous buggy cycles — must cancel ALL and re-place fresh even
-          // if the target prices happen to match one of the duplicates.
-          const orderCountOk = myOrders.length <= 2;
-          if ((!slNeeded || hasSL) && (!tpNeeded || hasTP) && orderCountOk) {
-            log.info(`⏭️ SL/TP already present on HL for ${pos.symbol} — skipping placement (SL=${hasSL} TP=${hasTP}, orders=${myOrders.length})`);
-            skipPlacement = true;
-          } else if (myOrders.length > 0) {
-            // v2.0.66: Always cancel ALL existing orders before placing new ones.
-            // This handles: (a) price mismatch, (b) duplicate orders from previous
-            // buggy cycles (myOrders.length > 2), (c) stale orders at old prices.
-            log.info(`🗑️ Cancelling ${myOrders.length} existing trigger order(s) for ${pos.symbol} before placing new SL/TP${myOrders.length > 2 ? ' (CLEANING DUPLICATES)' : ''}`);
-            for (const o of myOrders) {
-              try {
-                await this.cancelOrderWithAsset(asset.index, o.oid);
-              } catch (err) {
-                log.warn(`Failed to cancel order ${o.oid} for ${pos.symbol}: ${err instanceof Error ? err.message : String(err)}`);
-              }
-            }
-          }
-        }
-      } catch (err) {
-        log.warn(`Failed to fetch/cancel existing orders for ${pos.symbol}: ${err instanceof Error ? err.message : String(err)} — continuing with new placement`);
-      }
-
-      if (skipPlacement) {
+      // Just placed: Hyperliquid's list of open orders may not show it yet.
+      const market = pos.symbol.toLowerCase();
+      const recent = this.pendingOrders.get(market);
+      if (
+        recent && Date.now() - recent.ts < this.PENDING_TTL_MS &&
+        (!sl || (recent.sl !== undefined && within5Bps(recent.sl, sl))) &&
+        (!tp || (recent.tp !== undefined && within5Bps(recent.tp, tp)))
+      ) {
         return true;
       }
 
-      // v2.0.65: Record pending orders BEFORE placing to prevent race-condition
-      // duplicates from concurrent calls within the same cycle.
-      this.pendingOrders.set(pos.symbol.toLowerCase(), { sl, tp, ts: Date.now() });
+      const size = roundSize(numberToPlainDecimal(pos.quantity), asset.szDecimals);
+      const closeSide = pos.side === 'buy' ? 'A' : 'B'; // A = selling, B = buying
+      // Unknown when Hyperliquid does not answer: then the new order is placed and nothing is taken away.
+      const existing = await this.getOpenOrders().catch(() => []);
+      const ofThisTrade = existing.filter((o) => o.coin.toLowerCase() === market && o.side === closeSide && o.triggerPx);
 
-      // v2.0.33: Track actual success of trigger order placement.
-      // Previously returned true even when HL rejected the orders.
-      let slPlaced = !sl; // if no SL needed, consider it "placed"
-      let tpPlaced = !tp; // if no TP needed, consider it "placed"
-
-      const closeOrderSide: 'buy' | 'sell' = pos.side === 'buy' ? 'sell' : 'buy';
-      const triggerSizeStr = roundSize(numberToPlainDecimal(pos.quantity), asset.szDecimals);
-
-      if (sl && sl > 0) {
-        const slTriggerPx = formatPriceForAsset(sl, asset.szDecimals, pos.side === 'buy' ? 'up' : 'down');
-        const slLimitPx = triggerMarketLimitPrice(slTriggerPx, closeOrderSide, { kind: 'perp', szDecimals: asset.szDecimals });
-        const slAction = {
-          type: 'order',
-          orders: [{
-            a: asset.index,
-            b: closeOrderSide === 'buy',
-            p: slLimitPx,
-            s: triggerSizeStr,
-            r: true, // reduce-only
-            t: { trigger: { isMarket: true, triggerPx: slTriggerPx, tpsl: 'sl' } },
-            c: makeMatsCloid(),
-          }],
-          grouping: 'na',
-        };
-        const nonce = hlNonceStore.next();
-        const signature = signL1Action(this.privateKeyHex, slAction, nonce);
-        const slRes = await hlExchangeFetch(HL_EXCHANGE_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: slAction, nonce, signature }),
-        });
-        const slResult = await slRes.json() as { response?: { data?: { statuses?: Array<string | { error: string; resting?: { oid: number } }> } } };
-        const slStatus = slResult.response?.data?.statuses?.[0];
-        if (slStatus === 'success' || (typeof slStatus === 'object' && slStatus.resting)) {
-          if (typeof slStatus === 'object' && slStatus.resting?.oid) this.ownedOrderIds.add(slStatus.resting.oid);
-          log.info(`✅ SL trigger order placed on HL: ${pos.symbol} @ $${slTriggerPx} (limit $${slLimitPx})`);
-          slPlaced = true;
-        } else {
-          const errMsg = typeof slStatus === 'object' ? slStatus.error : String(slStatus);
-          log.error(`❌ SL trigger order rejected by HL: ${pos.symbol} @ $${slTriggerPx} — ${errMsg}`);
-          slPlaced = false;
+      // The new order first, the old one after it: the trade is never without its stop.
+      // What nobody asked for stays, and so does every order the user placed.
+      const replace = async (kind: 'sl' | 'tp', price: number | undefined): Promise<boolean> => {
+        if (!price || price <= 0) return true;
+        const present = ofThisTrade.filter((o) => o.tpsl === kind);
+        const right = present.find((o) => within5Bps(Number(o.triggerPx), price) && [Number(size), WHOLE_POSITION].includes(Number(o.sz)));
+        if (!right && !(await this.placeTrigger(asset, pos, kind, price, size))) return false;
+        for (const old of present) {
+          if (old !== right && this.isMatsOrder(old)) await this.cancelOrderWithAsset(asset.index, old.oid);
         }
-      }
-
-      if (tp && tp > 0) {
-        const tpTriggerPx = formatPriceForAsset(tp, asset.szDecimals, pos.side === 'buy' ? 'down' : 'up');
-        const tpLimitPx = triggerMarketLimitPrice(tpTriggerPx, closeOrderSide, { kind: 'perp', szDecimals: asset.szDecimals });
-        const tpAction = {
-          type: 'order',
-          orders: [{
-            a: asset.index,
-            b: closeOrderSide === 'buy',
-            p: tpLimitPx,
-            s: triggerSizeStr,
-            r: true,
-            t: { trigger: { isMarket: true, triggerPx: tpTriggerPx, tpsl: 'tp' } },
-            c: makeMatsCloid(),
-          }],
-          grouping: 'na',
-        };
-        const tpNonce = hlNonceStore.next();
-        const tpSig = signL1Action(this.privateKeyHex, tpAction, tpNonce);
-        const tpRes = await hlExchangeFetch(HL_EXCHANGE_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: tpAction, nonce: tpNonce, signature: tpSig }),
-        });
-        const tpResult = await tpRes.json() as { response?: { data?: { statuses?: Array<string | { error: string; resting?: { oid: number } }> } } };
-        const tpStatus = tpResult.response?.data?.statuses?.[0];
-        if (tpStatus === 'success' || (typeof tpStatus === 'object' && tpStatus.resting)) {
-          if (typeof tpStatus === 'object' && tpStatus.resting?.oid) this.ownedOrderIds.add(tpStatus.resting.oid);
-          log.info(`✅ TP trigger order placed on HL: ${pos.symbol} @ $${tpTriggerPx} (limit $${tpLimitPx})`);
-          tpPlaced = true;
-        } else {
-          const errMsg = typeof tpStatus === 'object' ? tpStatus.error : String(tpStatus);
-          log.error(`❌ TP trigger order rejected by HL: ${pos.symbol} @ $${tpTriggerPx} — ${errMsg}`);
-          tpPlaced = false;
-        }
-      }
-
-      // v2.0.33: Return true only if BOTH SL and TP were successfully placed
-      // (or weren't needed). If either failed, return false so the caller
-      // can retry or safety-close the position.
-      return slPlaced && tpPlaced;
+        return true;
+      };
+      const stopIsThere = await replace('sl', sl);
+      const targetIsThere = await replace('tp', tp);
+      if (stopIsThere && targetIsThere) this.pendingOrders.set(market, { sl, tp, ts: Date.now() });
+      return stopIsThere && targetIsThere;
     } catch (err) {
       log.error(`Native SL/TP placement failed: ${err instanceof Error ? err.message : String(err)}`);
       return false; // v2.0.33: return false so caller can retry or safety-close
     }
+  }
+
+  /** One order that waits on the exchange until the price is reached, and can only make the position smaller. */
+  private async placeTrigger(asset: AssetMeta, pos: Position, kind: 'sl' | 'tp', price: number, size: string): Promise<boolean> {
+    const side = pos.side === 'buy' ? 'sell' : 'buy';
+    const direction: RoundingDirection = (kind === 'sl') === (pos.side === 'buy') ? 'up' : 'down';
+    const triggerPx = formatPriceForAsset(price, asset.szDecimals, direction);
+    const action = {
+      type: 'order',
+      orders: [{
+        a: asset.index,
+        b: side === 'buy',
+        p: triggerMarketLimitPrice(triggerPx, side, { kind: 'perp', szDecimals: asset.szDecimals }),
+        s: size,
+        r: true, // reduce-only
+        t: { trigger: { isMarket: true, triggerPx, tpsl: kind } },
+        c: makeMatsCloid(),
+      }],
+      grouping: 'na',
+    };
+    const nonce = hlNonceStore.next();
+    const signature = signL1Action(this.privateKeyHex, action, nonce);
+    const res = await hlExchangeFetch(HL_EXCHANGE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, nonce, signature }),
+    });
+    const answer = await res.json() as { response?: { data?: { statuses?: Array<string | { error?: string; resting?: { oid: number } }> } } };
+    const status = answer.response?.data?.statuses?.[0];
+    if (status === 'success' || (typeof status === 'object' && status.resting)) {
+      if (typeof status === 'object' && status.resting) this.ownedOrderIds.add(status.resting.oid);
+      log.info(`✅ ${kind === 'sl' ? 'Stop' : 'Target'} placed on Hyperliquid: ${pos.symbol} @ $${triggerPx}`);
+      return true;
+    }
+    log.error(`❌ Hyperliquid refused the ${kind === 'sl' ? 'stop' : 'target'}: ${pos.symbol} @ $${triggerPx}: ${typeof status === 'object' ? status.error : JSON.stringify(answer).slice(0, 200)}`);
+    return false;
   }
 
   async closePosition(symbol: string): Promise<boolean> {
@@ -1524,57 +1434,35 @@ export class HyperliquidEngine implements RealTradingEngine {
 
   private async closePositionUnlocked(symbol: string): Promise<boolean> {
     try {
-      const positions = await this.getPositions();
-      // v2.0.33: If getPositions() returned empty, this is likely an API
-      // failure, NOT "already closed". Return false so the caller knows
-      // the close did not succeed. Previously returned true (false success)
-      // which caused phantom close records — the local mirror was deleted
-      // but the HL position remained open.
-      if (positions.length === 0) {
-        log.warn(`⚠️ closePosition(${symbol}): getPositions() returned empty — likely API failure, cannot confirm close`);
-        return false;
+      const same = (coin: string) => normalizeSymbol(coin) === normalizeSymbol(symbol);
+      let left = (await this.getPositions()).find((p) => same(p.symbol));
+      // A thin market may take the order in parts.
+      for (let attempt = 0; left && attempt < 3; attempt++) {
+        const result = await this.placeOrderUnlocked({
+          id: uuidv4(),
+          symbol: left.symbol,
+          side: left.side === 'buy' ? 'sell' : 'buy',
+          type: 'market',
+          quantity: left.quantity,
+          price: left.currentPrice,
+          status: 'pending',
+          filledQuantity: 0,
+          filledPrice: 0,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          agentId: '' as Order['agentId'],
+          metadata: { reduceOnly: true },
+        });
+        if (!result.success) return false; // the stop is still there
+        this.positionsCache = null;
+        const open = left.quantity - (result.filled?.size ?? left.quantity);
+        if (open < left.quantity * 1e-6) break;
+        left = (await this.getPositions()).find((p) => same(p.symbol));
+        if (left && attempt === 2) return false;
       }
-      const pos = positions.find(p => normalizeSymbol(p.symbol) === normalizeSymbol(symbol));
-      if (!pos) return true; // Position genuinely not found = already closed
-
-      // v2.0.32: Cancel existing trigger orders for this position's close
-      // side before closing. Only cancel orders matching this position's
-      // close side (B for short, A for long) — don't touch the opposite
-      // side's orders in case there's a simultaneous long+short on the
-      // same asset.
-      const closeSide = pos.side === 'buy' ? 'A' : 'B'; // HL: 'A'=Ask(sell), 'B'=Bid(buy)
-      const openOrders = await this.getOpenOrders();
-      const myOrders = openOrders.filter(o =>
-        o.coin.toLowerCase() === symbol.toLowerCase() &&
-        o.side === closeSide &&
-        this.isMatsOrder(o)
-      );
-      const asset = await getAssetIndex(symbol);
-      if (asset && myOrders.length > 0) {
-        for (const o of myOrders) {
-          await this.cancelOrderWithAsset(asset.index, o.oid);
-        }
-        log.info(`🗑️ Cancelled ${myOrders.length} MATS trigger order(s) for ${symbol} (${closeSide} side) before close`);
-      }
-
-      const order: Order = {
-        id: uuidv4(),
-        symbol: pos.symbol,
-        side: pos.side === 'buy' ? 'sell' : 'buy',
-        type: 'market',
-        quantity: pos.quantity,
-        price: pos.currentPrice,
-        status: 'pending',
-        filledQuantity: 0,
-        filledPrice: 0,
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-        agentId: '' as any,
-        metadata: { reduceOnly: true },
-      };
-
-      const result = await this.placeOrderUnlocked(order);
-      return result.success;
+      // The position is gone: its own stop and target have nothing left to do.
+      await this.cancelAllOrdersForSymbolUnlocked(symbol);
+      return true;
     } catch (err) {
       log.error(`closePosition failed: ${err instanceof Error ? err.message : String(err)}`);
       return false;
@@ -1582,14 +1470,34 @@ export class HyperliquidEngine implements RealTradingEngine {
   }
 
   /**
+   * The stop and target the user set on Hyperliquid's own page for this trade, where MATS has none itself.
+   * They count: MATS takes them over instead of putting its own beside them.
+   */
+  ownersStops(
+    orders: Awaited<ReturnType<HyperliquidEngine['getOpenOrders']>>,
+    position: { symbol: string; side: string; quantity: number },
+  ): { sl?: number; tp?: number } {
+    const closeSide = position.side === 'buy' ? 'A' : 'B';
+    const here = orders.filter((o) => normalizeSymbol(o.coin) === normalizeSymbol(position.symbol) && o.side === closeSide && o.triggerPx);
+    const set = (kind: 'sl' | 'tp') => {
+      const ofKind = here.filter((o) => o.tpsl === kind);
+      if (ofKind.some((o) => this.isMatsOrder(o))) return undefined;
+      const whole = ofKind.find((o) => Number(o.sz) === WHOLE_POSITION || Number(o.sz) >= position.quantity * (1 - 1e-6));
+      return whole ? Number(whole.triggerPx) : undefined;
+    };
+    return { sl: set('sl'), tp: set('tp') };
+  }
+
+  /**
    * v2.0.32: Get all open orders (including trigger/SL/TP orders) from HL.
    * Used to check if SL/TP trigger orders already exist on the exchange.
-   * Queries both DEX 0 and xyz DEX.
+   * Queries both DEX 0 and xyz DEX, and throws when one does not answer: "no stop" must be the truth.
    */
   async getOpenOrders(): Promise<Array<{
     coin: string;
     side: string;
     orderType: string;
+    limitPx: string;
     triggerPx?: string;
     tpsl?: string;
     sz: string;
@@ -1601,6 +1509,7 @@ export class HyperliquidEngine implements RealTradingEngine {
       coin: string;
       side: string;
       orderType: string;
+      limitPx: string;
       triggerPx?: string;
       tpsl?: string;
       sz: string;
@@ -1610,7 +1519,6 @@ export class HyperliquidEngine implements RealTradingEngine {
     }> = [];
 
     for (const dex of [undefined, 'xyz']) {
-      try {
         const body: Record<string, unknown> = { type: 'frontendOpenOrders', user: this.walletAddress };
         if (dex) body['dex'] = dex;
         const res = await hlRateLimitedFetch(HL_INFO_URL, {
@@ -1618,7 +1526,7 @@ export class HyperliquidEngine implements RealTradingEngine {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
         });
-        if (!res.ok) continue;
+        if (!res.ok) throw new Error(`Hyperliquid did not give the open orders (HTTP ${res.status})`);
         const data = await res.json() as Array<{
           coin: string;
           side: string;
@@ -1645,6 +1553,7 @@ export class HyperliquidEngine implements RealTradingEngine {
             coin: o.coin,
             side: o.side,
             orderType: isTrig ? 'trigger' : (o.reduceOnly ? 'trigger' : 'limit'),
+            limitPx: o.limitPx,
             triggerPx: rawTrigPx ?? (o.reduceOnly ? o.limitPx : undefined),
             tpsl,
             sz: o.sz,
@@ -1653,7 +1562,6 @@ export class HyperliquidEngine implements RealTradingEngine {
             reduceOnly: Boolean(o.reduceOnly),
           });
         }
-      } catch { /* non-critical */ }
     }
 
     return allOrders;

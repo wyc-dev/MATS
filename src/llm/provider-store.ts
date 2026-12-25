@@ -4,6 +4,8 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { dataPath } from '../config/data-dir.ts';
+import { envFilePath, saveEnvValues } from '../config/env-file.ts';
 import { atomicWriteFileSafe } from '../utils/concurrency.ts';
 import { ALL_PROVIDER_TYPES, type LLMProviderType } from './provider.ts';
 import { resolveActiveOllamaModel } from './ollama-provider.ts';
@@ -16,7 +18,7 @@ export interface PersistedProviderConfig {
   openaiBaseUrl?: string;
 }
 
-const DEFAULT_CONFIG_PATH = join(process.cwd(), 'data', 'evolution', 'provider-config.json');
+const DEFAULT_CONFIG_PATH = dataPath('evolution', 'provider-config.json');
 
 export const ALLOWED_PROVIDER_API_KEYS: readonly string[] = [
   'OPENAI_API_KEY',
@@ -48,7 +50,7 @@ export function saveProviderApiKey(
   envKey: string,
   apiKey: string,
   persistEnvFile = true,
-  envFilePath: string = join(process.cwd(), '.env'),
+  filePath: string = envFilePath(),
 ): void {
   if (!(ALLOWED_PROVIDER_API_KEYS as readonly string[]).includes(envKey)) {
     throw new Error(`Disallowed provider env key: ${envKey}`);
@@ -61,15 +63,8 @@ export function saveProviderApiKey(
     throw new Error('API key contains forbidden newline or command prefix');
   }
 
-  process.env[envKey] = trimmed;
-
-  if (!persistEnvFile) return;
-  const existing = existsSync(envFilePath) ? readFileSync(envFilePath, 'utf-8') : '';
-  const lineRe = new RegExp(`^${envKey}=.*$`, 'm');
-  const next = lineRe.test(existing)
-    ? existing.replace(lineRe, `${envKey}=${trimmed}`)
-    : `${existing}${existing.endsWith('\n') || existing.length === 0 ? '' : '\n'}${envKey}=${trimmed}\n`;
-  atomicWriteFileSafe(envFilePath, next, { mode: 0o600 });
+  if (persistEnvFile) saveEnvValues({ [envKey]: trimmed }, filePath);
+  else process.env[envKey] = trimmed;
 }
 
 export class ProviderConfigStore {

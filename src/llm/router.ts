@@ -30,15 +30,16 @@ import {
   ClaudeCodeCliProvider,
   CodexCliProvider,
 } from './cli-providers.ts';
+import { ProviderHealthBook, isAuthFailure } from './provider-health.ts';
 
 export const BUILTIN_PROVIDER_DEFAULT_MODELS: Record<LLMProviderType, string> = {
   ollama: DEFAULT_OLLAMA_MODEL,
-  openai: 'gpt-5.4-mini',
-  codex: 'gpt-5.4',
+  openai: 'gpt-6-luna',
+  codex: 'gpt-6.2-sol',
   'claude-code': 'sonnet',
-  anthropic: 'claude-sonnet-4-6',
+  anthropic: 'claude-sonnet-5-6',
   antigravity: 'gemini-4-hydrogen-medium',
-  gemini: 'gemini-2.5-flash',
+  gemini: 'gemini-3.8-flash',
 };
 
 export function parseCompositeModel(
@@ -70,13 +71,31 @@ function emptyTelemetry(): ProviderTelemetry {
   };
 }
 
+function authKindOf(id: LLMProviderType): ProviderStatus['authKind'] {
+  if (id === 'ollama') return 'local';
+  return id === 'codex' || id === 'claude-code' || id === 'antigravity' ? 'cli_oauth' : 'api_key';
+}
+
+/** One short line for the user about a failed test question. */
+export function explainCallError(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  if (/abort|timed? ?out/i.test(message)) return 'No answer in time';
+  return message.slice(0, 300);
+}
+
 export interface RouterTestResult {
   ok: boolean;
   provider: LLMProviderType;
+  /** The model that was asked. */
+  model: string;
+  /** False when the sign-in or key already failed, so no question was sent. */
+  asked: boolean;
   latencyMs: number;
   detail: string;
   status: ProviderStatus;
 }
+
+const TEST_TIMEOUT_MS = 90_000;
 
 export class LLMRouter implements LLMProvider {
   readonly name = 'LLMRouter';
@@ -84,12 +103,17 @@ export class LLMRouter implements LLMProvider {
   private readonly store: ProviderConfigStore;
   private readonly providerTelemetry = new Map<LLMProviderType, ProviderTelemetry>();
   private readonly roleTelemetry = new Map<string, ProviderTelemetry>();
+  private readonly health: ProviderHealthBook;
+  /** Picked for this run only, when the user has not chosen an AI yet. */
+  private sessionProvider: LLMProviderType | null = null;
 
   constructor(options?: {
     store?: ProviderConfigStore;
     providers?: Partial<Record<LLMProviderType, LLMProvider>>;
+    health?: ProviderHealthBook;
   }) {
     this.store = options?.store ?? providerConfigStore;
+    this.health = options?.health ?? new ProviderHealthBook();
     const saved = this.store.getState();
 
     const defaults: Record<LLMProviderType, LLMProvider> = {
@@ -113,14 +137,24 @@ export class LLMRouter implements LLMProvider {
   }
 
   getDefaultProvider(): LLMProviderType {
-    return this.store.getState().defaultProvider;
+    return this.sessionProvider ?? this.store.getState().defaultProvider;
   }
 
+  /** Use a provider for this run without changing what is saved. */
+  useForThisRun(provider: LLMProviderType): void {
+    this.sessionProvider = provider;
+  }
+
+  /** The user's own choice: saved, and kept until the user changes it. */
   setDefaultProvider(provider: LLMProviderType, defaultModel?: string): void {
+    this.sessionProvider = null;
     this.store.setDefaultProvider(provider);
-    if (defaultModel && defaultModel.trim().length > 0) {
-      this.store.setProviderDefaultModel(provider, defaultModel.trim());
-    }
+    if (defaultModel) this.setProviderDefaultModel(provider, defaultModel);
+  }
+
+  /** False until the user has picked an AI themselves. */
+  hasUserChoice(): boolean {
+    return this.sessionProvider === null && this.store.hasPersistedFile();
   }
 
   getDefaultModelForProvider(provider: LLMProviderType): string {
@@ -151,11 +185,14 @@ export class LLMRouter implements LLMProvider {
   setProviderDefaultModel(provider: LLMProviderType, model: string): void {
     if (!model.trim()) return;
     this.store.setProviderDefaultModel(provider, model.trim());
+    // For Ollama "ready" depends on the model, so the old answer is worth nothing now.
+    if (provider === 'ollama') this.health.forget(provider);
   }
 
   setProviderBaseUrl(provider: 'ollama' | 'openai', baseUrl: string): void {
     const cleaned = baseUrl.trim().replace(/\/+$/, '');
     this.store.setBaseUrl(provider, cleaned);
+    this.health.forget(provider);
     const inst = this.providers.get(provider);
     if (inst && 'setBaseUrl' in inst && typeof (inst as { setBaseUrl?: (u: string) => void }).setBaseUrl === 'function') {
       (inst as { setBaseUrl: (u: string) => void }).setBaseUrl(cleaned);
@@ -237,6 +274,7 @@ export class LLMRouter implements LLMProvider {
         model,
       });
       const latency = Math.max(0, Math.round(response.latencyMs || performance.now() - started));
+      this.health.noteSuccess(targetId);
       this.recordTelemetry(this.providerTelemetry as Map<string, ProviderTelemetry>, targetId, latency, null);
       if (request.agentRole) {
         this.recordTelemetry(this.roleTelemetry, request.agentRole, latency, null);
@@ -250,6 +288,8 @@ export class LLMRouter implements LLMProvider {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const latency = Math.max(0, Math.round(performance.now() - started));
+      // Signed out or key refused in the middle of work: do not keep saying "ready".
+      if (isAuthFailure(msg)) this.health.expire(targetId);
       this.recordTelemetry(this.providerTelemetry as Map<string, ProviderTelemetry>, targetId, latency, msg);
       if (request.agentRole) {
         this.recordTelemetry(this.roleTelemetry, request.agentRole, latency, msg);
@@ -258,74 +298,149 @@ export class LLMRouter implements LLMProvider {
     }
   }
 
+  /** Ask one provider now. Pages that ask at the same time share one check. */
+  async checkProvider(id: LLMProviderType): Promise<ProviderStatus> {
+    const impl = this.providers.get(id);
+    if (!impl) throw new Error(`Unknown provider: ${id}`);
+    const status = await this.health.check(id, () => this.probe(id, impl));
+    return { ...status, defaultModel: this.getDefaultModelForProvider(id) };
+  }
+
+  /** The key, the account or the address changed: what we knew no longer holds. */
+  forgetProvider(id: LLMProviderType): void {
+    this.health.forget(id);
+  }
+
+  private async probe(id: LLMProviderType, impl: LLMProvider): Promise<ProviderStatus> {
+    const base = {
+      id,
+      label: impl.name,
+      authKind: authKindOf(id),
+      defaultModel: this.getDefaultModelForProvider(id),
+      maskedHint: null,
+      accountLabel: null,
+      loginCommand: null,
+    };
+    try {
+      if (impl.getStatus) return await impl.getStatus(base.defaultModel);
+      const connected = await impl.isAvailable();
+      return {
+        ...base,
+        state: connected ? 'ready' : 'offline',
+        connected,
+        configured: connected,
+        detail: connected ? 'Connected' : 'Unavailable',
+      };
+    } catch (err) {
+      return {
+        ...base,
+        state: 'unknown',
+        connected: false,
+        configured: false,
+        detail: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
   async getAllProviderStatuses(): Promise<ProviderStatus[]> {
-    const probes = ALL_PROVIDER_TYPES.map(async (id): Promise<ProviderStatus> => {
-      const impl = this.providers.get(id)!;
-      const defaultModel = this.getDefaultModelForProvider(id);
-      if (impl.getStatus) {
-        try {
-          const status = await impl.getStatus();
-          return { ...status, defaultModel };
-        } catch (err) {
+    return Promise.all(ALL_PROVIDER_TYPES.map((id) => this.checkProvider(id)));
+  }
+
+  /**
+   * For the screen: answer within `maxWaitMs` even when a check is slow. A
+   * provider that has not answered yet shows its last answer, or "checking".
+   */
+  async getProviderStatusesQuickly(maxWaitMs = 1_200, maxAgeMs = 15_000): Promise<ProviderStatus[]> {
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), maxWaitMs);
+    });
+    try {
+      return await Promise.all(
+        ALL_PROVIDER_TYPES.map(async (id): Promise<ProviderStatus> => {
+          const defaultModel = this.getDefaultModelForProvider(id);
+          const recent = this.health.peek(id);
+          if (recent?.checkedAt && Date.now() - recent.checkedAt < maxAgeMs) return { ...recent, defaultModel };
+          const done = await Promise.race([this.checkProvider(id), deadline]);
+          if (done) return done;
+          if (recent) return { ...recent, defaultModel };
           return {
             id,
-            label: impl.name,
-            authKind: 'api_key',
+            label: this.providers.get(id)!.name,
+            authKind: authKindOf(id),
+            state: 'checking',
             connected: false,
-            configured: false,
+            configured: true,
             defaultModel,
             maskedHint: null,
             accountLabel: null,
             loginCommand: null,
-            detail: err instanceof Error ? err.message : String(err),
+            detail: 'Checking',
           };
-        }
-      }
-      const connected = await impl.isAvailable().catch(() => false);
-      return {
-        id,
-        label: impl.name,
-        authKind: id === 'ollama' ? 'local' : id === 'codex' || id === 'claude-code' || id === 'antigravity' ? 'cli_oauth' : 'api_key',
-        connected,
-        configured: connected,
-        defaultModel,
-        maskedHint: null,
-        accountLabel: null,
-        loginCommand: null,
-        detail: connected ? 'Connected' : 'Unavailable',
-      };
-    });
-    return Promise.all(probes);
+        }),
+      );
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
+  /** A true test: check the sign-in, then ask the chosen model one short question. */
   async testProvider(id: LLMProviderType): Promise<RouterTestResult> {
-    const impl = this.providers.get(id);
-    if (!impl) {
-      throw new Error(`Unknown provider: ${id}`);
+    const model = this.getDefaultModelForProvider(id);
+    const status = await this.checkProvider(id);
+    // "Could not check" is no reason to give up: the question itself will tell.
+    if (!status.connected && status.state !== 'unknown') {
+      return { ok: false, provider: id, model, asked: false, latencyMs: 0, detail: status.detail, status };
     }
     const started = performance.now();
-    const status = impl.getStatus
-      ? { ...(await impl.getStatus()), defaultModel: this.getDefaultModelForProvider(id) }
-      : {
-          id,
-          label: impl.name,
-          authKind: 'local' as const,
-          connected: await impl.isAvailable().catch(() => false),
-          configured: true,
-          defaultModel: this.getDefaultModelForProvider(id),
-          maskedHint: null,
-          accountLabel: null,
-          loginCommand: null,
-          detail: 'Probed via isAvailable()',
-        };
-    const latencyMs = Math.round(performance.now() - started);
-    return {
-      ok: status.connected,
-      provider: id,
-      latencyMs,
-      detail: status.detail,
-      status,
-    };
+    try {
+      const answer = await this.chat({
+        provider: id,
+        messages: [{ role: 'user', content: 'Reply with the single word OK.' }],
+        temperature: 0,
+        maxTokens: 64,
+        responseFormat: 'text',
+        timeoutMs: TEST_TIMEOUT_MS,
+      });
+      const latencyMs = Math.round(performance.now() - started);
+      const text = answer.content.trim();
+      if (!text) {
+        return { ok: false, provider: id, model, asked: true, latencyMs, detail: `${model} sent an empty answer`, status };
+      }
+      return {
+        ok: true,
+        provider: id,
+        model,
+        asked: true,
+        latencyMs,
+        detail: text.slice(0, 80),
+        status: await this.checkProvider(id),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        provider: id,
+        model,
+        asked: true,
+        latencyMs: Math.round(performance.now() - started),
+        detail: explainCallError(err),
+        status: await this.checkProvider(id),
+      };
+    }
+  }
+
+  /** Is this key good? Nothing is saved here. */
+  async verifyKeyFor(id: LLMProviderType, key: string): Promise<{ state: ProviderStatus['state']; detail: string }> {
+    const impl = this.providers.get(id);
+    if (!impl?.verifyKey) return { state: 'unknown', detail: 'This provider has no key check' };
+    const { state, detail } = await impl.verifyKey(key);
+    return { state, detail };
+  }
+
+  async listModelsFor(id: LLMProviderType): Promise<ProviderModelInfo[]> {
+    const impl = this.providers.get(id);
+    if (!impl?.listModels) return [];
+    return impl.listModels();
   }
 
   async listAllModels(): Promise<ProviderModelInfo[]> {

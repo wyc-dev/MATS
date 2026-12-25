@@ -4,8 +4,9 @@
 import { z } from 'zod';
 import { config as dotenvConfig } from 'dotenv';
 import { execFileSync } from 'node:child_process';
+import { envFilePath } from './env-file.ts';
 
-dotenvConfig();
+dotenvConfig({ path: envFilePath() });
 
 // Restrict !command resolution strictly to macOS Keychain lookups via execFileSync
 // (no shell interpretation, zero arbitrary command execution).
@@ -64,6 +65,16 @@ export function resolveCommandValues(env: Record<string, string | undefined> = p
 }
 resolveCommandValues();
 
+/** "false", "0", "no" and "off" mean no. (`z.coerce.boolean()` takes every text for a yes.) */
+const onOff = (normally: boolean) =>
+  z
+    .string()
+    .optional()
+    .transform((text) => {
+      const word = text?.trim().toLowerCase();
+      return word ? !['false', '0', 'no', 'off'].includes(word) : normally;
+    });
+
 const envSchema = z.object({
   // Binance (optional — only used when exchange='binance')
   BINANCE_API_KEY: z.string().optional().default(''),
@@ -82,12 +93,12 @@ const envSchema = z.object({
     .optional(),
   OPENAI_API_KEY: z.string().optional().default(''),
   OPENAI_BASE_URL: z.string().url().default('https://api.openai.com/v1'),
-  OPENAI_MODEL_DEFAULT: z.string().default('gpt-5.4-mini'),
+  OPENAI_MODEL_DEFAULT: z.string().default('gpt-6-luna'),
   ANTHROPIC_API_KEY: z.string().optional().default(''),
-  ANTHROPIC_MODEL_DEFAULT: z.string().default('claude-sonnet-4-6'),
+  ANTHROPIC_MODEL_DEFAULT: z.string().default('claude-sonnet-5-6'),
   GEMINI_API_KEY: z.string().optional().default(''),
-  GEMINI_MODEL_DEFAULT: z.string().default('gemini-2.5-flash'),
-  CODEX_MODEL_DEFAULT: z.string().default('gpt-5.4'),
+  GEMINI_MODEL_DEFAULT: z.string().default('gemini-3.8-flash'),
+  CODEX_MODEL_DEFAULT: z.string().default('gpt-6.2-sol'),
   CLAUDE_CODE_MODEL_DEFAULT: z.string().default('sonnet'),
   ANTIGRAVITY_MODEL_DEFAULT: z.string().default('gemini-4-hydrogen-medium'),
 
@@ -114,7 +125,7 @@ const envSchema = z.object({
   HACP_STAGGER_DELAY_MS: z.coerce.number().positive().default(4000),
   // Real Trading — Binance
   BINANCE_SECRET_KEY: z.string().optional().default(''),
-  BINANCE_USE_FUTURES: z.coerce.boolean().default(true),
+  BINANCE_USE_FUTURES: onOff(true),
 
   // Real Trading — Hyperliquid
   HYPERLIQUID_WALLET_ADDRESS: z.string().optional().default(''),
@@ -139,20 +150,20 @@ const envSchema = z.object({
   // true = earnings/FOMC/high event risk still veto new positions (capital preservation);
   // false = disable the deterministic veto entirely (LLM judges all event risk).
   // OPEX alone NEVER vetoes since P63 — LLM judges breakout vs failure.
-  OPTIONS_PLAYBOOK_VETO: z.coerce.boolean().default(true),
+  OPTIONS_PLAYBOOK_VETO: onOff(true),
 
   // v2.0.873-P9-sltp-watch: Real SL/TP 本地兜底 watcher（#5 深挖——DRAM 單
   // price 真穿 SL 而 HL trigger 冇觸發 + 本地 check 死碼 = 雙裸奔）。
   // true = 每 cycle 用 HL 權威價檢查 real 倉位擊穿 SL/TP（HL trigger 存在時唔爭）;
   // false = 回滾（只靠 HL native trigger）。
-  LOCAL_SLT_WATCH: z.coerce.boolean().default(true),
+  LOCAL_SLT_WATCH: onOff(true),
 
   // Telegram Bot for IM notifications
   TELEGRAM_BOT_API: z.string().optional().default(''),
   TELEGRAM_CHAT_ID: z.string().optional().default(''),
 
   // v2.0.138: EXP — Thesis Experience Vector Memory (Skeptics Phase 1.8a)
-  EXP_ENABLED: z.coerce.boolean().default(false),
+  EXP_ENABLED: onOff(false),
   EXP_EMBED_MODEL: z.string().default('Xenova/all-MiniLM-L6-v2'),
   EXP_EMBED_DIM: z.coerce.number().int().positive().default(384),
   // v2.0.843: EXP_MAX_RECORDS 1000 → 10,000. The ANN index (src/evolution/ann-index.ts)
@@ -174,12 +185,12 @@ const envSchema = z.object({
   EXP_MIN_DELTA_SAMPLES: z.coerce.number().int().positive().default(2),
   EXP_DELTA_WIN_RATE_THRESHOLD: z.coerce.number().min(0).max(1).default(0.6),
   EXP_DELTA_LOSS_RATE_THRESHOLD: z.coerce.number().min(0).max(1).default(0.4),
-  EXP_ALLOW_REVERSE: z.coerce.boolean().default(false), // v2.0.215: disabled — reverse direction creates feedback loop
+  EXP_ALLOW_REVERSE: onOff(false), // v2.0.215: disabled — reverse direction creates feedback loop
   EXP_BREAKEVEN_IS: z.enum(['win', 'loss', 'exclude']).default('exclude'),
   EXP_SIMILARITY_MODE: z.enum(['asymmetric', 'symmetric']).default('asymmetric'),
 
   // v2.0.140: A2A Experience Digestion — 濃縮精簡向量做數據分類
-  EXP_DIGEST_ENABLED: z.coerce.boolean().default(true),
+  EXP_DIGEST_ENABLED: onOff(true),
   EXP_DIGEST_CLASSIFY_THRESHOLD: z.coerce.number().min(0).max(1).default(0.72),
   EXP_DIGEST_CLUSTER_THRESHOLD: z.coerce.number().min(0).max(1).default(0.80),
   EXP_DIGEST_MIN_CLASS_SIZE: z.coerce.number().int().positive().default(2),
@@ -189,28 +200,30 @@ const envSchema = z.object({
   EXP_JSONL_PATH: z.string().default('data/exp/trades.jsonl'),
   EXP_EXPMD_PATH: z.string().default('data/EXP.md'),
   EXP_INCIDENTS_PATH: z.string().default('data/exp/incidents.jsonl'),
-  EXP_REPAIR_ENABLED: z.coerce.boolean().default(true),
+  EXP_REPAIR_ENABLED: onOff(true),
   EXP_REPAIR_MAX_RETRIES: z.coerce.number().int().positive().default(1),
   EXP_REPAIR_BACKOFF_MS: z.coerce.number().positive().default(800),
   // ─── RIL (Reason Intelligence Layer) — v2.0.141 ───
-  RIL_ENABLED: z.coerce.boolean().default(true),
+  RIL_ENABLED: onOff(true),
   RIL_CLUSTER_THRESHOLD: z.coerce.number().min(0).max(1).default(0.75),
   RIL_MIN_CLUSTER_SIZE: z.coerce.number().int().positive().default(3),
   RIL_MAX_PATTERNS_DISPLAY: z.coerce.number().int().positive().default(10),
   RIL_SIMILAR_TRADE_COUNT: z.coerce.number().int().positive().default(5),
-  RIL_SUBTLE_DIFF_ENABLED: z.coerce.boolean().default(true),
-  RIL_REBUILD_ON_STARTUP: z.coerce.boolean().default(true),
+  RIL_SUBTLE_DIFF_ENABLED: onOff(true),
+  RIL_REBUILD_ON_STARTUP: onOff(true),
   RIL_MAX_CLUSTERS: z.coerce.number().int().positive().default(100),
 });
+
+/** `npm start` (scripts/start.mjs) knows this number. */
+const EXIT_BAD_SETTING = 4;
 
 function parseEnv() {
   const result = envSchema.safeParse(process.env);
   if (!result.success) {
-    console.error('❌ Configuration validation failed:');
     for (const issue of result.error.issues) {
-      console.error(`  - ${issue.path.join('.')}: ${issue.message}`);
+      console.error(`${issue.path.join('.')}: ${issue.message}`);
     }
-    process.exit(1);
+    process.exit(EXIT_BAD_SETTING);
   }
   return result.data;
 }

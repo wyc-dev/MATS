@@ -74,7 +74,11 @@ export class TransformersEmbedProvider implements EmbedProvider {
   /** v2.0.216: Internal warmup implementation (extracted for the promise guard). */
   private async _doWarmup(): Promise<void> {
     try {
-      const transformers = await import('@xenova/transformers');
+      // 230 MB that only this memory needs, so `npm install` leaves it out.
+      const extra: string = '@xenova/transformers';
+      const transformers: unknown = await import(extra).catch(() => {
+        throw new Error(`EXP_ENABLED needs one more package. Type: npm install --no-save ${extra}@2`);
+      });
       // Suppress remote model download warnings in prod; allow local cache.
       // (Model downloads to a cache dir on first use; subsequent loads are local.)
       const env = (transformers as { env: Record<string, unknown> }).env;

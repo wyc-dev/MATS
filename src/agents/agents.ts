@@ -1,6 +1,7 @@
 // ─── Agent 1: Fractal Momentum Sentinel ───
 // High temperature, aggressive, momentum-chasing. Detects fractal patterns & trend acceleration.
 
+import { shorten } from '../analysis/market-facts.ts';
 import { BaseAgent } from './base-agent.ts';
 import type { TradingDecision } from '../types/index.ts';
 import { normalizeDecision } from '../trading/decision-utils.ts';
@@ -1251,7 +1252,7 @@ Evolution Hard Constraints:
   minConfidenceForTrade=${(hcMinConf * 100).toFixed(0)}%
 
 Market Context (abridged):
-${marketContext.slice(0, 1200)}${otherAgentsSummary}${historyNote}
+${shorten(marketContext, 1200)}${otherAgentsSummary}${historyNote}
 
 TASK: Review this agent's decision for logical consistency AND behavioral biases.
 
@@ -1398,7 +1399,7 @@ OUTPUT — ONLY valid JSON:
 Entry Thesis: "${thesis}"
 
 Market Context (abridged):
-${marketStateDesc.slice(0, 1500)}
+${shorten(marketStateDesc, 1500)}
 
 Sub-Agent Thoughts:
 ${agentSummary}
@@ -1514,7 +1515,7 @@ Unrealized PnL: ${pnlPct.toFixed(2)}%
 Original Entry Thesis: "${pos.entryThesis}"
 
 Current Market Context (abridged):
-${marketStateDesc.slice(0, 1200)}
+${shorten(marketStateDesc, 1200)}
 
 Is this thesis STILL valid? Has the market changed in a way that invalidates the original reasoning?`,
             },
@@ -1608,7 +1609,7 @@ PnL: ${unrealizedPnlPct.toFixed(2)}%
 Close Rationale: "${closeRationale}"
 
 Market Context (abridged):
-${marketStateDesc.slice(0, 1200)}
+${shorten(marketStateDesc, 1200)}
 
 Sub-Agent Thoughts:
 ${agentSummary}

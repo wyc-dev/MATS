@@ -1,27 +1,22 @@
-version: '3.8'
+# First write one line into a file named .env beside this one:
+#   MATS_API_TOKEN=a-long-random-text
+# Then: docker compose up -d, open http://localhost:3456 and give that text.
 
 services:
-  amacrf:
+  mats:
     build: .
-    container_name: amacrf
-    ports:
-      - "3456:3456"
-    environment:
-      - NODE_ENV=production
-      - OLLAMA_BASE_URL=http://host.docker.internal:11434
-      - LOG_LEVEL=info
-      - DECISION_INTERVAL_MS=300000
-    volumes:
-      # Mount evolution data for persistence across restarts
-      - ./data:/app/data
-      # Mount .env for live config
-      - ./.env:/app/.env:ro
+    container_name: mats
     restart: unless-stopped
+    ports:
+      # This computer only. Without "127.0.0.1:" your whole network could reach it.
+      - "127.0.0.1:3456:3456"
+    environment:
+      API_HOST: 0.0.0.0
+      MATS_API_TOKEN: ${MATS_API_TOKEN:?write MATS_API_TOKEN=a-long-random-text into the file .env first}
+      OLLAMA_BASE_URL: http://host.docker.internal:11434
+      # What the dashboard saves, your trades included, stays in ./data.
+      MATS_ENV_FILE: /app/data/.env
+    volumes:
+      - ./data:/app/data
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3456/api/status"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 30s

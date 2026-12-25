@@ -1,0 +1,161 @@
+// ─── HTTP routes for connecting an AI ───
+// Everything the "Connect an AI" window needs. The rule behind all of it:
+// the screen may only say what was checked.
+
+import {
+  getCliLoginManager,
+  getLLMRouter,
+  isValidProviderType,
+  saveProviderApiKey,
+  type LLMProviderType,
+} from './index.ts';
+import { canInstall } from './cli-install.ts';
+import { CliLoginManager } from './cli-login.ts';
+import type { ProviderStatus } from './provider.ts';
+
+export interface JsonReply {
+  status: number;
+  body: Record<string, unknown>;
+}
+
+const KEY_NAMES: Partial<Record<LLMProviderType, string>> = {
+  openai: 'OPENAI_API_KEY',
+  anthropic: 'ANTHROPIC_API_KEY',
+  gemini: 'GEMINI_API_KEY',
+  ollama: 'OLLAMA_API_KEY',
+};
+
+const ok = (body: Record<string, unknown> = {}): JsonReply => ({ status: 200, body: { success: true, ...body } });
+const refuse = (status: number, code: string, error: string): JsonReply => ({
+  status,
+  body: { success: false, code, error },
+});
+
+function overview(providers: ProviderStatus[]): Record<string, unknown> {
+  const router = getLLMRouter();
+  const defaultProvider = router.getDefaultProvider();
+  return {
+    defaultProvider,
+    defaultModel: router.getDefaultModelForProvider(defaultProvider),
+    chosenByUser: router.hasUserChoice(),
+    providers: providers.map((p) => ({ ...p, canInstall: canInstall(p.id) })),
+    telemetry: router.getTelemetry(),
+  };
+}
+
+const textField = (body: Record<string, unknown>, name: string): string | null | undefined => {
+  const value = body[name];
+  if (value === undefined) return undefined;
+  return typeof value === 'string' && !/[\r\n]/.test(value) ? value.trim() : null;
+};
+
+/** Returns null when the path is not one of ours. */
+export async function handleProviderRoute(
+  method: string,
+  pathname: string,
+  query: URLSearchParams,
+  readBody: () => Promise<Record<string, unknown> | null>,
+): Promise<JsonReply | 'answered' | null> {
+  if (pathname !== '/api/providers' && !pathname.startsWith('/api/providers/')) return null;
+  const router = getLLMRouter();
+  const action = pathname.slice('/api/providers'.length);
+
+  if (method === 'GET') {
+    if (action === '') {
+      return { status: 200, body: overview(await router.getProviderStatusesQuickly()) };
+    }
+    const id = query.get('provider');
+    if (!isValidProviderType(id)) return refuse(400, 'bad_provider', 'Invalid provider ID');
+    if (action === '/models') return ok({ models: await router.listModelsFor(id) });
+    if (action === '/login') return ok({ login: getCliLoginManager().get(id) });
+    return refuse(404, 'not_found', 'Unknown provider route');
+  }
+  if (method !== 'POST') return refuse(405, 'bad_method', 'Use GET or POST');
+
+  const body = await readBody();
+  if (body === null) return 'answered';
+  const id = body['provider'];
+  if (!isValidProviderType(id)) return refuse(400, 'bad_provider', 'Invalid provider ID');
+
+  switch (action) {
+    case '/default': {
+      const model = textField(body, 'defaultModel');
+      if (model === null) return refuse(400, 'bad_model', 'Invalid defaultModel');
+      router.setDefaultProvider(id, model);
+      return ok({ defaultProvider: id, defaultModel: router.getDefaultModelForProvider(id) });
+    }
+
+    case '/check': {
+      router.forgetProvider(id);
+      return ok({ status: await router.checkProvider(id) });
+    }
+
+    case '/test': {
+      const result = await router.testProvider(id);
+      return { status: 200, body: { success: result.ok, ...result } };
+    }
+
+    case '/configure':
+      return configure(id, body);
+
+    case '/login': {
+      if (!CliLoginManager.supports(id)) return refuse(400, 'needs_key', `${id} is connected with a key, not a sign-in`);
+      return ok({ login: getCliLoginManager().start(id) });
+    }
+
+    case '/login/cancel':
+      return ok({ login: getCliLoginManager().cancel(id) });
+
+    case '/login/code': {
+      const code = textField(body, 'code');
+      if (!code || !getCliLoginManager().submitCode(id, code)) {
+        return refuse(400, 'bad_code', 'This sign-in is not waiting for a code');
+      }
+      return ok({ login: getCliLoginManager().get(id) });
+    }
+
+    default:
+      return refuse(404, 'not_found', 'Unknown provider route');
+  }
+}
+
+async function configure(id: LLMProviderType, body: Record<string, unknown>): Promise<JsonReply> {
+  const router = getLLMRouter();
+  const apiKey = textField(body, 'apiKey');
+  const baseUrl = textField(body, 'baseUrl');
+  const model = textField(body, 'defaultModel');
+
+  const keyName = KEY_NAMES[id];
+  if (apiKey !== undefined) {
+    if (!keyName) return refuse(400, 'needs_login', `${id} is connected with a sign-in, not a key`);
+    if (apiKey === null || apiKey.startsWith('!')) return refuse(400, 'bad_key', 'This is not a key');
+  }
+  if (model === null || model === '') return refuse(400, 'bad_model', 'Invalid defaultModel');
+
+  let address: string | undefined;
+  if (baseUrl !== undefined) {
+    if (id !== 'ollama' && id !== 'openai') return refuse(400, 'bad_url', 'Only ollama and openai have an address');
+    try {
+      const url = new URL(baseUrl ?? '');
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('protocol');
+      address = url.toString();
+    } catch {
+      return refuse(400, 'bad_url', 'The address must start with http:// or https://');
+    }
+  }
+
+  if (address !== undefined && (id === 'ollama' || id === 'openai')) router.setProviderBaseUrl(id, address);
+
+  if (apiKey !== undefined && apiKey !== null && keyName) {
+    // Ask the provider first: a key that it refuses is never saved.
+    if (apiKey !== '' && id !== 'ollama') {
+      const verdict = await router.verifyKeyFor(id, apiKey);
+      if (verdict.state === 'key_rejected') return refuse(400, 'key_rejected', verdict.detail);
+    }
+    saveProviderApiKey(keyName, apiKey, true);
+  }
+  if (model !== undefined) router.setProviderDefaultModel(id, model);
+
+  router.forgetProvider(id);
+  return ok({ status: await router.checkProvider(id) });
+}

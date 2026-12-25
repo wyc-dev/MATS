@@ -3,10 +3,12 @@
 
 import { config } from './config/index.ts';
 import { rootLogger, createLogger } from './observability/logger.ts';
-import { registerShutdownHandler, isShuttingDown } from './utils/shutdown.ts';
+import { gracefulShutdown, isShuttingDown, registerShutdownHandler, setupShutdownHandlers } from './utils/shutdown.ts';
+import { portIsFree } from './utils/port.ts';
 import { hlRateLimitedFetch } from './utils/hl-global-limiter.ts';
 import { AsyncKeyedLock, AsyncMutex, atomicWriteFileSafe } from './utils/concurrency.ts';
 import { withTimeout } from './utils/with-timeout.ts';
+import { describeMarket, describeMarkets, measureMarket, type ExchangeFacts } from './analysis/market-facts.ts';
 import { SupabaseAnalysisWriter } from './services/supabase-writer.ts';
 import { buildAssetAnalysis } from './services/analysis-matrix.ts';
 import { attachExecutionToAnalyses, attachAuditExecutionToAnalyses } from './services/execution-metadata.ts';
@@ -24,7 +26,7 @@ import {
   normalizePositionSide,
 } from './analysis/exit-gates.ts';
 import { judgeCloseTrend, shouldHoldCloseFromSentinel, CLOSE_TREND_SENTINEL_ENABLED } from './analysis/close-trend-sentinel.ts';
-import type { AssetAnalysis, EdgeReport, ExecutionReport as AnalysisExecutionReport } from './types/index.ts';
+import type { AllSymbolEntry, AssetAnalysis, EdgeReport, ExecutionReport as AnalysisExecutionReport } from './types/index.ts';
 import {
   computeEdgeReport, realizedStats,
   ExecutionTracker as EdgeExecutionTracker, StabilityMonitor,
@@ -61,6 +63,7 @@ import { CausalReasoner } from './evolution/causal-reasoner.ts';
 import { ComponentAttributionStore, normalizeTradeSide } from './evolution/component-attribution.ts';
 import { MetaLearner, deriveAssetMetadata } from './evolution/meta-learner.ts';
 import { initializeLLM, getActiveProviderType, getLLMRouter } from './llm/index.ts';
+import { PlainWords } from './llm/plain-words.ts';
 import { getActiveProvider } from './llm/index.ts';
 import { getAgentModel } from './agents/agent-models.ts';
 // v2.0.869(主神 binance-websocket 剷除):MarketStateAggregator 搬去 market-state.ts——
@@ -115,7 +118,7 @@ import {
   buildMarketDescriptionText,
 } from './runtime/portfolio-presenter.ts';
 export type { PnlSeries };
-import { safeLeverage } from './trading/position-utils.ts';
+import { safeLeverage, setFirstStops } from './trading/position-utils.ts';
 import { PaperTradingEngine, type ExecutionReport } from './trading/paper-engine.ts';
 import { EvolutionOrchestrator } from './evolution/index.ts';
 import { encodeEpisodeFeatures } from './evolution/episode-vector-memory.ts';
@@ -124,7 +127,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { FractalMomentumSentinel, OnChainWhisperer, OLRSentimentAnalyst, IndependentRiskAuditor, NewsReporter, SkepticsAgent } from './agents/agents.ts';
 import { MetaAgent } from './agents/meta-agent.ts';
-import { APIServer } from './api-server.ts';
+import { APIServer, type AccountView } from './api-server.ts';
+import { dataPath } from './config/data-dir.ts';
+import { saveEnvValues } from './config/env-file.ts';
+import { AccountDesk } from './trading/account-desk.ts';
+import { RealMoneyGuard, type RealStop } from './trading/real-money-guard.ts';
+import { SlowTrend, TREND_LEVERAGE, TREND_STOP, TREND_TARGET } from './strategy/slow-trend.ts';
 import { getAllAgentModels, getAvailableModels } from './agents/agent-models.ts';
 import { BacktestEngine, type BacktestProgress } from './backtest/index.ts';
 import { MarketAgent } from './market-agent/index.ts';
@@ -147,7 +155,7 @@ import { PlanckChaosEngine } from './analysis/planck-chaos.ts';
 import { SystemGuard } from './system-guard/index.ts';
 import { ExecutionTracker, setStopSlipEstimator } from './trading/execution-tracker.ts';
 import { CorrelationBudget } from './risk/correlation-budget.ts';
-import { calculateFundingCost, getFeeSummary } from './trading/cost-model.ts';
+import { calculateFundingCost, getFeeSummary, takerFeeRate } from './trading/cost-model.ts';
 import { getSRZones } from './analysis/support-resistance.ts';
 import { setExecutionLensProvider, prepareExecutionLens, clearExecutionLens, type ExecutionLensData, getATR } from './analysis/atr.ts';
 import { summarizeKlines } from './analysis/kline-structure.ts';
@@ -160,6 +168,7 @@ import {
   shouldOlrHardBlock,
   isLockProfitCloseReason,
   resolveReconcileFill,
+  type ClosingFill,
 } from './lib/trade-guards.ts';
 import { shouldExploreSell, shouldSuppressExploreBuy, resolveExplorationDirection } from './lib/exploration-direction.ts';
 import { buildCooldownEntry, shouldBlockReentry, updateCooldownOnClose, shouldBlockChaseCooldown, emptyCooldownStreakState, type CooldownStreakState, type ReentryCooldownState } from './lib/reentry-cooldown.ts';
@@ -233,6 +242,7 @@ const log = createLogger({ phase: 'system' });
  *  (system-decision closes now discounted regardless of profitability). */
 import { computeLearningWeight } from './evolution/learning-weight.ts';
 import { EventArchive } from './research/event-archive.ts';
+import { LookClock } from './utils/look-clock.ts';
 import { TailWatchdog } from './risk/tail-watchdog.ts';
 import { canOpenWithReserve } from './risk/correlation-budget.ts';
 import { shouldDiscountAntiTrend } from './risk/strong-trend-guard.ts';
@@ -401,12 +411,15 @@ class MATSSystem {
   private hyperliquidWs!: HyperliquidWebSocketManager;
   private multiWs!: MultiExchangeWebSocketManager;
   private systemGuard!: SystemGuard;
+  private accountDesk!: AccountDesk;
+  private realGuard!: RealMoneyGuard;
+  private slowTrend!: SlowTrend;
   private executionTracker!: ExecutionTracker;
   private correlationBudget!: CorrelationBudget;
   /** v2.0.58: Options data layer for Stocks/Indices trading */
   private optionsDataManager = getOptionsDataManager();
 
-  private decisionTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly clock = new LookClock((look) => void this.runDecisionCycle(look));
   private cycleIntervalMs: number = config.system.decisionIntervalMs;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private restPollTimer: ReturnType<typeof setInterval> | null = null;
@@ -460,6 +473,7 @@ class MATSSystem {
   private recentMarketConditions: Array<{ cycle: number; regime: string; volatility: number; price: number }> = [];
   private totalCycles = 0;
   private cycleInProgress = false;
+  private cycleStartedAt: number | null = null;
   private readonly decisionCycleMutex = new AsyncMutex();
   private readonly symbolTradeLock = new AsyncKeyedLock();
   private lastCycleDuration = 0;
@@ -608,6 +622,10 @@ class MATSSystem {
   private lastTradeTimes = new Map<string, number>();
   /** 每 cycle 由 reviewMarketPairs 產生嘅 edge 提示(注入 agents context——檢討→Fix 迴路, 主神 2026-09-11「唔好淨係檢討, 要 fix」) */
   private edgeHints: string[] = [];
+  /** Markets without a trade for three days. That is no sign of a chance, so they are kept apart. */
+  private idleHints: string[] = [];
+  /** What the exchange says about each market, as of the current look. */
+  private readonly exchangeFacts = new Map<string, ExchangeFacts>();
   /** v2.0.831: Per-cycle ATR cache — pre-fetched at cycle start so vol-gate
    *  and entry-gate don't need to make synchronous HL API calls (which timeout
    *  under rate-limiter pressure). Key = normalized symbol, value = ATR (absolute). */
@@ -1142,6 +1160,8 @@ class MATSSystem {
   private lastBacktestResult: import('./backtest/index.ts').BacktestResult | null = null;
   private backtestProgress: BacktestProgress | null = null;
   private paused = false;
+  /** False until the user has pressed Start for the first time. */
+  private everStarted = false;
   /** v2.0.29: Symbols that have legacy positions from the *other* trade mode.
    *  When switching paper→real, paper positions become legacy — they stay open
    *  and are managed (SL/TP, per-symbol consensus, price updates) until they
@@ -1526,7 +1546,13 @@ class MATSSystem {
       ae.setNaEmbeddingProvider(this.naEngine);
       // Wire real-time progress updates to API
       this.hacpEngine.setProgressCallback((progress) => {
-        this.cycleProgress = progress;
+        // Each report names only the agent that changed and calls everybody else "waiting".
+        // Keep what this look already showed, or agents at work would look idle.
+        const before = new Map(this.cycleProgress?.agentProgress.map((a) => [a.agentRole, a]));
+        this.cycleProgress = {
+          ...progress,
+          agentProgress: progress.agentProgress.map((a) => (a.status === 'waiting' ? (before.get(a.agentRole) ?? a) : a)),
+        };
         this.pushToAPI();
       });
       log.info('✓ HACP engine ready');
@@ -1592,6 +1618,25 @@ class MATSSystem {
         this.portfolio,
         this.riskEngine,
         this.paperEngine,
+      );
+      this.accountDesk = new AccountDesk(this.tradingManager, () => this.cachedExchangeBalance?.total ?? null);
+      this.realGuard = new RealMoneyGuard(dataPath('evolution', 'real-money.json'), {
+        dailyLossPct: config.paper.dailyLossLimitPct,
+        fallPct: config.paper.maxDrawdownPct,
+      });
+      this.tradingManager.setRealMoneyGuard(this.realGuard);
+      this.slowTrend = new SlowTrend(
+        {
+          closes: (symbol) => this.dailyCloses(symbol),
+          neverShort: async (symbol) => ['stocks', 'indices'].includes((await this.listingOf(symbol))?.category ?? 'stocks'),
+          sideOf: (symbol) => {
+            const position = this.portfolio.getPosition(symbol);
+            return position ? (isSellSide(position.side) ? 'sell' : 'buy') : null;
+          },
+          open: (symbol, side, size, thesis) => this.openByRule(symbol, side, size, thesis),
+          close: (symbol, thesis) => this.closeTrade(symbol, thesis, 'trend_turned'),
+        },
+        dataPath('evolution', 'slow-trend.json'),
       );
       // P81: per-symbol MAE p95 provider（PAEL 分佈——SL floor 校準）
       this.tradingManager.setMaeMfeP95Provider((symbol) => {
@@ -1835,8 +1880,7 @@ class MATSSystem {
       this.analysisWriter = new SupabaseAnalysisWriter();
       log.info(`Analysis mode: ${this.analysisMode ? 'ON (write to DB, no orders)' : 'OFF (execute orders)'}`);
       this.apiServer.setShutdownHandler(() => {
-        log.info('Shutdown handler called from API');
-        void this.stop();
+        void gracefulShutdown('the power button');
       });
       this.apiServer.setDailyPnlProvider(() => this.computeDailyPnl());
       this.apiServer.setProfitabilityProvider(() => {
@@ -1863,9 +1907,11 @@ class MATSSystem {
       });
       this.apiServer.setTriggerCycleHandler(() => {
         log.info('Manual cycle trigger from API');
-        if (!this.cycleInProgress && !isShuttingDown() && !this.paused) {
-          void this.runDecisionCycle();
-        }
+        if (isShuttingDown()) return { success: false, code: 'shutting_down' };
+        if (this.paused) return { success: false, code: 'paused' };
+        if (this.cycleInProgress) return { success: false, code: 'busy' };
+        this.startCycleWhenFree();
+        return { success: true };
       });
       this.apiServer.setBacktestHandler((params) => {
         log.info(`Backtest triggered from API: ${params.years}yr ${params.symbol}${params.interval ? ` ${params.interval}` : ''}${params.model ? ` model=${params.model}` : ''}${params.reverse ? ' REVERSE' : ''}`);
@@ -2058,7 +2104,7 @@ Respond ONLY with JSON:
             ],
             temperature: 0.2,
             model: getAgentModel('terminal_agent'),
-            timeoutMs: 30_000,
+            timeoutMs: 90_000,
           });
 
           // Parse response
@@ -2111,80 +2157,61 @@ Respond ONLY with JSON:
 
       // Wire up Market Agent API handlers
       this.apiServer.setMarketAgentSetTradeModeHandler(async (mode) => {
-        log.info(`Market Agent: trade mode → ${mode}`);
         const previousMode = this.tradingManager.getTradeMode();
+        if (mode === previousMode) return { success: true };
+        const { walletAddress, privateKey } = this.tradingManager.getHyperliquidAccount();
+        if (mode === 'real' && (!walletAddress || !privateKey)) {
+          return { success: false, code: 'needs_account', error: 'Connect a Hyperliquid account first' };
+        }
+        log.info(`Market Agent: trade mode → ${mode}`);
         this.marketAgent.setTradeMode(mode);
         this.tradingManager.setTradeMode(mode);
+        this.slowTrend.forget();
+        if (mode === 'real') this.realGuard.begin();
 
         // v2.0.29: Mark existing positions as legacy so they continue to be
         // managed (SL/TP, per-symbol consensus, price updates) until they
         // naturally close. We don't force-close positions when switching modes.
-        if (previousMode !== mode) {
-          const openSymbols = this.portfolio.getOpenSymbols();
-          for (const sym of openSymbols) {
-            this.legacyPositionModes.set(sym, previousMode);
-            log.info(`📋 Legacy position marked: ${sym} (originated in ${previousMode} mode, will be managed until closed)`);
-          }
+        for (const sym of this.portfolio.getOpenSymbols()) {
+          this.legacyPositionModes.set(sym, previousMode);
+          log.info(`📋 Legacy position marked: ${sym} (originated in ${previousMode} mode, will be managed until closed)`);
         }
 
-        if (mode === 'real') {
-          // Clear cached exchange balance so UI immediately shows '--'
-          // until we successfully fetch the real HL balance.
-          this.cachedExchangeBalance = null;
-          this.cachedExchangePositions = null;
-          this.cachedHLFills = [];
+        // Until the exchange has answered, the screen shows no amount at all
+        // instead of the amount of the other mode.
+        this.cachedExchangeBalance = null;
+        this.cachedExchangePositions = null;
+        this.cachedHLFills = [];
+        this.pushToAPI();
+        if (mode === 'paper') return { success: true };
 
-          // Immediately push to UI so balance/equity show '--'
+        this.hyperliquidWs.setWalletAddress(walletAddress);
+        log.info('📡 HL WS wallet address set for user-level feeds');
+        void this.loadRealAccount('switched to real').then(() => {
           this.pushToAPI();
-
-          const hlWallet = config.realTrading.hyperliquidWalletAddress;
-          const hlPrivKey = config.realTrading.hyperliquidPrivateKey;
-
-          if (!hlWallet || hlWallet.trim().length === 0 || !hlPrivKey || hlPrivKey.trim().length === 0) {
-            log.error('❌ Real mode enabled but HYPERLIQUID_WALLET_ADDRESS or HYPERLIQUID_PRIVATE_KEY is empty in .env. Balance/Equity will show "--" until configured. Fill them in .env and restart the system.');
-            return;
-          }
-
-          // Set HL WS wallet address for user-level feeds
-          this.hyperliquidWs.setWalletAddress(hlWallet.trim());
-          log.info('📡 HL WS wallet address set for user-level feeds');
-
-          // Immediately fetch real balance + positions + fills
-          try {
-            this.cachedExchangeBalance = await this.tradingManager.getBalance();
-            this.cachedHLFills = await this.tradingManager.getRecentFills(20);
-            this.cachedExchangePositions = (await this.tradingManager.getPositions()).map(p => ({
-              symbol: p.symbol,
-              side: p.side,
-              quantity: p.quantity,
-              averageEntryPrice: p.averageEntryPrice,
-              currentPrice: p.currentPrice,
-              unrealizedPnl: p.unrealizedPnl,
-              leverage: p.leverage ?? 1,
-              openedAt: p.openedAt,
-            }));
-            for (const p of this.cachedExchangePositions) { this.lastKnownLeverage.set(p.symbol.replace(/^xyz:/i, '').toLowerCase(), p.leverage ?? 1); }
-            log.info(`💰 Real HL balance fetched: $${this.cachedExchangeBalance.total.toFixed(2)} | ${this.cachedExchangePositions.length} positions | ${this.cachedHLFills.length} recent fills`);
-          } catch (err) {
-            log.error(`❌ Failed to fetch real HL balance: ${err instanceof Error ? err.message : String(err)}. Will retry next cycle.`);
-          }
-
-          // Push updated data to UI
-          this.pushToAPI();
-
-          // Trigger an immediate decision cycle so agents can act on real data
-          log.info('🔄 Triggering immediate decision cycle after real mode switch...');
-          this.runDecisionCycle().catch((err: Error) => {
-            log.error(`Post-real-mode-switch cycle failed: ${err.message}`);
-          });
-        } else {
-          // Switching back to paper mode — clear real exchange cache
-          this.cachedExchangeBalance = null;
-          this.cachedExchangePositions = null;
-          this.cachedHLFills = [];
-          this.pushToAPI();
-        }
+          this.startCycleWhenFree();
+        });
+        return { success: true };
       });
+
+      this.apiServer.setAccountHandlers(this.accountDesk);
+      this.apiServer.setWayHandlers(
+        async (way) => {
+          if (way === this.marketAgent.getWay() && this.marketAgent.getConfig().way) return { success: true };
+          if (this.portfolio.getOpenSymbols().length > 0) return { success: false, code: 'open_trades', error: 'Close the open trades first' };
+          this.marketAgent.setWay(way);
+          this.slowTrend.forget();
+          this.pushToAPI();
+          return { success: true };
+        },
+        (risk) => {
+          this.marketAgent.setRisk(risk);
+          const { maxPortionPct } = this.marketAgent.getConfig();
+          this.paperEngine.setMaxPortionPct(maxPortionPct);
+          this.tradingManager.setMaxPortionPct(maxPortionPct);
+          this.pushToAPI();
+        },
+      );
       this.apiServer.setMarketAgentSetExchangeHandler(async (exchange) => {
         log.info(`Market Agent: exchange → ${exchange}`);
         this.marketAgent.setExchange(exchange);
@@ -2232,16 +2259,7 @@ Respond ONLY with JSON:
         log.info(`Cycle period → ${minutes}m (${ms}ms)`);
         this.cycleIntervalMs = ms;
         this.marketAgent.setCyclePeriodMinutes(minutes);
-        // Restart the decision timer with the new interval
-        if (this.decisionTimer) {
-          clearInterval(this.decisionTimer);
-          this.decisionTimer = null;
-        }
-        this.decisionTimer = setInterval(() => {
-          if (!isShuttingDown()) {
-            void this.runDecisionCycle();
-          }
-        }, ms);
+        this.clock.start(ms);
         this.pushToAPI();
       });
 
@@ -2254,6 +2272,9 @@ Respond ONLY with JSON:
       });
 
       // Terminal Agent — user input → LLM integration → Root Command Prompt
+      const plainWords = new PlainWords((request) => getActiveProvider().chat(request));
+      this.apiServer.setPlainWordsHandler((notes, language) => plainWords.explain(notes, language, getAgentModel('terminal_agent')));
+
       this.apiServer.setTerminalAgentInputHandler(async (input: string, currentPrompt: string) => {
         try {
           const provider = getActiveProvider();
@@ -2266,13 +2287,13 @@ Before responding to user input, you MUST first check the current system state: 
 CRITICAL RULE: You must NEVER write ambiguous or incomplete instructions into the Root Command Prompt. When the user's input lacks specificity (e.g. "only trade on Monday" without timezone, exact hours, or session definition), you MUST ask clarifying questions FIRST. Only write to the Root Command Prompt when the instruction is fully concrete and unambiguous.
 
 CONFIG REJECTION: Root Command Prompt only accepts BEHAVIORAL directives (decision style, trading bias, time/condition rules, execution preferences). It does NOT accept config-level settings. If the user's input involves any of these, REJECT it and tell them to use Trading Setup instead:
-- Position size (e.g. "set position size to 20%") → reject: "Adjust in Trading Setup"
-- Leverage (e.g. "set leverage to 15x") → reject: "Adjust in Trading Setup"
-- Max portion (e.g. "max portion 50%") → reject: "Adjust in Trading Setup"
-- Cycle period (e.g. "change cycle to 3 minutes") → reject: "Adjust in Trading Setup"
-- Trade mode (e.g. "switch to real trading") → reject: "Adjust in Trading Setup"
-- Asset type (e.g. "trade stocks only") → reject: "Adjust in Trading Setup"
-Do NOT write these to the Root Command Prompt. Instead, respond in the Side Guide: "This is a config setting — please adjust it in Trading Setup above."
+- Position size (e.g. "set position size to 20%") → reject
+- Leverage (e.g. "set leverage to 15x") → reject
+- Max portion (e.g. "max portion 50%") → reject
+- Cycle period (e.g. "change cycle to 3 minutes") → reject
+- Trade mode (e.g. "switch to real trading") → reject
+- Asset type (e.g. "trade stocks only") → reject
+Do NOT write these to the Root Command Prompt. Instead, respond in the Side Guide: "This is a setting — change it with the sliders under your account balance." (the trade mode: with the switch beside the balance; the asset type: in the market list)
 
 CONTENT FILTER: The Root Command Prompt must contain ONLY trading directives — rules that directly affect how the system trades. Before writing any line to the Root Command Prompt, ask yourself: "Does this line tell the trading system HOW to make a trading decision?" If the answer is NO, do NOT write it. Specifically:
 - NEVER write UI state notes (e.g. "Clear Prompt button always visible", "Root Command Prompt currently empty", "Button resets prompt when used"). These are NOT trading directives.
@@ -2292,7 +2313,7 @@ Output format — two sections separated by a line containing only "---":
      GOOD: "? Which timezone? (e.g. GMT, HKT, ET)"
      GOOD: "? Full 24 hours or specific hours?"
      GOOD: "? Open new positions only, or also close existing ones?"
-   - OR config rejection notices — tell the user to adjust config settings in Trading Setup.
+   - OR config rejection notices — tell the user where on the page to change it (see CONFIG REJECTION).
    - OR confirmation if everything is clear — one line summary of what was integrated.
    - OR if the input was non-trading (questions, UI feedback, etc.), respond to the user here.
    This section is for user interaction, NOT instructions for the trading system.
@@ -2308,6 +2329,7 @@ Rules:
 8. Preserve all valid prior instructions that are not contradicted.
 9. Do NOT invent trading rules the user hasn't stated.
 10. No JSON, no markdown fences, no commentary outside the two sections.
+11. Write both sections in the language of the user's new input. The Side Guide is read by someone who may never have traded: plain, short, friendly words, no trading jargon, never the names "Root Command Prompt" or "Side Guide" inside the text.
 
 Current Root Command Prompt:
 ${currentPrompt || '(empty — this is the first input)'}`;
@@ -2319,7 +2341,7 @@ ${currentPrompt || '(empty — this is the first input)'}`;
             ],
             temperature: 0.3,
             model: getAgentModel('terminal_agent'),
-            timeoutMs: 30_000,
+            timeoutMs: 90_000,
           });
 
           const updatedPrompt = response.content.trim();
@@ -2359,7 +2381,7 @@ ${currentPrompt || '(empty — this is the first input)'}`;
                 ],
                 temperature: 0.2,
                 model: getAgentModel('terminal_agent'),
-                timeoutMs: 15_000,
+                timeoutMs: 90_000,
               });
               const condensed = condenseResponse.content.trim();
               if (condensed.length <= MAX_PROMPT_CHARS) {
@@ -2581,6 +2603,8 @@ ${currentPrompt || '(empty — this is the first input)'}`;
         // Also unpause if the system was paused
         if (this.paused) {
           this.paused = false;
+          this.everStarted = true;
+          this.saveRunState();
           log.info('▶️ System unpaused — trading will resume on next cycle');
         }
         this.pushToAPI();
@@ -2610,48 +2634,24 @@ ${currentPrompt || '(empty — this is the first input)'}`;
       });
 
       this.apiServer.setUpdateEnvSettingsHandler(async (settings: Record<string, string>) => {
-        try {
-          // Security: never allow HTTP clients to overwrite secrets, wallet keys,
-          // service tokens, or inject !command directives into .env.
-          const ALLOWED_ENV_KEYS = new Set([
-            'OLLAMA_PLAN',
-            'TELEGRAM_CHAT_ID',
-          ]);
-          const envPath = path.join(process.cwd(), '.env');
-          let envContent = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf-8') : '';
-          for (const [rawKey, value] of Object.entries(settings)) {
-            if (typeof value !== 'string') continue;
-            // Skip if value is masked (contains ••••) — means user didn't change it
-            if (value.includes('••••')) continue;
-            // ALLOWLIST + KEY SAFE: reject unknown keys or regex-metachar keys
-            if (!ALLOWED_ENV_KEYS.has(rawKey) || !/^[A-Z0-9_]+$/.test(rawKey)) {
-              log.warn(`[settings] rejected env key ${JSON.stringify(rawKey)} (not in allowlist / invalid)`);
-              continue;
-            }
-            // VALUE SAFE: reject newlines (multi-line .env injection) and !command prefixes
-            if (/[\r\n]/.test(value) || value.trimStart().startsWith('!')) {
-              log.warn(`[settings] rejected ${rawKey} value (newline or !command forbidden)`);
-              continue;
-            }
-            const key = rawKey;
-            // Update or add the env var (key is validated [A-Z0-9_] → regex-safe)
-            const regex = new RegExp(`^${key}=.*$`, 'm');
-            if (regex.test(envContent)) {
-              envContent = envContent.replace(regex, `${key}=${value}`);
-            } else {
-              envContent += `\n${key}=${value}`;
-            }
-            // Also update process.env so the change takes effect immediately
-            process.env[key] = value;
-          }
-          fs.writeFileSync(envPath, envContent, 'utf-8');
-          log.info('⚙️ Env settings updated from UI Settings modal');
-          return { success: true };
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          log.error(`Failed to update env settings: ${msg}`);
-          return { success: false, error: msg };
+        // The wallet key and the AI keys have their own routes, which test the key first.
+        const EDITABLE = new Set([
+          'OLLAMA_PLAN', 'TELEGRAM_CHAT_ID', 'TELEGRAM_BOT_API', 'MASSIVE_API_KEY', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY',
+        ]);
+        // A masked value comes back unchanged when the user did not touch the field.
+        const wanted = Object.entries(settings).filter(([, value]) => typeof value === 'string' && !value.includes('••••'));
+        const refused = wanted.filter(([key]) => !EDITABLE.has(key)).map(([key]) => key);
+        if (refused.length > 0) {
+          return { success: false, code: 'not_editable', error: `Cannot be changed here: ${refused.join(', ')}. Nothing was saved.` };
         }
+        try {
+          saveEnvValues(Object.fromEntries(wanted));
+        } catch (err) {
+          return { success: false, code: 'bad_value', error: `${err instanceof Error ? err.message : String(err)}. Nothing was saved.` };
+        }
+        if (wanted.some(([key]) => key.startsWith('SUPABASE_'))) this.analysisWriter?.reconfigure();
+        log.info(`⚙️ Settings saved: ${wanted.map(([key]) => key).join(', ') || 'nothing changed'}`);
+        return { success: true };
       });
 
       // v2.0.30: Manual position close handler
@@ -2829,15 +2829,25 @@ ${currentPrompt || '(empty — this is the first input)'}`;
 
       this.apiServer.setPauseHandler(() => {
         this.paused = true;
+        this.saveRunState();
         // P81-fix: log 文字更準確——RBC 已被 OLR+Shadow 取代——「learning engines continue」
         // 即係學習引擎（OLR/Shadow）繼續學市況——agents/trading 已完全暫停
         log.info('⏸️ System PAUSED — learning engines (OLR/Shadow) continue, all agents/trading halted');
         this.pushToAPI();
       });
       this.apiServer.setResumeHandler(() => {
+        // Pressing Start after a deep fall means: go on, and count from here.
+        if (this.lossStop() === 'fall') {
+          if (this.tradingManager.getTradeMode() === 'real') this.realGuard.begin();
+          else this.portfolio.clearDrawdown();
+        }
         this.paused = false;
+        this.everStarted = true;
+        this.saveRunState();
         log.info('▶️ System RESUMED — normal operation restored');
         this.pushToAPI();
+        // Start means now, not at the next tick of a clock up to ten minutes away.
+        this.startCycleWhenFree();
       });
 
       // Wire up candle data proxy — routes through backend to avoid CORS + 429
@@ -3041,7 +3051,7 @@ ${currentPrompt || '(empty — this is the first input)'}`;
                 const closeRegime = this.marketState?.getState(sym)?.regime;
                 if (closeRegime) this.portfolio.setCloseRegime(sym, closeRegime);
                 // Close the local mirror with the actual HL fill price + realized PnL
-                const closedTrade = this.portfolio.closeExchangePosition(sym, fill.price, fill.closedPnl);
+                const closedTrade = this.portfolio.closeExchangePosition(sym, fill.price, fill);
                 // (watchdog/calibration consume 已統一喺 onExchangeClosedLearning callback——避免 double)
                 // v2.0.869-P3(主神 trade 缺失調查):onFills close 路徑——
                 // 之前冇 call recordTrade——trade 唔會寫入 Supabase——UI 冇顯示!
@@ -3353,31 +3363,16 @@ ${currentPrompt || '(empty — this is the first input)'}`;
       // set HL WS wallet address + fetch real balance/positions/fills so the
       // UI shows real data from the start (not paper defaults).
       if (restoredTradeMode === 'real') {
-        const hlWallet = config.realTrading.hyperliquidWalletAddress;
-        const hlPrivKey = config.realTrading.hyperliquidPrivateKey;
-        if (hlWallet && hlWallet.trim().length > 0 && hlPrivKey && hlPrivKey.trim().length > 0) {
-          this.hyperliquidWs.setWalletAddress(hlWallet.trim());
+        const { walletAddress, privateKey } = this.tradingManager.getHyperliquidAccount();
+        if (walletAddress && privateKey) {
+          this.hyperliquidWs.setWalletAddress(walletAddress);
           log.info('📡 HL WS wallet address set for user-level feeds (restored real mode)');
-          try {
-            this.cachedExchangeBalance = await this.tradingManager.getBalance();
-            this.cachedHLFills = await this.tradingManager.getRecentFills(20);
-            this.cachedExchangePositions = (await this.tradingManager.getPositions()).map(p => ({
-              symbol: p.symbol,
-              side: p.side,
-              quantity: p.quantity,
-              averageEntryPrice: p.averageEntryPrice,
-              currentPrice: p.currentPrice,
-              unrealizedPnl: p.unrealizedPnl,
-              leverage: p.leverage ?? 1,
-              openedAt: p.openedAt,
-            }));
-            for (const p of this.cachedExchangePositions) { this.lastKnownLeverage.set(p.symbol.replace(/^xyz:/i, '').toLowerCase(), p.leverage ?? 1); }
-            log.info(`💰 Real HL balance restored: $${this.cachedExchangeBalance.total.toFixed(2)} | ${this.cachedExchangePositions.length} positions | ${this.cachedHLFills.length} recent fills`);
-          } catch (err) {
-            log.error(`❌ Failed to fetch real HL balance on startup: ${err instanceof Error ? err.message : String(err)}. Will retry next cycle.`);
-          }
+          await this.loadRealAccount('restored real mode');
         } else {
-          log.warn('⚠️ Restored trade mode is REAL but HL wallet/key not configured in .env — balance will show "--"');
+          // Real mode without a key cannot trade and would only show empty amounts.
+          log.warn('⚠️ Real trading was on, but there is no Hyperliquid key any more. Going back to practice.');
+          this.marketAgent.setTradeMode('paper');
+          this.tradingManager.setTradeMode('paper');
         }
       }
 
@@ -3428,6 +3423,7 @@ ${currentPrompt || '(empty — this is the first input)'}`;
       }, 8);
 
       // Start decision cycles
+      this.loadRunState();
       this.startDecisionCycle();
       this.startHeartbeat();
       this.startUIPush();
@@ -3499,20 +3495,165 @@ ${currentPrompt || '(empty — this is the first input)'}`;
     }
   }
 
+  /** Known only after the key was looked up in this run. */
+  private async loadRealAccount(why: string): Promise<void> {
+    try {
+      this.cachedExchangeBalance = await this.tradingManager.getBalance().catch(() => this.cachedExchangeBalance);
+      this.cachedHLFills = await this.tradingManager.getRecentFills(20);
+      this.cachedExchangePositions = (await this.tradingManager.getPositions()).map(p => ({
+        symbol: p.symbol,
+        side: p.side,
+        quantity: p.quantity,
+        averageEntryPrice: p.averageEntryPrice,
+        currentPrice: p.currentPrice,
+        unrealizedPnl: p.unrealizedPnl,
+        leverage: p.leverage ?? 1,
+        openedAt: p.openedAt,
+      }));
+      for (const p of this.cachedExchangePositions) this.lastKnownLeverage.set(p.symbol.replace(/^xyz:/i, '').toLowerCase(), p.leverage ?? 1);
+      log.info(`💰 Real HL balance (${why}): ${this.cachedExchangeBalance ? `$${this.cachedExchangeBalance.total.toFixed(2)}` : 'not available'} | ${this.cachedExchangePositions.length} positions | ${this.cachedHLFills.length} recent fills`);
+    } catch (err) {
+      log.error(`❌ Failed to fetch real HL balance (${why}): ${err instanceof Error ? err.message : String(err)}. Will retry next cycle.`);
+    }
+  }
+
   private startDecisionCycle(): void {
     // Use persisted cyclePeriodMinutes from MarketAgent config if available
     const savedMinutes = this.marketAgent?.getConfig().cyclePeriodMinutes;
-    if (savedMinutes && savedMinutes >= 1 && savedMinutes <= 10) {
+    if (savedMinutes && savedMinutes >= 1 && savedMinutes <= 60) {
       this.cycleIntervalMs = savedMinutes * 60_000;
     }
-    const intervalMs = this.cycleIntervalMs;
-    log.info(`Decision cycle set for every ${intervalMs / 1000}s`);
+    log.info(`Decision cycle set for every ${this.cycleIntervalMs / 1000}s`);
+    this.clock.start(this.cycleIntervalMs);
+  }
 
-    this.decisionTimer = setInterval(() => {
-      if (!isShuttingDown()) {
-        void this.runDecisionCycle();
-      }
-    }, intervalMs);
+  /** Begin a round now, or as soon as the one that is running has ended. */
+  private startCycleWhenFree(attempt = 0): void {
+    if (isShuttingDown() || this.paused) return;
+    if (this.decisionCycleMutex.isLocked()) {
+      if (attempt < 240) setTimeout(() => this.startCycleWhenFree(attempt + 1), 500);
+      return;
+    }
+    this.clock.start(this.cycleIntervalMs);
+    void this.runDecisionCycle();
+  }
+
+  // ── With the long trend: a weekly rule, no AI ──
+
+  private async runTrendRound(): Promise<void> {
+    this.totalCycles++;
+    const real = this.tradingManager.getTradeMode() === 'real';
+    if (real) {
+      await this.tradingManager.syncExchangePositions();
+      await this.loadRealAccount('long trend');
+      await this.tradingManager.syncSLTP();
+    }
+    if (this.paused) return;
+    const markets = this.tradingMarkets.map(normalizeSymbol);
+    // A market the user has taken off the list: its trade ends by the same rule, and none follows.
+    const leaving = this.portfolio.getOpenSymbols().map(normalizeSymbol).filter((symbol) => !markets.includes(symbol));
+    await this.slowTrend.round(markets, this.marketAgent.getTrendBoldness(), Date.now(), leaving);
+    this.persistPortfolio();
+  }
+
+  private async listingOf(symbol: string): Promise<AllSymbolEntry | null> {
+    const listed = await this.marketAgent.getAllSymbols().catch(() => []);
+    return listed.find((m) => normalizeSymbol(m.symbol) === normalizeSymbol(symbol)) ?? null;
+  }
+
+  /** The last 400 finished days. */
+  private async dailyCloses(symbol: string): Promise<number[] | null> {
+    const coin = (await this.listingOf(symbol))?.symbol;
+    if (!coin) return null;
+    const now = Date.now();
+    const answer = await MarketAgent.hlFetch({
+      type: 'candleSnapshot',
+      req: { coin, interval: '1d', startTime: now - 400 * 86_400_000, endTime: now },
+    }).catch(() => null);
+    if (!Array.isArray(answer)) return null;
+    const closes = (answer as Array<{ T: number; c: string }>).filter((c) => c.T < now).map((c) => Number(c.c));
+    return closes.length > 0 && closes.every((c) => c > 0) ? closes : null;
+  }
+
+  /** A trade by a fixed rule: size, stop and target as given, without the filters made for the AI's short trades. */
+  private async openByRule(symbol: string, side: 'buy' | 'sell', size: number, thesis: string): Promise<boolean> {
+    const price = (await this.listingOf(symbol))?.price;
+    if (!price || this.paused || isShuttingDown()) return false;
+    const decision: TradingDecision = {
+      action: side,
+      symbol,
+      positionSizePct: size,
+      entryPrice: price,
+      stopLossPct: TREND_STOP,
+      takeProfitPct: TREND_TARGET,
+      leverage: TREND_LEVERAGE,
+      exact: true,
+      rationale: thesis,
+      entryThesis: thesis,
+      urgency: 'soon',
+    };
+    return this.symbolTradeLock.run(normalizeSymbol(symbol), async () => {
+      if (this.tradingManager.getTradeMode() === 'real') return (await this.tradingManager.executeDecision(decision)).success;
+      const reports = await this.paperEngine.executeDecision(decision);
+      return reports.length > 0 && reports.every((r) => !r.error);
+    });
+  }
+
+  // ── The loss limits ──
+
+  /** Why nothing new may be opened now, or null. */
+  private lossStop(): RealStop | null {
+    if (this.tradingManager.getTradeMode() === 'real') return this.realGuard.view().stop;
+    return this.portfolio.canTrade().stop ?? null;
+  }
+
+  /** After a deep fall MATS stops by itself. Whether to go on is the user's decision. */
+  private async checkLossLimit(): Promise<void> {
+    if (this.paused) return;
+    const equity = this.cachedExchangeBalance?.total;
+    if (this.tradingManager.getTradeMode() === 'real' && equity !== undefined) {
+      await this.realGuard.check(this.tradingManager.getHyperliquidAccount().walletAddress, equity);
+    }
+    if (this.lossStop() !== 'fall') return;
+    this.paused = true;
+    this.saveRunState();
+    log.warn(`⛔ The account fell ${(config.paper.maxDrawdownPct * 100).toFixed(0)} % from its best moment: MATS has paused itself.`);
+    this.pushToAPI();
+  }
+
+  private readonly runStatePath = dataPath('evolution', 'run-state.json');
+
+  /** Remember Start and Pause, so that a restart does not begin to trade on its own. */
+  private saveRunState(): void {
+    try {
+      atomicWriteFileSafe(this.runStatePath, JSON.stringify({ paused: this.paused, everStarted: this.everStarted }));
+    } catch (err) {
+      log.warn(`Could not save the run state: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  private loadRunState(): void {
+    // MATS_START_RUNNING=true is for running without the dashboard.
+    if (process.env['MATS_START_RUNNING'] === 'true') {
+      this.everStarted = true;
+      return;
+    }
+    try {
+      const saved = JSON.parse(fs.readFileSync(this.runStatePath, 'utf-8')) as { paused?: unknown; everStarted?: unknown };
+      this.paused = saved.paused === true;
+      this.everStarted = saved.everStarted === true;
+    } catch {
+      // No file yet. Someone who already picked markets keeps what they had: running.
+      this.everStarted = this.tradingMarkets.length > 0;
+      this.paused = !this.everStarted;
+    }
+    if (this.paused) {
+      log.info(
+        this.everStarted
+          ? '⏸️ MATS was paused before the restart and stays paused. Press Start in the dashboard.'
+          : '⏸️ Waiting for you: open the dashboard, connect an AI, pick a market and press Start (or set MATS_START_RUNNING=true).',
+      );
+    }
   }
 
   private startHeartbeat(): void {
@@ -3534,10 +3675,7 @@ ${currentPrompt || '(empty — this is the first input)'}`;
   }
 
   private stopTimers(): void {
-    if (this.decisionTimer) {
-      clearInterval(this.decisionTimer);
-      this.decisionTimer = null;
-    }
+    this.clock.stop();
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
@@ -3827,6 +3965,7 @@ ${currentPrompt || '(empty — this is the first input)'}`;
               isTrendAligned: beTrendAligned,
               currentStopLoss: pos.stopLossPrice,
               entryPrice: pos.averageEntryPrice,
+              feeRate: takerFeeRate(pos.symbol),
             });
             if (beR.shouldMove && beR.newStopLoss !== null) {
               log.info(`🔒 [breakeven] ${sym} ${side.toUpperCase()} profit=${(beProfit * 100).toFixed(1)}% peak=${(bePeak * 100).toFixed(1)}% → SL 移至保本 $${beR.newStopLoss.toFixed(4)}（含雙邊手續費）`);
@@ -4431,6 +4570,7 @@ ${currentPrompt || '(empty — this is the first input)'}`;
       // v2.0.875-CYCLE-REVIEW-v5(2026-09-11, 主神「檢討要 Fix—唔好淨係檢討」): 構建 edge hints 注入 agents context
       // ①有 edge 訊號但冇倉 ②上週期賺錢資產冇倉(re-open) ③長期無成交資產(診斷)
       this.edgeHints = [];
+      this.idleHints = [];
       for (const it of items) {
         if (it.holding) continue;
         const m4 = it.momentum4hPct;
@@ -4454,7 +4594,7 @@ ${currentPrompt || '(empty — this is the first input)'}`;
         if (this.edgeHints.some((h) => h.startsWith(symU + ':'))) continue; // 已有 edge hint
         if (this.lastTradeTimes && this.lastTradeTimes.has(normalizeSymbol(it.symbol)) && (this.lastTradeTimes.get(normalizeSymbol(it.symbol)) ?? 0) > threeDaysAgo) continue;
         const momS = typeof it.momentum4hPct === 'number' && Number.isFinite(it.momentum4hPct) ? `${it.momentum4hPct >= 0 ? '+' : ''}${it.momentum4hPct.toFixed(2)}%` : 'n/a';
-        this.edgeHints.push(`${symU}: 近 3 日無成交而家冇倉(4h=${momS}, regime=${typeof it.regime === 'string' ? it.regime : '?'})——診斷有冇可開 edge, 唔好長期 hold`);
+        this.idleHints.push(`${symU}: 近 3 日無成交而家冇倉(4h=${momS}, regime=${typeof it.regime === 'string' ? it.regime : '?'})——只係提示,唔係入場訊號`);
       }
       if (this.edgeHints.length > 10) this.edgeHints = this.edgeHints.slice(0, 10);
     } catch (err) {
@@ -4502,6 +4642,11 @@ ${currentPrompt || '(empty — this is the first input)'}`;
   }
 
   private onPositionClosedLearning(trade: TradeRecord): void {
+    // A trade by the weekly rule teaches the short-term AI team nothing, and costs none of its quota.
+    if (this.marketAgent?.getWay() === 'trend') {
+      this.pushCloseSignal(trade, trade.closeReason ?? 'exchange_closed');
+      return;
+    }
     try {
       // v2.0.875-CYCLE-REVIEW: close 檢討(賺/蝕原因)→ investigation.md(dev/engineer 都行, 零決策影響)
       const closeReview = buildCloseReview(trade);
@@ -6279,9 +6424,9 @@ ${recentExamples}
   /** v2.0.875-CYCLE-REVIEW-v5: 系統檢討 edge 提示 block(agents context 注入——檢討→Fix 迴路) */
   private buildEdgeReviewBlock(): string {
     try {
-      if (!Array.isArray(this.edgeHints) || this.edgeHints.length === 0) return '';
+      if (this.edgeHints.length + this.idleHints.length === 0) return '';
       const lines = ['=== 🔍 系統檢討-EDGE 提示(每 cycle 檢討產生——有 edge 訊號/賺錢資產但未開倉, 考慮行動; 純 context——agents 判斷, gate 照行) ==='];
-      for (const h of this.edgeHints.slice(0, 10)) lines.push(`  ⚠️ ${h}`);
+      for (const h of [...this.edgeHints, ...this.idleHints].slice(0, 10)) lines.push(`  ⚠️ ${h}`);
       return lines.join('\n');
     } catch { return ''; }
   }
@@ -6599,6 +6744,36 @@ ${recentExamples}
     } catch { return ''; }
   }
 
+  /** How many trades in this market closed within the last six hours, in this direction and in the other. */
+  private recentTradesIn(symbol: string, side: 'buy' | 'sell'): { same: number; opposite: number } {
+    const since = Date.now() - 6 * 3_600_000;
+    const closed = this.tradingManager.getTradeMode() === 'real' ? this.portfolio.getClosedRealTrades() : this.paperEngine.getTrades();
+    const recent = closed.filter((t) => t.closedAt >= since && normalizeSymbol(t.symbol) === symbol);
+    const same = recent.filter((t) => t.side === side).length;
+    return { same, opposite: recent.length - same };
+  }
+
+  /** The figures the agents' instructions refer to, for every market of this look. */
+  private async buildMarketFacts(activeSymbol: string): Promise<string> {
+    const symbols = [...new Set([activeSymbol, ...this.tradingMarkets, ...this.portfolio.getOpenSymbols()].map(normalizeSymbol))];
+    const listed = (await withTimeout(this.marketAgent.getAllSymbols().catch(() => []), 8_000, 'market facts')) ?? [];
+    const lines = await Promise.all(
+      symbols.map(async (symbol) => {
+        const market = listed.find((m) => m.symbol.toLowerCase() === symbol.toLowerCase());
+        const exchange: ExchangeFacts = {
+          fundingPerHour: market?.funding ?? null,
+          spreadPct: market?.spreadPct ?? null,
+          feeRate: market?.feeRate ?? null,
+        };
+        this.exchangeFacts.set(symbol, exchange);
+        const hours = (await withTimeout(candleCache.getCandles(symbol, '1h'), 8_000, `market facts ${symbol}`)) ?? [];
+        const price = market?.price ?? hours[hours.length - 1]?.c ?? 0;
+        return describeMarket(symbol, measureMarket(hours, price, Date.now()), exchange);
+      }),
+    );
+    return describeMarkets(lines);
+  }
+
   /**
    * v2.0.863 (Phase 2): DATA QUALITY block — 數據可靠性標記。
    * 異常偵測係統計計算(σ),LLM 判斷「點用」。
@@ -6614,7 +6789,7 @@ ${recentExamples}
         fundingMean: 0.0001, fundingStd: 0.0005, // rolling stats 由 caller 提供(簡化:中性)
         volume: state.volume24h ?? 0,
         volumeMean: 0, volumeStd: 0,
-        spreadPct: state.orderBookImbalance !== undefined && state.price > 0 ? Math.abs(state.orderBookImbalance) * 0.01 : 0,
+        spreadPct: this.exchangeFacts.get(normalizeSymbol(sym))?.spreadPct ?? 0,
         lastUpdateMs: Math.max(0, Date.now() - (state.updatedAt ?? Date.now())),
       });
       this.lastQualityScore = flags.qualityScore;
@@ -7305,6 +7480,18 @@ ${recentExamples}
     }
   }
 
+  /**
+   * Every trade MATS opens by itself goes through here. A round takes minutes:
+   * when the user presses Pause or turns MATS off in the middle of it, nothing new
+   * may be opened.
+   */
+  private async openAutomaticTrade(
+    ...args: Parameters<MATSSystem['executeTrade']>
+  ): ReturnType<MATSSystem['executeTrade']> {
+    if (this.paused || isShuttingDown()) return { success: false, error: 'Paused by the user before the order was sent' };
+    return this.executeTrade(...args);
+  }
+
   private async executeTrade(
     decision: TradingDecision,
     auditGates: Array<{ gate: string; passed: boolean; reason: string }>,
@@ -7362,7 +7549,7 @@ ${recentExamples}
     // #4(2026-09-08) atomic reserve: 已持倉 effective + 待成交訂單 + 跳空 buffer ≤ budget 先准開
     // (audit#4 追補: 唔可以淨計已成交持倉——resting 限價單成交會變倉位;跳空可穿 SL)
     try {
-      const eq_ = this.portfolio.getPortfolio().totalEquity ?? 0;
+      const eq_ = (isRealMode ? this.cachedExchangeBalance?.total : this.portfolio.getPortfolio().totalEquity) ?? 0;
       const effNow = this.correlationBudget.generateReport(
         this.portfolio.getOpenSymbols().map((sym) => {
           const pos = this.portfolio.getPosition(sym);
@@ -7373,18 +7560,12 @@ ${recentExamples}
       ).effectiveExposure ?? 0;
       let openOrderNotional = 0;
       try {
-        const engine = this.tradingManager.getEngineForExchange('hyperliquid');
-        const orders = engine ? await engine.getOpenOrders() : [];
-        const markPx = this.marketState?.getState(normalizeSymbol(decision.symbol ?? ''))?.price ?? decision.entryPrice ?? 0;
-        openOrderNotional = (orders ?? []).reduce((sum: number, o: any) => {
-          // ATTACK-round: o.sz='banana'/1e999 → Number=NaN/Infinity → 污染 sum →
-          // 全部新倉永久 block DoS。每單 guard: 非 finite/負 → 0。
-          const qty = Number(o?.sz);
-          const lpx = Number(o?.limitPx);
-          const q = Number.isFinite(qty) && qty > 0 ? qty : 0;
-          const p = Number.isFinite(lpx) && lpx > 0 ? lpx : (Number.isFinite(markPx) && markPx > 0 ? markPx : 0);
-          return sum + q * p;
-        }, 0);
+        // Only orders that can open something count. Stops and targets only ever make a position smaller.
+        const orders = isRealMode ? ((await this.tradingManager.getEngineForExchange('hyperliquid')?.getOpenOrders()) ?? []) : [];
+        for (const order of orders) {
+          const notional = Number(order.sz) * Number(order.limitPx);
+          if (order.orderType === 'limit' && !order.reduceOnly && notional > 0 && Number.isFinite(notional)) openOrderNotional += notional;
+        }
       } catch { /* orders fetch fail → 保守 0(唔 block) */ }
       const newNotional = Math.max(0, (decision.positionSizePct ?? 0) * eq_);
       // gap buffer: 通用保守 0.3% of 已持倉 notional(per-symbol 精確 gap 待 P2 歷史 cache 升級)
@@ -7672,6 +7853,11 @@ ${recentExamples}
       // fix in case the position was re-imported without thesis.
       if (decision.entryThesis) {
         this.portfolio.setEntryThesis(decision.symbol, decision.entryThesis);
+      }
+      // The same stop and target a real trade would get: practice must show what real trading would do.
+      const opened = this.portfolio.getPosition(decision.symbol);
+      if (opened) {
+        setFirstStops(opened, await this.tradingManager.smartStops(decision, opened.averageEntryPrice, opened.leverage ?? 1, entryDataPayload));
       }
       // v2.0.210 (Fix 1): Cache entry-time OLR P(win) for paper trades.
       try {
@@ -8848,7 +9034,8 @@ ${recentExamples}
     } catch { return null; }
   }
 
-  private async runDecisionCycle(): Promise<void> {
+  /** `ask`: false for a round between two looks, which watches everything but asks no AI. */
+  private async runDecisionCycle(ask = true): Promise<void> {
     if (isShuttingDown()) return;
     if (seRestartRequested && !this.decisionCycleMutex.isLocked()) {
       log.info(`🔧 [system-engineer] Fix applied earlier — exiting at cycle boundary to load new code (exit 42)`);
@@ -8856,10 +9043,15 @@ ${recentExamples}
     }
     const result = await this.decisionCycleMutex.tryRunExclusive(async () => {
       this.cycleInProgress = true;
+      // Without the AI there is nothing the user should wait for.
+      this.cycleStartedAt = this.paused || !ask ? null : Date.now();
       try {
-        await this.runDecisionCycleBody();
+        await this.checkLossLimit();
+        if (this.marketAgent.getWay() === 'trend') await this.runTrendRound();
+        else await this.runDecisionCycleBody(ask);
       } finally {
         this.cycleInProgress = false;
+        this.cycleStartedAt = null;
       }
     });
     if (!result.acquired) {
@@ -8867,7 +9059,7 @@ ${recentExamples}
     }
   }
 
-  private async runDecisionCycleBody(): Promise<void> {
+  private async runDecisionCycleBody(ask: boolean): Promise<void> {
     // v2.0.875-CYCLE-REVIEW-v7(2026-09-11 debug): 開頭都 call(雙保險——L13710 尾 call 若被 early return 跳過, 頭都寫)
     try {
       this.reviewMarketPairs();
@@ -8889,7 +9081,8 @@ ${recentExamples}
     // 對已選定 asset——threshold 過期(>1 小時)先重新判斷(唔每 cycle call——慳成本)
     // fire-and-forget(非阻塞——唔影響 cycle 流程)
     try {
-      if (this.volThresholdJudge && process.env['VOL_THRESHOLD_JUDGE'] !== 'false') {
+      // Paused means paused: no question to the AI, so none of the user's quota is used.
+      if (this.volThresholdJudge && ask && !this.paused && process.env['VOL_THRESHOLD_JUDGE'] !== 'false') {
         // 收集所有已選定 asset——threshold 過期(>1h)先重新判斷
         const judgeSyms = new Set<string>();
         // v2.0.869-P4(主神 BTC vs btc 污染):全部用 normalizeSymbol 統一大小寫——
@@ -9136,7 +9329,12 @@ ${recentExamples}
       (this as any)._cycleMarketCount = this.tradingMarkets.length;
       (this as any)._cycleMarketsSnapshot = [...this.tradingMarkets];
     } else {
-      // No trading markets and no open positions — fall back to auto-select
+      // No trading markets and no open positions. Someone who removed the last
+      // market does not want another one picked for them.
+      if (process.env['MATS_START_RUNNING'] !== 'true') {
+        log.info('No market chosen — nothing to look at. Pick one in the dashboard.');
+        return;
+      }
       const selectedSymbol = await this.marketAgent.autoSelectTopPair();
       if (!selectedSymbol || !this.marketAgent.hasValidSymbol()) {
         log.warn('No trading markets, no open positions, and auto-select failed. Skipping cycle.');
@@ -9875,8 +10073,8 @@ ${recentExamples}
     // Agent track guard is kept (circuit breaker for agent failures).
 
     // ── PAUSE CHECK: If paused, skip agents/trading but keep OLR/shadow running ──
-    if (this.paused) {
-      log.info(`⏸️ System paused — OLR/shadow training complete, skipping HACP agents and trading (cycle #${this.totalCycles})`);
+    if (this.paused || !ask) {
+      log.info(`⏸️ ${this.paused ? 'Paused' : 'Between two looks'}: prices, stops and limits checked, no AI asked (after look #${this.totalCycles})`);
       this.pushToAPI();
       return;
     }
@@ -10195,6 +10393,8 @@ ${recentExamples}
       }
 
       let marketDesc = `${baseMarketDesc}${srLines}${emContext ? `\n${emContext}` : ''}${similarInsightsContext ? `\n${similarInsightsContext}` : ''}${patternContext ? `\n${patternContext}` : ''}${patternTagContext ? `\n${patternTagContext}` : ''}${olrContext}${planckChaosContext}${optionsContext}${playbookContext}${newsContext ? `\n${newsContext}` : ''}\n\n${getFeeSummary()}`;
+      // First of all, because the doubter and the last check read only the beginning.
+      marketDesc = `${await this.buildMarketFacts(activeSymbol)}${marketDesc}`;
 
       // v2.0.152: Inject MFE/PnL performance history so agents learn from
       // past SL/TP mistakes. Shows recent trades where MFE was high but
@@ -10474,7 +10674,6 @@ ${recentExamples}
         // Append market data for this trading market
         marketDesc += `\n\n=== MARKET DATA for ${mktSym} (TRADING MARKET — no position) ===`;
         marketDesc += `\nPrice: $${mktPrice.toFixed(2)}`;
-        marketDesc += `\n24h Change: ${mktChange24h >= 0 ? '+' : ''}${mktChange24h.toFixed(2)}%`;
         if (mktVolume24h > 0) marketDesc += `\n24h Volume: $${(mktVolume24h / 1_000_000).toFixed(2)}M`;
         marketDesc += `\nTrend: ${(mktState?.trend ?? 'sideways').toUpperCase()}`;
         marketDesc += `\nRegime: ${(mktState?.regime ?? 'unknown').toUpperCase()}`;
@@ -10597,7 +10796,7 @@ ${recentExamples}
         // Cache the real exchange balance so pushToAPI() can show the actual
         // Hyperliquid account value (not the local mirror) in the UI (v2.0.17).
         try {
-          this.cachedExchangeBalance = await this.tradingManager.getBalance();
+          this.cachedExchangeBalance = await this.tradingManager.getBalance().catch(() => this.cachedExchangeBalance);
           // v2.0.19: also cache recent HL fills (last 5) + exchange positions
           // so the UI Trade Records + Portfolio positions modules show real
           // Hyperliquid data, not just the local mirror.
@@ -10631,7 +10830,7 @@ ${recentExamples}
               );
             }
           }
-          log.info(`📡 Exchange synced for agent context (HL balance: $${this.cachedExchangeBalance.total.toFixed(2)}, ${this.cachedHLFills.length} recent fills, ${this.cachedExchangePositions.length} positions)`);
+          log.info(`📡 Exchange synced for agent context (HL balance: $${this.cachedExchangeBalance?.total.toFixed(2) ?? '--'}, ${this.cachedHLFills.length} recent fills, ${this.cachedExchangePositions.length} positions)`);
         } catch (err) {
           log.warn(`Exchange sync (balance/fills/positions) failed: ${err instanceof Error ? err.message : String(err)}`);
         }
@@ -10684,7 +10883,7 @@ ${recentExamples}
               // closed on HL). Check if any closing fills exist.
               if (exchangePositions.length === 0) {
                 // Try to get recent fills to confirm the position was closed
-                let recentFills: Array<{ symbol: string; closedPnl: number; price: number; timestamp: number; dir: string; side: string }> = [];
+                let recentFills: Array<ClosingFill & { dir: string }> = [];
                 if (typeof (engine as any).getRecentFills === 'function') {
                   try { recentFills = await (engine as any).getRecentFills(50); } catch { /* non-critical */ }
                 }
@@ -10704,7 +10903,7 @@ ${recentExamples}
                   );
                   if (closingFill) {
                     // Confirmed closed on HL — close local mirror
-                    const trade = this.portfolio.closeExchangePosition(sym, closingFill.price, closingFill.closedPnl);
+                    const trade = this.portfolio.closeExchangePosition(sym, closingFill.price, closingFill);
                     if (trade) {
                       log.info(`📋 Stale real position ${sym} confirmed closed via HL fill: PnL $${trade.pnl.toFixed(2)} — cleaning up`);
                       this.legacyPositionModes.delete(sym);
@@ -10757,7 +10956,7 @@ ${recentExamples}
                 // exchange API may have partially failed (returned some symbols
                 // but not others). Only close if there's a confirmed closing fill.
                 const exchangeSyms = exchangePositions.map(p => p.symbol.includes(':') ? p.symbol : p.symbol.toLowerCase());
-                let paperModeRecentFills: Array<{ symbol: string; closedPnl: number; price: number; timestamp: number; dir: string; side: string }> = [];
+                let paperModeRecentFills: Array<ClosingFill & { dir: string }> = [];
                 for (const sym of allRealSymbols) {
                   if (!exchangeSyms.includes(sym) && this.portfolio.hasPosition(sym)) {
                     const pos = this.portfolio.getPosition(sym);
@@ -10777,7 +10976,7 @@ ${recentExamples}
                     if (closingFill) {
                       const closePrice = closingFill.price;
                       const trade = pos.agentId === 'hyperliquid-real'
-                        ? this.portfolio.closeExchangePosition(sym, closePrice, closingFill.closedPnl)
+                        ? this.portfolio.closeExchangePosition(sym, closePrice, closingFill)
                         : this.portfolio.closePosition(sym, closePrice);
                       if (trade) {
                         log.info(`📋 Real position ${sym} confirmed closed via HL fill: PnL $${trade.pnl.toFixed(2)} — syncing local mirror`);
@@ -10899,20 +11098,13 @@ ${recentExamples}
 
         // v2.0.868-fix:系統自己驗證 reconciliation close——HL fills 確認有 closing fill
         // 先 close;冇 closing fill(唔確定)→ 系統 hold——唔製造幻影 trade
-        let closingFillsForReconcile: Array<{ symbol: string; side: string; timestamp: number; price: number; closedPnl: number }> = [];
+        let closingFillsForReconcile: ClosingFill[] = [];
         try {
           if (this.tradingManager.getTradeMode() === 'real' && this.hyperliquidWs) {
-            const engine = (this.tradingManager as unknown as { getActiveEngine(): { getRecentFills(n: number): Promise<Array<{ symbol: string; side: string; timestamp: number; price: number; closedPnl: number }>> } | null }).getActiveEngine?.();
+            const engine = (this.tradingManager as unknown as { getActiveEngine(): { getRecentFills(n: number): Promise<Array<ClosingFill & { dir: string }>> } | null }).getActiveEngine?.();
             if (engine) {
               const fills = await engine.getRecentFills(50);
-              closingFillsForReconcile = fills.filter(f => !String(f.side).toLowerCase().startsWith('open'))
-                .map(f => ({
-                  symbol: String(f.symbol ?? ''),
-                  side: String(f.side ?? ''),
-                  timestamp: Number(f.timestamp ?? 0),
-                  price: Number(f.price ?? 0),
-                  closedPnl: Number(f.closedPnl ?? 0),
-                }));
+              closingFillsForReconcile = fills.filter(f => !String(f.dir).toLowerCase().startsWith('open'));
             }
           }
         } catch { /* 非致命——冇 fills 就全部唔確定 → 唔 close(保守) */ }
@@ -10924,13 +11116,11 @@ ${recentExamples}
           try {
             const pos = this.portfolio.getPosition(localSym);
             if (!pos) return true;
-            const fillRes = resolveReconcileFill(closingFillsForReconcile, {
+            return resolveReconcileFill(closingFillsForReconcile, {
               symbol: localSym,
               side: String(pos?.side ?? ''),
               openedAt: Number(pos?.openedAt ?? 0),
             });
-            if (!fillRes.confirmed) return false;
-            return fillRes as unknown as boolean;
           } catch { return false; }
         });
         if (reconciled.length > 0) {
@@ -12647,19 +12837,9 @@ ${recentExamples}
                 // ── Churn Guard（A2: per-symbol 都要行）──
                 let f2ChurnBlocked = false;
                 try {
-                  const f2WindowStart = Date.now() - 6 * 3600_000;
-                  const f2Trades = (this.portfolio?.getClosedRealTrades?.() ?? []) as unknown as Array<Record<string, unknown>>;
-                  let f2Same = 0;
-                  let f2Opp = 0;
                   const f2Side = psc.action as 'buy' | 'sell';
-                  for (const ct of f2Trades) {
-                    const cts = ct['closedAt'];
-                    if (!(typeof cts === 'number' && Number.isFinite(cts) && cts >= f2WindowStart)) continue;
-                    if (String(ct['symbol']).toLowerCase() !== f2Sym) continue;
-                    const cs2 = ct['side'];
-                    if (cs2 === 'buy' || cs2 === 'sell') { if (cs2 === f2Side) f2Same++; else f2Opp++; }
-                  }
-                  const f2Churn = shouldBlockChurn({ side: f2Side, confidence: psc.confidence, sameSideCount6h: f2Same, oppSideCount6h: f2Opp });
+                  const f2Recent = this.recentTradesIn(f2Sym, f2Side);
+                  const f2Churn = shouldBlockChurn({ side: f2Side, confidence: psc.confidence, sameSideCount6h: f2Recent.same, oppSideCount6h: f2Recent.opposite });
                   if (f2Churn.blocked) {
                     log.warn(`📍 [churn-guard] ${psc.action.toUpperCase()} ${f2Sym} SKIPPED —— ${f2Churn.reason}`);
                     auditGates.push({ gate: 'churn-guard', passed: false, reason: f2Churn.reason ?? 'churn' });
@@ -12865,7 +13045,7 @@ const pscAdjustedThreshold = Number.isFinite(pscThresholdRaw)
               takeProfitPct: 0.05,
             };
             try {
-              const pscExecResult = await this.executeTrade({
+              const pscExecResult = await this.openAutomaticTrade({
                 ...pscEntryDecision,
                 srSupport: null,
                 srResistance: null,
@@ -14553,23 +14733,9 @@ const adjustedThreshold = Number.isFinite(effectiveThreshold)
         if (gateAction === 'buy' || gateAction === 'sell') {
           try {
             const churnSym = normalizeSymbol(finalDecision.symbol || activeSymbol);
-            const churnWindowStart = Date.now() - 6 * 3600_000;
-            const churnTrades = (this.portfolio?.getClosedRealTrades?.() ?? []) as unknown as Array<Record<string, unknown>>;
-            let sameSide6h = 0;
-            let oppSide6h = 0;
             const churnSide: 'buy' | 'sell' = gateAction;
-            for (const ct of churnTrades) {
-              const cts = ct['closedAt'];
-              const csym = ct['symbol'];
-              const cside = ct['side'];
-              if (!(typeof cts === 'number' && Number.isFinite(cts) && cts >= churnWindowStart)) continue;
-              if (String(csym).toLowerCase() !== churnSym) continue;
-              if ((cside === 'buy' || cside === 'sell')) {
-                if (cside === churnSide) sameSide6h++;
-                else oppSide6h++;
-              }
-            }
-            const churnR = shouldBlockChurn({ side: churnSide, confidence: effectiveConfidence, sameSideCount6h: sameSide6h, oppSideCount6h: oppSide6h });
+            const recent = this.recentTradesIn(churnSym, churnSide);
+            const churnR = shouldBlockChurn({ side: churnSide, confidence: effectiveConfidence, sameSideCount6h: recent.same, oppSideCount6h: recent.opposite });
             if (churnR.blocked) {
               log.warn(`📍 [churn-guard] ${gateAction.toUpperCase()} ${churnSym} SKIPPED —— ${churnR.reason}`);
               churnBlocked = true;
@@ -14970,7 +15136,7 @@ const adjustedThreshold = Number.isFinite(effectiveThreshold)
   // v2.0.801: Pass entry-time market features, OLR P(win), and shadow win rate
   // as DIRECT PARAMETERS so the execution engines can include them in the
   // TradeRecord during creation (not patched after creation).
-  const execResult = await this.executeTrade(
+  const execResult = await this.openAutomaticTrade(
     decisionWithSR,
     activeAuditGates,
     entryMarketFeatures,
@@ -17084,6 +17250,15 @@ const adjustedThreshold = Number.isFinite(effectiveThreshold)
 
       const apiData = {
         systemPaused: this.paused,
+        everStarted: this.everStarted,
+        lossLimit: {
+          stop: this.lossStop(),
+          dailyPct: config.paper.dailyLossLimitPct,
+          fallPct: config.paper.maxDrawdownPct,
+          ...(isRealMode ? this.realGuard.view() : {}),
+        },
+        trend: this.slowTrend.view(this.tradingMarkets.map(normalizeSymbol)),
+        nextCycleAt: this.paused ? null : this.clock.nextLookAt,
         decisionAudit: this.decisionAudit.slice(-20),
         // v2.0.870-P19': conviction calibration 觀測(bins/ECE/讀圖一致率)
         llmCalibration: this.llmCalibrator?.getCalibrationReport?.() ?? null,
@@ -17124,7 +17299,8 @@ const adjustedThreshold = Number.isFinite(effectiveThreshold)
           regime: state.regime,
           trend: state.trend,
           volatility: state.volatility,
-          cycleInProgress: this.cycleInProgress,
+          cycleInProgress: this.cycleStartedAt !== null,
+          cycleStartedAt: this.cycleStartedAt,
           lastCycleDuration: this.lastCycleDuration,
         },
         agentThoughts: [
@@ -17592,6 +17768,7 @@ const adjustedThreshold = Number.isFinite(effectiveThreshold)
             entryThesis: t.entryThesis,
             exitThesis: t.exitThesis,
             postReview: t.postReview,
+            closeReason: t.closeReason ?? null,
             minValueReached: t.minValueReached,
             maxValueReached: t.maxValueReached,
           })),
@@ -17710,7 +17887,16 @@ const adjustedThreshold = Number.isFinite(effectiveThreshold)
     }
   }
 
+  /** An order on its way is finished first: a trade must not stay behind without its stop. */
+  private async finishOrders(): Promise<void> {
+    const until = Date.now() + 30_000;
+    while (this.symbolTradeLock.activeKeys() > 0 && Date.now() < until) {
+      await new Promise((done) => setTimeout(done, 200));
+    }
+  }
+
   async stop(): Promise<void> {
+    await this.finishOrders();
     // Persist evolution state + portfolio + OLR + shadow trades + EM state + Root Command Prompt before shutdown
     this.evolution.persistState();
     this.persistPortfolio();
@@ -17731,8 +17917,18 @@ const adjustedThreshold = Number.isFinite(effectiveThreshold)
 
 // ─── Boot ───
 
+/** `npm start` (scripts/start.mjs) knows this number. */
+const EXIT_PORT_TAKEN = 3;
+
 async function main(): Promise<void> {
+  const host = process.env['API_HOST']?.trim() || '127.0.0.1';
+  if (!(await portIsFree(config.system.apiPort, host))) {
+    console.error(`Port ${config.system.apiPort} is taken: MATS is running already, or another program uses it (then set API_PORT in .env).`);
+    process.exit(EXIT_PORT_TAKEN);
+  }
+
   const system = new MATSSystem();
+  setupShutdownHandlers();
 
   registerShutdownHandler('amacrf-system', async () => {
     await system.stop();

@@ -13,7 +13,7 @@
 
 import { v4 as uuidv4 } from 'uuid';
 import { createLogger } from '../observability/logger.ts';
-import { calculateTakerFee } from './cost-model.ts';
+import { calculateTakerFee, takerFeeRate } from './cost-model.ts';
 import fs from 'node:fs';
 import { lockedWrite } from '../evolution/persistence.ts';
 // P21-C: inline symbol-key normaliser(避免 import portfolio.ts 造成循環依賴)
@@ -203,7 +203,7 @@ export class ExecutionTracker {
   }): void {
     try {
       const slippageBps = this.calcSlippageBps(params.expectedPrice, params.actualPrice, params.side);
-      const takerFeeUsd = calculateTakerFee(params.notional);
+      const takerFeeUsd = calculateTakerFee(params.notional, takerFeeRate(params.symbol));
       const record: ExecutionRecord = {
         id: uuidv4(),
         cycleNumber: params.cycleNumber,

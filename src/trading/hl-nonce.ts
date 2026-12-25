@@ -5,8 +5,9 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWriteFileSafe } from '../utils/concurrency.ts';
+import { dataPath } from '../config/data-dir.ts';
 
-const DEFAULT_NONCE_PATH = join(process.cwd(), 'data', 'evolution', 'hl-nonce.json');
+const DEFAULT_NONCE_PATH = dataPath('evolution', 'hl-nonce.json');
 
 export class MonotonicNonceStore {
   private readonly filePath: string;

@@ -177,7 +177,7 @@ function clamp(n: number, min: number, max: number): number {
 }
 
 /** Compute ATR (simple mean of True Range over `period` bars) as fraction of close. */
-export function computeAtrPct(bars: readonly HLCandleBar[], period = 14): number {
+export function computeAtrPct(bars: readonly Pick<HLCandleBar, 'h' | 'l' | 'c'>[], period = 14): number {
   if (bars.length < 2) return 0.01;
   const start = Math.max(1, bars.length - period);
   let sum = 0;

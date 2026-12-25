@@ -23,6 +23,18 @@ export const ALL_PROVIDER_TYPES: readonly LLMProviderType[] = [
 
 export type ProviderAuthKind = 'local' | 'api_key' | 'cli_oauth';
 
+/** What a check really found out. Only `ready` means the AI can be used. */
+export type ProviderConnectionState =
+  | 'ready'
+  | 'checking'
+  | 'signed_out'
+  | 'not_installed'
+  | 'no_key'
+  | 'key_rejected'
+  | 'no_model'
+  | 'offline'
+  | 'unknown';
+
 export interface LLMMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
@@ -68,6 +80,8 @@ export interface ProviderStatus {
   id: LLMProviderType;
   label: string;
   authKind: ProviderAuthKind;
+  state: ProviderConnectionState;
+  /** Same as `state === 'ready'`. */
   connected: boolean;
   configured: boolean;
   defaultModel: string;
@@ -76,6 +90,12 @@ export interface ProviderStatus {
   loginCommand: string | null;
   baseUrl?: string;
   detail: string;
+  /** When this answer was confirmed (ms). */
+  checkedAt?: number;
+  /** Set when the newest check could not finish and an earlier answer is shown. */
+  checkNote?: string;
+  /** Where to get the program or the key. */
+  helpUrl?: string;
 }
 
 export interface ProviderTelemetry {
@@ -92,8 +112,11 @@ export interface LLMProvider {
   readonly providerId?: LLMProviderType;
   chat(request: LLMRequest): Promise<LLMResponse>;
   isAvailable(): Promise<boolean>;
-  getStatus?(): Promise<ProviderStatus>;
+  /** `model` is the one the user chose for this provider. */
+  getStatus?(model?: string): Promise<ProviderStatus>;
   listModels?(): Promise<ProviderModelInfo[]>;
+  /** Check a key before it is saved. */
+  verifyKey?(key: string): Promise<{ state: ProviderConnectionState; detail: string }>;
 }
 
 export function buildSystemPrompt(role: string, personality: string, temperature: number): string {

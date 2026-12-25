@@ -136,7 +136,8 @@ export interface ClosingFill {
   side: string;
   timestamp: number;
   price: number;
-  closedPnl: number;
+  size?: number;
+  fee?: number;
 }
 
 export interface ReconcileFillInput {
@@ -147,8 +148,7 @@ export interface ReconcileFillInput {
 
 export interface ReconcileFillResult {
   confirmed: boolean;
-  price?: number;
-  realizedPnl?: number;
+  fill?: ClosingFill;
 }
 
 export function resolveReconcileFill(
@@ -170,12 +170,7 @@ export function resolveReconcileFill(
     const fts = Number(f.timestamp ?? 0);
     if (!Number.isFinite(fts) || fts < openTs) continue; // 唔 belong 呢個倉位（上一倉 fill）→ skip
     const price = Number(f.price ?? NaN);
-    const pnl = Number(f.closedPnl ?? NaN);
-    return {
-      confirmed: true,
-      price: Number.isFinite(price) && price > 0 ? price : undefined,
-      realizedPnl: Number.isFinite(pnl) ? pnl : undefined,
-    };
+    return { confirmed: true, fill: Number.isFinite(price) && price > 0 ? { ...f, price } : undefined };
   }
   return { confirmed: false };
 }

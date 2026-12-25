@@ -67,6 +67,43 @@ export function computeSLTP(
     : { sl: safeEntry * (1 + sl), tp: safeEntry * (1 - tp) };
 }
 
+/** A price further than this from the last one is doubted first. */
+const SUDDEN = 0.1;
+/** Two doubted prices this close together say the same. */
+const SAME = 0.03;
+const CONFIRM_AFTER_MS = 5_000;
+
+/**
+ * One wrong price from a data feed must not close a trade or spoil its record.
+ * But a real jump must be believed, or the trade stays open past its stop for
+ * ever: the market moved while the computer was asleep, or it crashed. So a
+ * sudden price counts once a second one, a few seconds later, says the same.
+ */
+export class JumpCheck {
+  private readonly doubted = new Map<string, { price: number; since: number }>();
+
+  believes(symbol: string, last: number, price: number, now = Date.now()): boolean {
+    if (!(last > 0) || Math.abs(price - last) / last <= SUDDEN) {
+      this.doubted.delete(symbol);
+      return true;
+    }
+    const before = this.doubted.get(symbol);
+    if (!before || Math.abs(price - before.price) / before.price > SAME) {
+      this.doubted.set(symbol, { price, since: now });
+      return false;
+    }
+    if (now - before.since < CONFIRM_AFTER_MS) return false;
+    this.doubted.delete(symbol);
+    return true;
+  }
+}
+
+/** The stop and target a trade starts with, instead of the usual ones. */
+export function setFirstStops(pos: Position, { sl, tp }: { sl: number; tp: number }): void {
+  pos.stopLossPrice = pos.originalStopLossPrice = sl;
+  pos.takeProfitPrice = pos.originalTakeProfitPrice = tp;
+}
+
 /**
  * Recompute unrealized PnL + PnL% for a position at a given price.
  * PnL = priceDelta × quantity (NOT × leverage). PnL% = PnL / margin.

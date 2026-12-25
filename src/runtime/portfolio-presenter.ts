@@ -173,12 +173,6 @@ export function serializePortfolioView(ctx: SerializePortfolioContext): Record<s
         ? exPos.openedAt
         : (localPos?.openedAt ?? Date.now());
       const realPos = realPositions.find((rp) => rp.symbol.toLowerCase() === key.toLowerCase());
-      const fallbackSL = exPos.side === 'buy'
-        ? exPos.averageEntryPrice * (1 - 0.02)
-        : exPos.averageEntryPrice * (1 + 0.02);
-      const fallbackTP = exPos.side === 'buy'
-        ? exPos.averageEntryPrice * (1 + 0.05)
-        : exPos.averageEntryPrice * (1 - 0.05);
       positions[key] = {
         id: `hl-${exPos.symbol}-${safeOpenedAt}`,
         symbol: exPos.symbol,
@@ -188,8 +182,9 @@ export function serializePortfolioView(ctx: SerializePortfolioContext): Record<s
         currentPrice: livePrice,
         unrealizedPnl: exPos.unrealizedPnl,
         unrealizedPnlPct: margin > 0 ? exPos.unrealizedPnl / margin : 0,
-        stopLossPrice: realPos?.stopLossPrice ?? fallbackSL,
-        takeProfitPrice: realPos?.takeProfitPrice ?? fallbackTP,
+        // Left empty when not known: a made-up stop would look like a safety net.
+        stopLossPrice: realPos?.stopLossPrice,
+        takeProfitPrice: realPos?.takeProfitPrice,
         leverage: exPos.leverage,
         openedAt: safeOpenedAt,
         updatedAt: Date.now(),
@@ -338,7 +333,6 @@ export function buildMarketDescriptionText(ctx: {
     '=== Market State ===',
     `Symbol: ${state.primarySymbol}`,
     `Price: $${state.price.toFixed(2)}`,
-    `24h Change: ${state.change24h >= 0 ? '+' : ''}${state.change24h.toFixed(2)}%`,
   ];
 
   if (state.volume24h > 0) {

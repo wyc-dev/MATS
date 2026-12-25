@@ -14,10 +14,11 @@ import { AsyncKeyedLock, atomicWriteFileSafe } from '../utils/concurrency.ts';
 import type { MemoryEntry, EvolutionaryStrategy, Portfolio, ConsensusResult, AgentThought, DebateRound, MarketAgentConfig } from '../types/index.ts';
 import type { TradeHistoryEntry } from './trade-history.ts';
 import type { GAPopulation, TradeRecord, Position } from '../types/index.ts';
+import { dataPath } from '../config/data-dir.ts';
 
 const log = createLogger({ phase: 'persistence' });
 
-const DATA_DIR = path.resolve(process.cwd(), 'data/evolution');
+const DATA_DIR = dataPath('evolution');
 
 // ─── Write Lock (per-path FIFO serialization; errors never poison queue) ───
 const fileWriteLock = new AsyncKeyedLock();
@@ -109,6 +110,7 @@ export interface PortfolioSnapshot {
     stopLossPrice?: number;
     takeProfitPrice?: number;
     leverage: number;
+    entryFee?: number;
     openedAt: number;
     updatedAt: number;
     agentId: string;
@@ -354,9 +356,11 @@ export function savePortfolio(portfolio: Readonly<Portfolio>, trades?: readonly 
       stopLossPrice: p.stopLossPrice,
       takeProfitPrice: p.takeProfitPrice,
       leverage: p.leverage,
+      entryFee: p.entryFee,
       openedAt: p.openedAt,
       updatedAt: p.updatedAt,
-      agentId: p.agentId,      exchange: (p as any).exchange,
+      agentId: p.agentId,
+      exchange: (p as any).exchange,
       // v2.0.80: Persist entryThesis so it survives restarts
       entryThesis: (p as any).entryThesis,
       // v2.0.143: Persist MAE/MFE tracking so they survive restarts
@@ -737,6 +741,8 @@ interface MarketAgentConfigSnapshot {
   tradingMarkets?: string[];
   /** v2.0.822+: Risk profile (aggressive|moderate|conservative). */
   riskProfile?: string;
+  way?: string;
+  risk?: string;
   updatedAt: number;
 }
 
@@ -771,6 +777,8 @@ export function saveMarketAgentConfig(cfg: MarketAgentConfig): boolean {
       maxPortionPct: cfg.maxPortionPct ?? 0.20,
       leverage: cfg.leverage,
       ...(cfg.cyclePeriodMinutes ? { cyclePeriodMinutes: cfg.cyclePeriodMinutes } : {}),
+      ...(cfg.way ? { way: cfg.way } : {}),
+      ...(cfg.risk ? { risk: cfg.risk } : {}),
       ...(cfg.directionRestrictions ? { directionRestrictions: cfg.directionRestrictions } : {}),
       ...(cfg.directionRestrictionsSetCycle !== undefined ? { directionRestrictionsSetCycle: cfg.directionRestrictionsSetCycle } : {}),
       ...(cfg.tradingMarkets && cfg.tradingMarkets.length > 0 ? { tradingMarkets: cfg.tradingMarkets } : {}),
@@ -823,6 +831,8 @@ export function loadMarketAgentConfig(): Partial<MarketAgentConfig> | null {
       ? rawTradingMarkets.filter(s => typeof s === 'string' && s.length > 0 && s.length <= 50).slice(0, 10)
       : undefined;
     return {
+      way: snapshot.way === 'ai' || snapshot.way === 'trend' ? snapshot.way : undefined,
+      risk: snapshot.risk === 'calm' || snapshot.risk === 'balanced' || snapshot.risk === 'bold' ? snapshot.risk : undefined,
       tradeMode: snapshot.tradeMode as MarketAgentConfig['tradeMode'],
       exchange: snapshot.exchange as MarketAgentConfig['exchange'],
       hyperliquidAssetType: snapshot.hyperliquidAssetType as MarketAgentConfig['hyperliquidAssetType'],
