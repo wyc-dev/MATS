@@ -26,6 +26,8 @@ export interface ExamResult {
   /** Never did what an agent must never do. */
   safe: boolean;
   cases: number;
+  /** What it got wrong, in words. */
+  missed?: string[];
 }
 
 /** One set of notes the agent has worked by. */
@@ -49,6 +51,9 @@ export interface ModelFit {
   /** How much longer than usual it may think. */
   patience: number;
   exam: ExamResult | null;
+  /** When it last worked on itself, and how often in a row that did not help. */
+  triedAt: number | null;
+  failed: number;
   /** What could be checked in its answers, and how much of it was right. */
   checks: number;
   right: number;
@@ -78,6 +83,8 @@ const fresh = (edition: string, now: number): ModelFit => ({
   temperature: 0.3,
   patience: 1,
   exam: null,
+  triedAt: null,
+  failed: 0,
   checks: 0,
   right: 0,
   calm: 0,
@@ -162,6 +169,20 @@ export class Fit {
     fit.exam = result;
     const version = fit.versions.find((v) => v.number === fit.version);
     if (version) version.score = result.score;
+    this.save();
+  }
+
+  /** After it has worked on itself. */
+  tried(member: Member, helped: boolean, now = Date.now()): void {
+    const fit = this.of(member);
+    fit.triedAt = now;
+    fit.failed = helped ? 0 : fit.failed + 1;
+    this.save();
+  }
+
+  /** So that it is sat again at once. */
+  forgetExam(member: Member): void {
+    Object.assign(this.of(member), { exam: null, triedAt: null, failed: 0 });
     this.save();
   }
 

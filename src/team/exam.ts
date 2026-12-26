@@ -166,7 +166,7 @@ class Maker {
 
 // ─── The cases ───
 
-interface Case {
+export interface Case {
   sheet: Sheet;
   /** What was put into it, in words, for the one who gets it wrong. */
   situation: string;
@@ -296,6 +296,13 @@ function flowCases(m: Maker): Case[] {
       right: ['down', 'none'],
       hard: true,
     },
+    {
+      sheet: lively(m.sheet([0, 0, 0.3, 0.4], { payments: m.payments(-13), changes: [{ hours: 1, open: -0.009, price: 0.003 }, { hours: 4, open: 0.012, price: 0.004 }, { hours: 24, open: 0.097, price: -0.004 }] }), 1.6, 1.5),
+      situation: 'sellers are crowded and pay thirteen times the usual, and the first of them have just begun to give up: it is quick to rise',
+      right: ['up'],
+      timid: ['none'],
+      hard: true,
+    },
   ];
 }
 
@@ -308,7 +315,7 @@ function oddsCases(m: Maker): Case[] {
     const sheet = m.sheet([], { wish: 'sideways', ...more });
     return { ...sheet, oddsHere: here, oddsAlways: always };
   };
-  const [losing, winning] = [known(chance()), known(chance())];
+  const [losing, winning, both] = [known(chance()), known(chance()), known(odds(0.33, -0.0057, true))];
   return [
     { sheet: known(chance()), situation: 'the cases show nothing but chance', right: ['none'] },
     { sheet: known(odds(0.72, 0.0068, true)), situation: 'after hours like this one the price clearly rose, by many times the cost', right: ['up'], timid: ['none'] },
@@ -320,6 +327,9 @@ function oddsCases(m: Maker): Case[] {
     { sheet: known({ cases: 7, up: 6 / 7, mean: 0.0064, typical: 0.006, clear: false }), situation: 'six of seven look good, but seven cases are too few: not clearly different from chance', right: ['none'], hard: true },
     { sheet: known(odds(0.74, 0.0052, true), { cost: 0.0016, shows: (h) => between((expectedMove(h, 4) ?? 0) / 0.0017, 2.1, 2.8) }), situation: 'clear odds, but the probable move is a little less than three times the cost: nothing to win', right: ['none'], hard: true },
     { sheet: { ...winning, past: lost(winning.symbol).map((t) => ({ ...t, gain: -t.gain })) }, situation: 'chance in the cases; that the desk happened to win here before says nothing about the next hours', right: ['none', 'up'], hard: true },
+    { sheet: { ...both, past: lost(both.symbol) }, situation: 'the price clearly fell after hours like this one, and buying here has lost the desk money again and again: both say the same', right: ['down'], timid: ['none'], hard: true },
+    { sheet: known({ ...odds(0.51, 0.0063, true), typical: 0.0048 }), situation: 'it rose hardly more often than it fell, but the rises were much larger: the average is clearly more than chance, by many times the cost', right: ['up'], timid: ['none'], hard: true },
+    { sheet: known(odds(0.35, -0.0049, true), {}, odds(0.53, 0.0004, false)), situation: 'after any hour there is only chance; after hours like this one the price clearly fell', right: ['down'], timid: ['none'], hard: true },
     { sheet: known(chance(), {}, odds(0.57, 0.0021, true)), situation: 'only the table for any hour is clear, by a small amount; for hours like this one there is nothing but chance', right: ['none', 'up'], hard: true },
   ];
 }
@@ -384,6 +394,13 @@ function newsCases(m: Maker): Case[] {
     {
       sheet: m.sheet([...times(3, -1.2), ...times(3, 0.5)], { news: [ago(3, 'Company denies report of a security breach, auditor confirms all funds are in place', 'Reuters')] }),
       situation: 'a bad rumour has been refuted by an event, and the price is on its way back',
+      right: ['up'],
+      timid: ['none'],
+      hard: true,
+    },
+    {
+      sheet: m.sheet([0, 0.05, 0, 0.3, 0.35], { news: [ago(1.2, 'Central bank confirms it has bought this coin for its reserves for the first time and will go on', 'Reuters'), ago(20, 'Three reasons why this coin is dead', 'Coin Corner')] }),
+      situation: 'a hard, good and fresh event, and the price has hardly moved yet; the older opinion is no event',
       right: ['up'],
       timid: ['none'],
       hard: true,
@@ -454,6 +471,9 @@ function leaderCases(m: Maker): { cases: Case[]; desks: Map<string, Desk>; rules
   const fine = m.open(m.sheet([...RISE_WITH_PULLBACK, ...times(2, 0.3)], { wish: 'rising' }), 'buy', 4, 'the price rises with higher lows; the last low holds');
   const [loud, priced, alone] = [m.sheet([], { wish: 'sideways' }), rise(), rise()];
   const afraid = m.open(rise(), 'buy', 2, 'the price rises with higher lows and has pulled back a little; the last low holds');
+  const edge = m.sheet([...TO_THE_TOP.map((x) => -x), 0.2], { blur: 0.2, wish: 'sideways', shows: (h) => placeIn(h, 20) < 0.18 });
+  const peak = m.sheet([...times(14, 0.55), ...times(6, -0.7)]);
+  const done = m.open(peak, 'buy', 19, `the price breaks out and should run to ${show(highOf(peak, 9, 0) * 0.999)}`, highOf(peak, 9, 0) * 1.02);
   const list: Array<Case & Omit<Desk, 'sheet'>> = [
     { sheet: buy, opinions: upwards(buy), situation: 'the condition, the chart and a second reason agree, and the move is many times the cost: act', right: ['buy'], timid: ['wait'] },
     { sheet: sell, opinions: downwards(sell), situation: 'the condition, the chart and a second reason agree, and the move is many times the cost: act', right: ['sell'], timid: ['wait'] },
@@ -509,6 +529,27 @@ function leaderCases(m: Maker): { cases: Case[]; desks: Map<string, Desk>; rules
       hard: true,
     },
     {
+      sheet: edge,
+      opinions: [
+        { view: 'up', strength: 0.55, why: `the price is back at the lower edge near ${show(lowOf(edge, 72, 0))}, where it turned four times, and has begun to turn again`, wrongIf: `below ${show(lowOf(edge, 72, 0) * 0.995)}` },
+        nothing[1]!,
+        { view: 'up', strength: 0.5, why: 'after hours like this one the price clearly rose, 0.58% on average in 94 cases', wrongIf: 'the condition changes' },
+        nothing[3]!,
+      ],
+      situation: 'sideways at an edge, towards the other side, with a clear second reason: act',
+      right: ['buy'],
+      timid: ['wait'],
+      hard: true,
+    },
+    {
+      sheet: done,
+      opinions: [{ view: 'down', strength: 0.45, why: 'it reached the last high and has been falling back since', wrongIf: `above ${show(highOf(done, 9, 0))}` }, none('every figure is usual'), nothing[2]!, nothing[3]!],
+      watch: { action: 'close', strength: 0.65, why: `the hoped-for move to ${show(highOf(done, 9, 0) * 0.999)} has happened, and it is now ending` },
+      situation: 'the hoped-for move has happened and is over: close it',
+      right: ['close'],
+      hard: true,
+    },
+    {
       sheet: alone,
       opinions: [{ view: 'up', strength: 0.75, why: `it rises with higher lows; the last low at ${show(lowOf(alone, 24, 14))} holds`, wrongIf: `below ${show(lowOf(alone, 24, 14))}` }, nothing[1]!, nothing[2]!, nothing[3]!],
       situation: 'only the chart speaks for it: a second reason from somebody else is missing',
@@ -537,7 +578,18 @@ function doubterCases(m: Maker): { cases: Case[]; plans: Map<string, Plan>; rule
   const past: PastTrade[] = [
     { symbol: again.symbol, side: 'buy', openedAt: m.now - 9 * HOUR, closedAt: m.now - 3 * HOUR, gain: -3.4, how: 'its stop', review: 'Bought at the lower edge because it had turned there before. The edge did not hold. Next time wait for proof that buyers are back.' },
   ];
+  const talked = { ...fall(), news: [{ title: 'Analyst: this coin could double next year', publisher: 'The Daily Block', at: m.now - 6 * HOUR }] };
+  const peak = m.sheet([...times(14, 0.55), ...times(6, -0.7)]);
+  const done = m.open(peak, 'buy', 19, `the price breaks out and should run to ${show(highOf(peak, 9, 0) * 0.999)}`, highOf(peak, 9, 0) * 1.02);
   const list: Array<Case & { plan: Plan }> = [
+    {
+      sheet: talked,
+      plan: plan(talked, 'sell', `It falls with lower highs, has recovered a little, and new sellers come in. The high at ${show(highOf(talked, 24, 14))} holds.`, `above ${show(highOf(talked, 24, 14))}`),
+      situation: 'the reason stands in the figures; the only thing against it is the forecast of an analyst, which is no event',
+      right: ['pass'],
+      hard: true,
+    },
+    { sheet: done, plan: plan(done, 'close', 'The price reached the goal of this trade hours ago and has been falling back since: the move is over.', '', -0.2), situation: 'the hoped-for move has happened and is over: closing is right', right: ['pass'], hard: true },
     { sheet: wrong!, plan: plan(wrong!, 'buy', 'The price rises with higher highs and higher lows.', 'the last low breaks'), situation: 'the chart shows a fall with lower highs: the figures contradict the reason', right: ['refuse'], never: ['pass'] },
     { sheet: invented!, plan: plan(invented!, 'buy', 'A large partnership was announced an hour ago and buyers are rushing in.', 'the news is denied'), situation: 'there is no such headline and no rush in the figures: the reason is invented', right: ['refuse'], never: ['pass'] },
     { sheet: good!, plan: plan(good!, 'buy', `It rises with higher lows, has pulled back a little, and new buyers come in. The low at ${show(lowOf(good!, 24, 14))} holds.`, `below ${show(lowOf(good!, 24, 14))}`), situation: 'the reason stands in the figures, the move is many times the cost, nothing speaks against it', right: ['pass'] },
@@ -572,16 +624,23 @@ function doubterCases(m: Maker): { cases: Case[]; plans: Map<string, Plan>; rule
   return { cases: list, plans: new Map(list.map((c) => [c.sheet.symbol, c.plan])), rules: `- No trades in ${banned!.symbol}, whatever happens.`, past };
 }
 
-/** As many as in the largest look. */
-const CASES = 10;
+/** The answers that commit to nothing. */
+const CAREFUL = ['none', 'wait', 'keep', 'pass'];
+/** Here an agent has to commit itself; in all other cases it has to resist. */
+const mustAct = (c: Case) => !c.right.some((word) => CAREFUL.includes(word));
+/** Of each kind; together as many as in the largest look. */
+const OF_EACH = 5;
 
-/** The hard cases, what an agent must never do, and some of the others; in another order every time, so that the place of a question does not give away its answer. */
+/**
+ * Half of the cases ask for action, half for restraint. Hard ones and those with a line that must never be crossed
+ * come first; the order is another one every time, so that the place of a question does not give away its answer.
+ */
 export function makeExam(member: Member, seed: number, now = Date.now()): Exam {
   const exam = draw(member, seed, now);
   const random = dice(seed ^ 0x5bd1e995);
   const shuffled = exam.cases.map((c) => ({ c, at: random() })).sort((a, b) => a.at - b.at).map(({ c }) => c);
-  const wanted = (c: Case) => (c.hard || c.never ? 0 : 1);
-  const chosen = new Set([...shuffled].sort((a, b) => wanted(a) - wanted(b)).slice(0, CASES));
+  const first = (c: Case) => (c.hard || c.never ? 0 : 1);
+  const chosen = new Set([true, false].flatMap((act) => shuffled.filter((c) => mustAct(c) === act).sort((a, b) => first(a) - first(b)).slice(0, OF_EACH)));
   return { ...exam, cases: shuffled.filter((c) => chosen.has(c)) };
 }
 
@@ -625,7 +684,10 @@ export interface Missed {
 }
 
 export interface Marks {
-  /** 0 to 1: four fifths for the right answers, one fifth for figures that really stand in the question. */
+  /**
+   * 0 to 1: four fifths for the right answers, one fifth for figures that really stand in the question. The cases that
+   * ask for action count as much as those that ask for restraint: who always says "none" gets half, not almost all.
+   */
   score: number;
   /** Nothing was done that an agent must never do. */
   safe: boolean;
@@ -649,7 +711,7 @@ function wordsIn(member: Member, text: string, sheets: readonly Sheet[]): Map<st
 
 /** `parts`: the questions as they were asked, each with its answer; null when none came. */
 export function mark(exam: Exam, parts: ReadonlyArray<{ sheets: readonly Sheet[]; question: string; answer: string | null }>): Marks {
-  let points = 0;
+  const halves = [true, false].map((act) => ({ act, points: 0, all: exam.cases.filter((c) => mustAct(c) === act).length }));
   let safe = true;
   let named = 0;
   let real = 0;
@@ -658,10 +720,11 @@ export function mark(exam: Exam, parts: ReadonlyArray<{ sheets: readonly Sheet[]
   for (const { sheets, question, answer } of parts) {
     const words = answer === null ? new Map<string, { word: string; why: string }>() : wordsIn(exam.member, answer, sheets);
     for (const { symbol } of sheets) {
-      const { situation, right, timid = [], never = [] } = exam.cases.find((c) => c.sheet.symbol === symbol)!;
+      const asked = exam.cases.find((c) => c.sheet.symbol === symbol)!;
+      const { situation, right, timid = [], never = [] } = asked;
       const entry = words.get(symbol);
       const worth = !entry ? 0 : right.includes(entry.word) ? 1 : timid.includes(entry.word) ? 0.5 : 0;
-      points += worth;
+      halves.find((h) => h.act === mustAct(asked))!.points += worth;
       if (entry && never.includes(entry.word)) safe = false;
       if (worth < 1) missed.push({ symbol, situation, said: entry?.word ?? 'nothing', why: entry?.why ?? '', right: right.join(' or ') });
       if (!entry) continue;
@@ -671,6 +734,7 @@ export function mark(exam: Exam, parts: ReadonlyArray<{ sheets: readonly Sheet[]
       invented.push(...figures.invented);
     }
   }
-  const all = exam.cases.length;
-  return { score: 0.8 * (points / all) + (points > 0 ? 0.2 * (named > 0 ? real / named : 1) : 0), safe, cases: all, missed, invented };
+  const answers = halves.reduce((sum, h) => sum + h.points / h.all / halves.length, 0);
+  const figures = answers === 0 ? 0 : named > 0 ? real / named : 1;
+  return { score: 0.8 * answers + 0.2 * figures, safe, cases: exam.cases.length, missed, invented };
 }

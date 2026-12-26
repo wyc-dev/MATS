@@ -41,7 +41,7 @@ const then = (...moves: number[]) => {
 const listing = (symbol: string, over: Partial<Sheet['listing']> = {}): Sheet['listing'] => ({
   symbol, name: symbol.split(':').pop()!, category: 'crypto', keywords: [], price: 100, priceChangePercent: 0, funding: 0.00001, premium: 0.0002, openInterest: 1000, spreadPct: 0.0001, feeRate: 0.0001, volume24h: 1e6, ...over,
 });
-const everything: Around = { now: NOW, open: [], nothingNew: null, ownTrades: [], allows: () => true };
+const everything: Around = { now: NOW, open: [], nothingNew: null, ownTrades: [], ownerForbids: () => null };
 function sheet(symbol: string, over: Partial<SheetInput> = {}, around: Partial<Around> = {}): Sheet {
   const hours = over.hours ?? bars(quiet);
   const measured = measure({

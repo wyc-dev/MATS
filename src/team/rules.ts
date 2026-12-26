@@ -11,7 +11,7 @@ import type { Analyst, Opinion, Side } from './types.ts';
 export type Rule =
   | 'limit'
   | 'room'
-  | 'side'
+  | 'owner'
   | 'own'
   | 'rest'
   | 'losing'
@@ -122,7 +122,8 @@ export interface Around {
   nothingNew: Barrier | null;
   /** Markets in which the owner trades by hand. */
   ownTrades: readonly string[];
-  allows: (symbol: string, side: Side) => boolean;
+  /** The owner's rule that forbids this trade; null when none does. */
+  ownerForbids: (symbol: string, side: Side) => string | null;
 }
 
 /** Checked before anybody is asked. */
@@ -130,7 +131,8 @@ export function barriersFor(sheet: Measured, around: Around): Barriers {
   const check = (side: Side): Barrier | null => {
     if (around.nothingNew) return around.nothingNew;
     if (around.ownTrades.includes(sheet.symbol)) return { rule: 'own', why: 'the owner has a trade of their own in this market' };
-    if (!around.allows(sheet.symbol, side)) return { rule: 'side', why: `the owner allows only ${side === 'buy' ? 'selling' : 'buying'} here` };
+    const rule = around.ownerForbids(sheet.symbol, side);
+    if (rule) return { rule: 'owner', why: `the owner has a rule against it: ${rule}`, figures: { text: rule } };
     return (
       market(sheet, side) ??
       resting(sheet.past, side, around.now) ??

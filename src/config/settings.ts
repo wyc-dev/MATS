@@ -4,7 +4,6 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { createLogger } from '../observability/logger.ts';
-import { normalizeSymbol } from '../data/symbols.ts';
 import { atomicWriteFileSafe } from '../utils/concurrency.ts';
 import { dataPath } from './data-dir.ts';
 
@@ -13,7 +12,6 @@ const log = createLogger({ phase: 'settings' });
 export type TradeMode = 'paper' | 'real';
 export type RiskLevel = 'calm' | 'balanced' | 'bold';
 export type Language = 'en' | 'zh';
-export type OnlySide = 'buy' | 'sell';
 
 export interface Choices {
   tradeMode: TradeMode;
@@ -27,8 +25,6 @@ export interface Choices {
   risk?: RiskLevel;
   /** Minutes between two looks. */
   cyclePeriodMinutes: number;
-  /** Markets in which only buying or only selling is allowed. */
-  onlySides: Record<string, OnlySide>;
   /** The language the owner reads. */
   language: Language;
   /** Write a report of every day, ready to be shown to others. */
@@ -43,7 +39,7 @@ export const RISK_LEVELS: Record<RiskLevel, Pick<Choices, 'positionSizePct' | 'l
 
 export const MOST_MARKETS = 10;
 
-const FIRST: Choices = { tradeMode: 'paper', tradingMarkets: [], ...RISK_LEVELS.balanced, risk: 'balanced', cyclePeriodMinutes: 5, onlySides: {}, language: 'en', dailyReport: false };
+const FIRST: Choices = { tradeMode: 'paper', tradingMarkets: [], ...RISK_LEVELS.balanced, risk: 'balanced', cyclePeriodMinutes: 5, language: 'en', dailyReport: false };
 
 const between = (value: unknown, least: number, most: number, otherwise: number) => {
   const n = Number(value);
@@ -52,12 +48,6 @@ const between = (value: unknown, least: number, most: number, otherwise: number)
 const names = (value: unknown): string[] =>
   Array.isArray(value) ? [...new Set(value.filter((s): s is string => typeof s === 'string' && s.length > 0 && s.length <= 50))].slice(0, MOST_MARKETS) : [];
 const isRisk = (value: unknown): value is RiskLevel => typeof value === 'string' && value in RISK_LEVELS;
-const sides = (value: unknown): Record<string, OnlySide> =>
-  Object.fromEntries(
-    Object.entries((value ?? {}) as Record<string, unknown>).flatMap(([symbol, side]) =>
-      side === 'buy' || side === 'sell' ? [[normalizeSymbol(symbol), side] as const] : [],
-    ),
-  );
 
 /** Whatever a file or an older version holds becomes something usable. */
 export function readChoices(saved: Record<string, unknown>): Choices {
@@ -69,7 +59,6 @@ export function readChoices(saved: Record<string, unknown>): Choices {
     leverage: Math.round(between(saved['leverage'], 1, 10, FIRST.leverage)),
     ...(isRisk(saved['risk']) && { risk: saved['risk'] }),
     cyclePeriodMinutes: Math.round(between(saved['cyclePeriodMinutes'], 1, 60, FIRST.cyclePeriodMinutes)),
-    onlySides: sides(saved['onlySides']),
     language: saved['language'] === 'zh' ? 'zh' : 'en',
     dailyReport: saved['dailyReport'] === true,
   };
@@ -129,19 +118,11 @@ export class Settings {
     this.change({ cyclePeriodMinutes });
   }
 
-  setOnlySides(onlySides: Record<string, OnlySide>): void {
-    this.change({ onlySides });
-  }
-
   setLanguage(language: Language): void {
     if (language !== this.choices.language) this.change({ language });
   }
 
   setDailyReport(dailyReport: boolean): void {
     this.change({ dailyReport });
-  }
-
-  allows(symbol: string, side: OnlySide): boolean {
-    return (this.choices.onlySides[normalizeSymbol(symbol)] ?? side) === side;
   }
 }

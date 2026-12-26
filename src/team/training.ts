@@ -9,12 +9,14 @@
 
 import { readJsonAnswer } from '../llm/json-answer.ts';
 import { createLogger } from '../observability/logger.ts';
+import { mistakesBrief, trackWords } from './briefs.ts';
 import { makeExam, mark, type Exam, type Marks, type Missed } from './exam.ts';
 import type { Fit } from './fit.ts';
 import { handbook } from './handbook.ts';
 import { instructionsFor } from './instructions.ts';
+import type { Scoreboard } from './scoreboard.ts';
 import type { Answer, Question } from './team.ts';
-import { MEMBERS, type Member } from './types.ts';
+import { MEMBERS, type Condition, type Member } from './types.ts';
 
 const log = createLogger({ phase: 'team-training' });
 
@@ -57,23 +59,29 @@ export async function sit(member: Member, notes: readonly string[], seed: number
   return mark(exam, parts);
 }
 
-function questionForNotes(member: Member, notes: readonly string[], missed: readonly Missed[], invented: readonly number[]): Pick<Question, 'system' | 'user'> {
+/** `found`: what went wrong, in lines. */
+function questionForNotes(member: Member, notes: readonly string[], found: ReadonlyArray<string | false>): Pick<Question, 'system' | 'user'> {
   const { name } = handbook().cards[member];
   return {
     system: `${instructionsFor(member, 'English', notes)}
 
-You have just sat an exam in this job. This time you do not answer a market question: you write the notes you will read before every answer from now on.
+This time you do not answer a market question: you write the notes you will read before every answer from now on.
 Answer with JSON only: {"notes":["...","..."]}`,
     user: [
-      `You are "${name}". These answers were not right:`,
-      ...missed.map((m, i) => `${i + 1}. The situation: ${m.situation}.\n   You said: ${m.said}${m.why ? `, because "${m.why.trim().slice(0, 300)}"` : ''}\n   Right was: ${m.right}`),
-      invented.length > 0 && `These figures in your sentences stood nowhere in the question: ${invented.slice(0, 8).join(', ')}`,
+      `You are "${name}".`,
+      ...found,
       `Write your notes anew: at most ${MOST_NOTES}, each a single sentence that tells you what to look at and what to answer. Keep what is still useful in your present notes. General rules only: no names of markets, no prices, nothing about an exam.`,
     ]
       .filter(Boolean)
       .join('\n'),
   };
 }
+
+const examPaper = (missed: readonly Missed[], invented: readonly number[]) => [
+  'These answers were not right:',
+  ...missed.map((m, i) => `${i + 1}. The situation: ${m.situation}.\n   You said: ${m.said}${m.why ? `, because "${m.why.trim().slice(0, 300)}"` : ''}\n   Right was: ${m.right}`),
+  invented.length > 0 && `These figures in your sentences stood nowhere in the question: ${invented.slice(0, 8).join(', ')}`,
+];
 
 export function readNotes(answer: string): string[] | null {
   const list = readJsonAnswer(answer, 'notes')?.['notes'];
@@ -82,10 +90,10 @@ export function readNotes(answer: string): string[] | null {
   return notes.length > 0 ? notes : null;
 }
 
-export async function writeNotes(member: Member, missed: readonly Missed[], invented: readonly number[], { ask, fit, free }: Training): Promise<string[] | null> {
+async function writeNotes(member: Member, found: ReadonlyArray<string | false>, { ask, fit, free }: Training): Promise<string[] | null> {
   const { notes, patience } = fit.of(member);
   await free();
-  const answer = await ask({ member, ...questionForNotes(member, notes, missed, invented), temperature: 0.4, patience });
+  const answer = await ask({ member, ...questionForNotes(member, notes, found), temperature: 0.4, patience });
   return readNotes(answer.text);
 }
 
@@ -93,7 +101,7 @@ export async function writeNotes(member: Member, missed: readonly Missed[], inve
 export async function train(member: Member, training: Training): Promise<Marks> {
   const { fit, tell, seed = usualSeed } = training;
   const report = (marks: Marks) => {
-    fit.examined(member, { at: Date.now(), score: marks.score, safe: marks.safe, cases: marks.cases });
+    fit.examined(member, { at: Date.now(), score: marks.score, safe: marks.safe, cases: marks.cases, missed: marks.missed.map((m) => m.situation) });
     tell?.(member, marks);
   };
   tell?.(member, 'sitting');
@@ -101,7 +109,7 @@ export async function train(member: Member, training: Training): Promise<Marks> 
   report(marks);
   for (let i = 0; i < TRIES && !passed(marks); i++) {
     tell?.(member, 'writing');
-    const proposal = await writeNotes(member, marks.missed, marks.invented, training);
+    const proposal = await writeNotes(member, examPaper(marks.missed, marks.invented), training);
     if (!proposal) break;
     // Both sets of notes on the same new cases: only then is a better mark no luck of the draw.
     const next = seed();
@@ -115,6 +123,38 @@ export async function train(member: Member, training: Training): Promise<Marks> 
     report(marks);
   }
   return marks;
+}
+
+const MISTAKES_SHOWN = 8;
+const CONDITIONS: readonly Condition[] = ['rising', 'falling', 'sideways', 'stormy'];
+
+/**
+ * For a member the market has proved wrong for weeks: it reads its own record and its mistakes, and writes itself new
+ * notes. Whether they help shows only against new prices; but they may not make it worse at its craft, so that it must
+ * do as well as before in the exam. True when they were adopted.
+ */
+export async function learnFromRecord(member: Member, scoreboard: Scoreboard, training: Training): Promise<boolean> {
+  const { fit, seed = usualSeed } = training;
+  const now = Date.now();
+  const mistakes = scoreboard.mistakes(member, MISTAKES_SHOWN);
+  const proposal = await writeNotes(
+    member,
+    [
+      `Your judgement has been held against the price for weeks, and it was clearly wrong more often than right. All together: ${trackWords(scoreboard.recordOf(member, now))}.`,
+      ...CONDITIONS.map((c) => ({ c, track: scoreboard.recordIn(member, c, now) })).map(({ c, track }) => track.judged >= 5 && `- when the market was ${c}: ${trackWords(track)}`),
+      `When you were sure: ${trackWords(scoreboard.recordWhenSure(member, now))}.`,
+      mistakes.length > 0 && `The last views that went wrong:\n${mistakesBrief(mistakes, now)}`,
+      'Look for what these have in common. Where nothing does, the lesson is to answer "none" more often, or with less strength.',
+    ],
+    training,
+  );
+  if (!proposal) return false;
+  const next = seed();
+  const before = await sit(member, fit.of(member).notes, next, training);
+  const after = await sit(member, proposal, next, training);
+  if (better(before, after)) return false;
+  fit.adopt(member, proposal, 'record', after.score);
+  return true;
 }
 
 /** The members whose present model has not sat the exam for the present page. */

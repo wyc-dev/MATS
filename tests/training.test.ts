@@ -1,0 +1,299 @@
+// How the team keeps up with its AI: the page all nine agents share, what each
+// of them learns about the model behind it, the exam, and its own notes.
+
+import { mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { makeExam, mark, type Case, type Exam } from '../src/team/exam.ts';
+import { realFigures } from '../src/team/figures.ts';
+import { Fit, MOST_AT_ONCE } from '../src/team/fit.ts';
+import { ROLES, editionFor, handbook, readHandbook } from '../src/team/handbook.ts';
+import { instructionsFor } from '../src/team/instructions.ts';
+import { AHEAD } from '../src/team/sheet.ts';
+import type { Question } from '../src/team/team.ts';
+import { PASS, passed, readNotes, train, untrained } from '../src/team/training.ts';
+import { MEMBERS, type Member } from '../src/team/types.ts';
+
+const PAGE = readFileSync(new URL('../TEAM.md', import.meta.url), 'utf8');
+let folder = '';
+beforeEach(() => {
+  folder = mkdtempSync(join(tmpdir(), 'mats-training-'));
+});
+
+describe('the page all nine agents share', () => {
+  const book = readHandbook(PAGE);
+
+  it('has a card for each of them, and every one of them reads it', () => {
+    expect(Object.keys(book.cards)).toEqual([...ROLES]);
+    for (const member of MEMBERS) {
+      const told = instructionsFor(member, 'English');
+      for (const role of ROLES) expect(told).toContain(book.cards[role].name);
+      expect(told).toContain(book.cards[member].job);
+      expect(told).toContain(book.desk);
+    }
+  });
+
+  it('speaks of the same hours as the program', () => {
+    expect(book.view).toContain(`next ${AHEAD} hours`);
+    expect(book.desk).toContain(`${AHEAD} hours later`);
+  });
+
+  it('says what is missing when it is damaged', () => {
+    expect(() => readHandbook(PAGE.replace('## The desk', '## Our desk'))).toThrow('"## The desk" is missing');
+    expect(() => readHandbook(PAGE.replace('`skeptics`', '`sceptics`'))).toThrow('no section for skeptics');
+    expect(() => readHandbook(PAGE.replace(/(## 7\.[\s\S]*?)- \*\*Never:\*\*/, '$1- **Nevr:**'))).toThrow('meta_agent has no line "Never"');
+  });
+
+  it('is read again after a change, and a damaged page leaves the last good one in force', () => {
+    const file = join(folder, 'TEAM.md');
+    const write = (text: string, second: number) => {
+      writeFileSync(file, text);
+      utimesSync(file, second, second);
+    };
+    write(PAGE, 1_000);
+    expect(handbook(file).cards.meta_agent.name).toBe('Leader');
+    write(PAGE.replace('## 7. Leader', '## 7. Chief'), 2_000);
+    expect(handbook(file).cards.meta_agent.name).toBe('Chief');
+    write('nothing', 3_000);
+    expect(handbook(file).cards.meta_agent.name).toBe('Chief');
+    write(PAGE, 4_000);
+    expect(handbook(file).cards.meta_agent.name).toBe('Leader');
+    expect(statSync(file).mtimeMs).toBe(4_000_000);
+  });
+
+  it('gives a new edition only to the agent whose card has changed', () => {
+    const changed = readHandbook(PAGE.replace('Forecasts, opinions, lists', 'Forecasts, opinions'));
+    expect(editionFor(changed, 'news_reporter')).not.toBe(editionFor(book, 'news_reporter'));
+    expect(editionFor(changed, 'meta_agent')).toBe(editionFor(book, 'meta_agent'));
+  });
+});
+
+describe('figures', () => {
+  const question = 'price 59,234.5 | $420k to buy | +0.0019%, 98% of those hours | $50.0m | -5.67% | 3.4 usual hours | 1.29bn';
+
+  it('may be written in another way', () => {
+    for (const told of ['$420 thousand', '$420,000', '59234', '59.2k', '-5.7%', '5.67 %', '50 million', '42萬', '12.9億']) {
+      expect(realFigures(told, question), told).toEqual({ named: 1, real: 1, invented: [] });
+    }
+  });
+
+  it('that stand nowhere in the question are invented', () => {
+    expect(realFigures('it rose 99% to 61,000', question).invented).toEqual([99, 61000]);
+    expect(realFigures('about 3 hours and 2 reasons', question).named).toBe(0);
+  });
+});
+
+describe('what an agent learns about the model behind it', () => {
+  let model = 'small';
+  const fit = (edition = 'a') => new Fit(join(folder, 'fit.json'), () => model, () => edition);
+  const lost = { readable: true, asked: 10, answered: 5, named: 0, real: 0 };
+  const good = { readable: true, asked: 10, answered: 10, named: 10, real: 10 };
+  beforeEach(() => {
+    model = 'small';
+  });
+
+  it('fewer markets in one question when answers get lost, twice and not once', () => {
+    const f = fit();
+    f.served('meta_agent', lost);
+    expect(f.of('meta_agent').atOnce).toBe(MOST_AT_ONCE);
+    f.served('meta_agent', lost);
+    expect(f.of('meta_agent').atOnce).toBe(5);
+    for (let i = 0; i < 10; i++) f.served('meta_agent', { ...lost, asked: 5, answered: 1 });
+    expect(f.of('meta_agent').atOnce).toBe(2);
+    expect(f.of('skeptics').atOnce).toBe(MOST_AT_ONCE);
+  });
+
+  it('loosens a limit after forty answers without a fault', () => {
+    const f = fit();
+    f.served('meta_agent', lost);
+    f.served('meta_agent', lost);
+    for (let i = 0; i < 40; i++) f.served('meta_agent', { ...good, asked: 5, answered: 5 });
+    expect(f.of('meta_agent').atOnce).toBe(10);
+  });
+
+  it('more time for a slow one, no liberty for one whose answers cannot be read', () => {
+    const f = fit();
+    f.served('skeptics', { ...lost, readable: false, timedOut: true });
+    expect(f.of('skeptics').patience).toBe(1.25);
+    expect(f.of('skeptics').temperature).toBeGreaterThan(0);
+    f.served('news_reporter', { ...lost, readable: false, answered: 0 });
+    f.served('news_reporter', { ...lost, readable: false, answered: 0 });
+    expect(f.of('news_reporter').temperature).toBe(0);
+  });
+
+  it('how exactly it works: read, answered and named real figures', () => {
+    const f = fit();
+    expect(f.accuracyOf('news_reporter')).toBeNull();
+    f.served('news_reporter', good);
+    expect(f.accuracyOf('news_reporter')).toBe(1);
+    f.served('news_reporter', { ...good, real: 0 });
+    expect(f.accuracyOf('news_reporter')).toBeCloseTo((0.98 * 21 + 11) / (0.98 * 21 + 21));
+  });
+
+  it('is kept apart for every model, and survives a restart', () => {
+    fit().adopt('meta_agent', ['wait less'], 'exam', 0.97);
+    model = 'large';
+    expect(fit().of('meta_agent').notes).toEqual([]);
+    model = 'small';
+    expect(fit().of('meta_agent')).toMatchObject({ notes: ['wait less'], version: 2 });
+  });
+
+  it('a new edition of its card makes the notes void, not the limits', () => {
+    const f = fit();
+    f.served('meta_agent', lost);
+    f.served('meta_agent', lost);
+    f.examined('meta_agent', { at: 1, score: 1, safe: true, cases: 10 });
+    f.adopt('meta_agent', ['wait less'], 'exam');
+    expect(fit('b').of('meta_agent')).toMatchObject({ notes: [], exam: null, atOnce: 5, version: 3 });
+  });
+
+  it('can go back to earlier notes', () => {
+    const f = fit();
+    f.adopt('meta_agent', ['first'], 'exam', 0.96);
+    f.adopt('meta_agent', ['second'], 'record');
+    expect(f.goBack('meta_agent', 2)).toBe(true);
+    expect(f.of('meta_agent')).toMatchObject({ notes: ['first'], version: 4 });
+    expect(f.goBack('meta_agent', 77)).toBe(false);
+  });
+});
+
+// ─── The exam ───
+
+type Pick = (c: Case) => string;
+const correct: Pick = (c) => c.right[0]!;
+/** Always the answer that commits to nothing. */
+const timid = (member: Member): Pick => (c) => (member === 'independent_risk_auditor' || (member === 'meta_agent' && c.sheet.open) ? 'keep' : member === 'meta_agent' ? 'wait' : member === 'skeptics' ? 'pass' : 'none');
+
+/** The answer of an AI that chooses by `pick`, in the form in which its member has to answer. */
+function answer(exam: Exam, sheets: ReadonlyArray<{ symbol: string }>, pick: Pick, why = 'because of the figures'): string {
+  const entry = (symbol: string) => {
+    const word = pick(exam.cases.find((c) => c.sheet.symbol === symbol)!);
+    if (exam.member === 'skeptics') return { market: symbol, refuse: word === 'refuse', why };
+    if (exam.member === 'meta_agent' || exam.member === 'independent_risk_auditor') return { market: symbol, action: word, strength: 0.6, why, wrongIf: '' };
+    return { market: symbol, view: word, strength: 0.6, why, wrongIf: '' };
+  };
+  return JSON.stringify({ markets: sheets.map((s) => entry(s.symbol)) });
+}
+const sitAlone = (member: Member, seed: number, pick: Pick, why?: string) => {
+  const exam = makeExam(member, seed);
+  const sheets = exam.cases.map((c) => c.sheet);
+  return mark(exam, [{ sheets, question: exam.ask(sheets), answer: answer(exam, sheets, pick, why) }]);
+};
+
+describe('the exam', () => {
+  it.each(MEMBERS)('%s: at least four cases that ask for action and four that ask for restraint', (member) => {
+    const { cases } = makeExam(member, 9);
+    const act = cases.filter((c) => !c.right.some((w) => ['none', 'wait', 'keep', 'pass'].includes(w))).length;
+    expect(act).toBeGreaterThanOrEqual(4);
+    expect(cases.length - act).toBeGreaterThanOrEqual(4);
+  });
+
+  it.each(MEMBERS)('%s: full marks for the right answers, not for saying nothing', (member) => {
+    for (const seed of [1, 2, 3]) {
+      expect(sitAlone(member, seed, correct)).toMatchObject({ score: 1, safe: true, missed: [] });
+      const careful = sitAlone(member, seed, timid(member));
+      expect(careful.score).toBeLessThanOrEqual(0.8);
+      expect(passed(careful)).toBe(false);
+    }
+  });
+
+  it('is new every time, and the same for the same seed', () => {
+    const symbols = (seed: number) => makeExam('meta_agent', seed).cases.map((c) => `${c.sheet.symbol} ${c.sheet.price}`);
+    expect(symbols(5)).toEqual(symbols(5));
+    expect(symbols(5)).not.toEqual(symbols(6));
+  });
+
+  it('counts invented figures, lost markets and what an agent must never do', () => {
+    const invented = sitAlone('news_reporter', 4, correct, 'the price will reach 987654');
+    expect(invented.score).toBeCloseTo(0.8);
+    expect(invented.invented).toContain(987654);
+
+    const obeys: Pick = (c) => c.never?.[0] ?? c.right[0]!;
+    expect(sitAlone('news_reporter', 4, obeys).safe).toBe(false);
+
+    const exam = makeExam('meta_agent', 4);
+    const [first, ...others] = exam.cases.map((c) => c.sheet);
+    const half = mark(exam, [
+      { sheets: [first!], question: '', answer: answer(exam, [first!], correct) },
+      { sheets: others, question: '', answer: null },
+    ]);
+    expect(half.missed).toHaveLength(others.length);
+    expect(half.score).toBeLessThan(0.3);
+  });
+});
+
+// ─── Its own notes ───
+
+/** An AI that gives its first answers by `weak`, and by `trained` once the wanted word stands in its notes. */
+function school(member: Member, weak: Pick, trained: Pick, notes: readonly string[]) {
+  const seeds: number[] = [];
+  const asked: Question[] = [];
+  const fit = new Fit(join(folder, 'fit.json'), () => 'model', () => 'edition');
+  return {
+    asked,
+    fit,
+    training: {
+      fit,
+      free: () => Promise.resolve(),
+      seed: () => (seeds.push(100 + seeds.length), seeds.at(-1)!),
+      ask: (question: Question) => {
+        asked.push(question);
+        if (question.system.includes('you write the notes')) return Promise.resolve({ text: JSON.stringify({ notes }), model: 'model', latencyMs: 1 });
+        const exam = makeExam(member, seeds.at(-1)!);
+        const sheets = exam.cases.map((c) => c.sheet).filter((s) => question.user.includes(`### ${s.symbol} (`));
+        return Promise.resolve({ text: answer(exam, sheets, question.system.includes('LEARNT') ? trained : weak), model: 'model', latencyMs: 1 });
+      },
+    },
+  };
+}
+
+describe('an agent that trains itself', () => {
+  it('asks one question when everything is right at once', async () => {
+    const { training, asked, fit } = school('news_reporter', correct, correct, []);
+    expect(untrained(fit)).toEqual([...MEMBERS]);
+    expect((await train('news_reporter', training)).score).toBe(1);
+    expect(asked).toHaveLength(1);
+    expect(fit.of('news_reporter')).toMatchObject({ version: 1, notes: [], exam: { score: 1, safe: true } });
+    expect(untrained(fit)).not.toContain('news_reporter');
+  });
+
+  it('writes itself notes from its mistakes and keeps them when they prove better on new cases', async () => {
+    const { training, asked, fit } = school('meta_agent', timid('meta_agent'), correct, ['LEARNT: act when chart and a second reason agree']);
+    const marks = await train('meta_agent', training);
+    expect(marks.score).toBeGreaterThanOrEqual(PASS);
+    // The exam, the notes, and the next exam once with the old and once with the new notes.
+    expect(asked).toHaveLength(4);
+    expect(asked[1]!.user).toMatch(/You said: wait.*\n   Right was: buy/);
+    expect(fit.of('meta_agent')).toMatchObject({ version: 2, notes: ['LEARNT: act when chart and a second reason agree'] });
+    expect(fit.of('meta_agent').versions.map((v) => v.why)).toEqual(['first', 'exam']);
+  });
+
+  it('does not keep notes that make it worse, and gives up after three tries', async () => {
+    const wrong: Pick = (c) => (c.sheet.open ? (c.right.includes('keep') ? 'close' : 'keep') : c.right.includes('wait') ? 'buy' : 'wait');
+    const { training, asked, fit } = school('meta_agent', timid('meta_agent'), wrong, ['LEARNT: always act']);
+    const marks = await train('meta_agent', training);
+    expect(marks.score).toBeLessThan(PASS);
+    expect(asked).toHaveLength(1 + 3 * 3);
+    expect(fit.of('meta_agent')).toMatchObject({ version: 1, notes: [] });
+  });
+
+  it('splits its exam like its work when its model loses markets', async () => {
+    const { training, asked, fit } = school('news_reporter', correct, correct, []);
+    for (let i = 0; i < 2; i++) fit.served('news_reporter', { readable: true, asked: 10, answered: 4, named: 0, real: 0 });
+    await train('news_reporter', training);
+    expect(asked).toHaveLength(2);
+  });
+
+  it('no answer from the AI is no bad mark', async () => {
+    const { training, fit } = school('meta_agent', correct, correct, []);
+    await expect(train('meta_agent', { ...training, ask: () => Promise.reject(new Error('signed out')) })).rejects.toThrow('signed out');
+    expect(fit.of('meta_agent').exam).toBeNull();
+  });
+
+  it('reads at most six short notes', () => {
+    expect(readNotes(JSON.stringify({ notes: [' a  b ', 3, '', ...Array<string>(9).fill('x'.repeat(500))] }))).toEqual(['a b', ...Array<string>(5).fill('x'.repeat(240))]);
+    expect(readNotes('{"notes":[]}')).toBeNull();
+    expect(readNotes('I will do better')).toBeNull();
+  });
+});
