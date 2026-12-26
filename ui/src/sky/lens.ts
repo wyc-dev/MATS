@@ -93,8 +93,9 @@ function fit({ net: canvas, stars, box, page }: Room): void {
   stars.height = Math.round((page ? window.innerHeight : box.offsetHeight) * less);
 }
 
-/** The sight must be the last thing brought to the front, or an opened window would cover it. */
+/** A window has opened. The sight must be the last thing brought to the front, or the window would cover it. */
 export function liftSight(): void {
+  onChange();
   if (!sight || !root.hasAttribute('data-sight')) return;
   if (sight.matches(':popover-open')) sight.hidePopover();
   sight.showPopover();
@@ -229,7 +230,13 @@ function onMove(event: PointerEvent): void {
   wake();
 }
 
+/** Something has moved under a mouse that rests: one more picture. That alone does not mean that anybody is there. */
 function onChange(): void {
+  moved = true;
+  plan();
+}
+
+function onScroll(): void {
   moved = true;
   wake();
 }
@@ -244,8 +251,10 @@ function listen(): () => void {
   window.addEventListener('pointerdown', onPress, quiet);
   window.addEventListener('pointerup', onPress, quiet);
   window.addEventListener('pointercancel', onPress, quiet);
-  window.addEventListener('scroll', onChange, { ...quiet, capture: true });
+  window.addEventListener('scroll', onScroll, { ...quiet, capture: true });
   window.addEventListener('keydown', wake, quiet);
+  // A window that has slid into its place.
+  window.addEventListener('animationend', onChange, quiet);
   window.addEventListener('resize', setUp, quiet);
   document.addEventListener('visibilitychange', wake, quiet);
   mouse.addEventListener('change', setUp, { signal });

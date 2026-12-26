@@ -45,7 +45,6 @@ export function openedText(t: Position, language: Lang): string {
 
 export function closedText(t: TradeRecord, review: string | null, language: Lang): string {
   const say = sayer(language);
-  const move = (t.side === 'buy' ? 1 : -1) * (t.exitPrice / t.entryPrice - 1);
   const lines = [
     say('msg_closed', {
       market: nameOf(t.symbol, language),
@@ -56,7 +55,7 @@ export function closedText(t: TradeRecord, review: string | null, language: Lang
     say('msg_facts', {
       from: price(t.entryPrice),
       to: price(t.exitPrice),
-      move: pct(move),
+      move: pct(t.exitPrice / t.entryPrice - 1),
       leverage: t.leverage,
       time: timesIn(say).span(t.closedAt - t.openedAt, true),
       money: say(t.agentId === REAL_MONEY ? 'msg_real' : 'msg_practice'),

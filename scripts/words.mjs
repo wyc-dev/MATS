@@ -11,8 +11,9 @@ const fileOf = (lang) => join(ROOT, 'src', 'words', `${lang}.json`);
 export function languageOf(tag) {
   const [first, ...rest] = String(tag).toLowerCase().split('-');
   const has = (...parts) => rest.some((part) => parts.includes(part));
-  if (first === 'zh') return has('tw', 'hk', 'mo', 'hant') ? 'zh-TW' : 'zh-CN';
-  if (first === 'yue') return has('cn', 'hans') ? 'zh-CN' : 'zh-TW';
+  // The script says more than the country: `zh-Hans-HK` is Simplified Chinese.
+  if (first === 'zh') return has('hans') || !has('hant', 'tw', 'hk', 'mo') ? 'zh-CN' : 'zh-TW';
+  if (first === 'yue') return has('hans') || (has('cn') && !has('hant')) ? 'zh-CN' : 'zh-TW';
   return first === 'pt' ? 'pt-BR' : first;
 }
 
@@ -26,14 +27,17 @@ function chosen() {
   }
 }
 
+/** Whatever stands in a damaged file of settings, MATS has to start. */
+const isKnown = (lang) => typeof lang === 'string' && /^[a-z]{2}(-[A-Z]{2})?$/.test(lang) && existsSync(fileOf(lang));
+
 let words;
 function load() {
-  const lang = [chosen(), languageOf(Intl.DateTimeFormat().resolvedOptions().locale)].find((one) => one && existsSync(fileOf(one))) ?? 'en';
+  const lang = [chosen(), languageOf(Intl.DateTimeFormat().resolvedOptions().locale)].find(isKnown) ?? 'en';
   return JSON.parse(readFileSync(fileOf(lang), 'utf-8'));
 }
 
 /** `{file}` in a text is replaced by `values.file`; what has no value stays as it is written. */
 export function t(key, values = {}) {
-  words ??= load();
+  if (!words) words = load();
   return words[key].replace(/\{(\w+)\}/g, (whole, name) => values[name] ?? whole);
 }

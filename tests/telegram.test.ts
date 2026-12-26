@@ -30,6 +30,8 @@ describe('the words', () => {
     );
     expect(closedText({ ...closed, closeReason: 'turned', pnl: -1 }, '太早進場。', 'zh-TW')).toContain('比特幣（看漲）−2.00%，市場轉向');
     expect(closedText(closed, 'The review.', 'en')).toContain('\n\nThe review.');
+    // A price that fell is told as a fall, also when that was what the trade had waited for.
+    expect(closedText({ ...closed, side: 'sell', exitPrice: 49_000 }, null, 'en')).toContain('(Short) +5.80%. Target reached\n50,000 → 49,000 (price −2.00%');
   });
 
   it('fit into one message however long the thoughts are', () => {

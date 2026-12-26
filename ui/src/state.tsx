@@ -127,7 +127,7 @@ function stageOf(online: boolean | null, live: LiveData | null, { provider, chos
 const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 export function AppProvider({ children }: { children: ReactNode }) {
-  const { why, lang } = useI18n();
+  const { why, lang, standIn } = useI18n();
   const [online, setOnline] = useState<boolean | null>(null);
   const [live, setLive] = useState<LiveData | null>(null);
   const [ai, setAi] = useState<ProvidersReply | null>(null);
@@ -239,10 +239,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const written = live?.settings.language;
   const told = useRef<string | null>(null);
   useEffect(() => {
-    if (!written || told.current === lang) return;
+    if (!written || !connected || standIn || told.current === lang) return;
     told.current = lang;
-    if (written !== lang) api.set({ language: lang }).catch(() => undefined);
-  }, [written, lang]);
+    if (written === lang) return;
+    // Told again when MATS is back.
+    api.set({ language: lang }).catch(() => (told.current = null));
+  }, [written, lang, connected, standIn]);
 
   const positions = useMemo(() => (live?.open ?? []).toSorted((a, b) => b.openedAt - a.openedAt), [live]);
   // Closed trades can be thousands: they are asked for only when something has been added.

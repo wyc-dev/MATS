@@ -1,6 +1,10 @@
 // The ten languages: every one says everything, with the same figures in it.
 
-import { readdirSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { sayer } from '../src/config/words.ts';
 import { languageOf, LANGS, LANGUAGES, savedLanguage } from '../src/shared/languages.ts';
@@ -40,11 +44,33 @@ describe('the words of a language', () => {
 describe('the language of a reader', () => {
   it('is that of the browser when MATS has it', () => {
     expect(['zh-HK', 'zh-Hant', 'zh-CN', 'zh', 'pt-PT', 'es-MX', 'EN-us', 'ja', 'fr'].map(languageOf)).toEqual(['zh-TW', 'zh-TW', 'zh-CN', 'zh-CN', 'pt-BR', 'es', 'en', 'ja', undefined]);
+    // The script says more than the country.
+    expect(['zh-Hans-HK', 'zh-Hant-CN', 'yue-Hans-HK', 'yue-Hant-CN', 'yue-CN', 'yue'].map(languageOf)).toEqual(['zh-CN', 'zh-TW', 'zh-CN', 'zh-TW', 'zh-CN', 'zh-TW']);
   });
 
   it('is the same in the window as on the page', async () => {
     const inWindow = (await import(new URL('../scripts/words.mjs', import.meta.url).href)) as { languageOf: (tag: string) => string };
-    for (const tag of [...LANGS, 'zh-Hant-HK', 'zh-Hans-CN', 'yue-Hant-HK', 'yue-CN', 'pt-PT', 'es-419', 'en-US']) expect(inWindow.languageOf(tag)).toBe(languageOf(tag));
+    for (const tag of [...LANGS, 'zh-Hant-HK', 'zh-Hans-CN', 'zh-Hans-HK', 'zh-Hant-CN', 'yue-Hant-HK', 'yue-Hans-HK', 'yue-Hant-CN', 'yue-CN', 'pt-PT', 'es-419', 'en-US']) expect(inWindow.languageOf(tag)).toBe(languageOf(tag));
+  });
+
+  it.each([
+    ['ja', 'ja'],
+    ['zh', 'zh-TW'],
+    // A damaged setting must not keep MATS from starting: the window then speaks the language of the computer.
+    ['../../package', 'es'],
+    ['nul', 'es'],
+    [{ toString: null }, 'es'],
+    [null, 'es'],
+  ])('is found in the settings by the window: %j', (language, spoken) => {
+    const data = mkdtempSync(join(tmpdir(), 'mats-window-'));
+    mkdirSync(join(data, 'evolution'));
+    writeFileSync(join(data, 'evolution', 'market-agent-config.json'), JSON.stringify({ language }));
+    const said = execFileSync(process.execPath, ['--input-type=module', '-e', "import { t } from './scripts/words.mjs'; console.log(t('win_starting'))"], {
+      cwd: fileURLToPath(new URL('..', import.meta.url)),
+      env: { ...process.env, MATS_DATA_DIR: data, LC_ALL: 'es_MX.UTF-8' },
+      encoding: 'utf8',
+    });
+    expect(said.trim()).toBe(words(spoken)['win_starting']);
   });
 
   it('is kept from the versions that had one Chinese', () => {

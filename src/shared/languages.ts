@@ -25,7 +25,8 @@ export const savedLanguage = (value: unknown): Lang | undefined => (value === 'z
 export function languageOf(tag: string): Lang | undefined {
   const [first, ...rest] = tag.toLowerCase().split('-');
   const has = (...parts: string[]) => rest.some((part) => parts.includes(part));
-  if (first === 'zh') return has('tw', 'hk', 'mo', 'hant') ? 'zh-TW' : 'zh-CN';
-  if (first === 'yue') return has('cn', 'hans') ? 'zh-CN' : 'zh-TW';
+  // The script says more than the country: `zh-Hans-HK` is Simplified Chinese.
+  if (first === 'zh') return has('hans') || !has('hant', 'tw', 'hk', 'mo') ? 'zh-CN' : 'zh-TW';
+  if (first === 'yue') return has('hans') || (has('cn') && !has('hant')) ? 'zh-CN' : 'zh-TW';
   return LANGS.find((lang) => lang.split('-')[0] === first);
 }
