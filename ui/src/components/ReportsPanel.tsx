@@ -48,10 +48,12 @@ function Day({ report: { day, trades, won, result }, canPrint }: { report: Repor
         <p className="muted">{t('reportCount', { n: trades, won })}</p>
       </div>
       {result !== null && <Change value={100 * result} unit="pct" />}
-      <Button small icon={FileText} busy={busy !== null} onClick={show}>
-        {t('reportOpen')}
-      </Button>
-      {canPrint && <IconButton icon={Download} label={t('reportSave', { day: date })} disabled={busy !== null} onClick={() => void save()} />}
+      <span className="days-buttons">
+        <Button small icon={FileText} busy={busy !== null} onClick={show}>
+          {t('reportOpen')}
+        </Button>
+        {canPrint && <IconButton icon={Download} label={t('reportSave', { day: date })} disabled={busy !== null} onClick={() => void save()} />}
+      </span>
     </li>
   );
 }

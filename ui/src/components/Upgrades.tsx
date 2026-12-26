@@ -24,7 +24,7 @@ function Step({ step }: { step: Upgrade }) {
         </p>
         {step.kind === 'code' && step.detail && !step.why && <p>{step.detail}</p>}
         <p className="muted">
-          {[ago(step.since ?? step.at, now), step.why && t(`upWhy_${step.why}`), scores && t('upScores', { a: scores.before === null ? '—' : pct(scores.before), b: pct(scores.after) })]
+          {[ago(step.since ?? step.at, now), scores && t('upScores', { a: scores.before === null ? '—' : pct(scores.before), b: pct(scores.after) }), step.why && t(`upWhy_${step.why}`)]
             .filter(Boolean)
             .join(' · ')}
         </p>
@@ -52,7 +52,7 @@ export function Upgrades() {
   const { steps, busy, obstacle, lookedAt } = live.upgrades;
   const { autoUpgrade } = live.settings;
   const failed = (err: unknown) => notify(why(err), true);
-  const now_ = busy ? (busy.member ? t('upExamOf', { who: t(`role_${busy.member}`) }) : t(`upStage_${busy.stage}`)) : lookedAt ? t('upLooked', { ago: ago(lookedAt, now) }) : t('upNever');
+  const doing = busy && (busy.member ? t('upExamOf', { who: t(`role_${busy.member}`) }) : t(`upStage_${busy.stage}`));
   return (
     <div className="upgrades stack">
       <div className="row">
@@ -72,7 +72,7 @@ export function Upgrades() {
       )}
       <div className="row">
         <p className="muted" aria-live="polite">
-          {now_}
+          {doing ?? (lookedAt ? t('upLooked', { ago: ago(lookedAt, now) }) : t('upNever'))}
           {autoUpgrade && obstacle && ` ${t(`upNo_${obstacle}`)}`}
         </p>
         <Button small busy={busy !== null} disabled={live.paused} onClick={() => void api.lookForUpgrades().catch(failed)}>
