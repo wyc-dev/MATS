@@ -111,8 +111,73 @@ describe('a real order', () => {
       return false;
     };
     expect(await open('btc', 50_000, {}, () => wanted)).toMatchObject({ success: false, error: expect.stringMatching(/^Paused/) });
-    expect(hl.sent.filter((action) => action.type === 'order')).toEqual([]);
+    expect(hl.sent).toEqual([]);
+  });
+
+  // The computer slept while the team was thinking, or the shares were put together. With the old price the trade would be twice as large as allowed.
+  it.each([['twice as high', 100_000], ['half as high', 25_000], ['not known', null]])('is not sent when the price is %s by now', async (_, now) => {
+    const { open } = await desk();
+    if (now) hl.price('BTC', now);
+    else hl.silent = (q) => q.type === 'l2Book';
+    for (const side of ['buy', 'sell'] as const) {
+      expect(await open('btc', 50_000, { side })).toMatchObject({ success: false, error: expect.stringMatching(/the offers did not come, or are too far/) });
+    }
+    expect(hl.sent).toEqual([]);
+  });
+
+  it('is not sent before the exchange has said how much may be borrowed', async () => {
+    const { choices, open } = await desk();
+    choices.maxPortionPct = 0.1;
+    let asked = 0;
+    hl.silent = (q) => q.type === 'meta' && asked++ < 2; // the first time neither part of the exchange answers
+    expect((await open('low', 10, { share: 0.6, leverage: 10 })).success).toBe(false);
     expect(hl.positions.size).toBe(0);
+    await open('low', 10, { share: 0.6, leverage: 10 });
+    expect(hl.positions.get('LOW')).toBeDefined();
+    expect(deposit()).toBeLessThanOrEqual(100.01);
+  });
+
+  it('counts the deposit of one before it whose answer was lost', async () => {
+    const { choices, open } = await desk();
+    choices.maxPortionPct = 0.1;
+    hl.lost = isOpening as never;
+    hl.silent = (q) => q.type === 'userFills';
+    expect((await open('btc', 50_000, { share: 0.16 })).success).toBe(false);
+    expect(deposit()).toBeCloseTo(80, 0);
+    hl.lost = () => false;
+    hl.silent = () => false;
+    await open('eth', 1_800, { share: 0.16 });
+    expect(hl.positions.has('ETH')).toBe(true);
+    expect(deposit()).toBeLessThanOrEqual(100.01);
+  }, 20_000);
+
+  it('whose stop is refused and which finds few takers is not lost sight of while some of it is left', async () => {
+    const { held, open, trades } = await desk();
+    hl.late = true;
+    hl.refuse = (a) => {
+      if (a.type !== 'order' || !a.orders[0]!.t.trigger) return null;
+      hl.filled = 0.4;
+      return 'Invalid TP/SL price.';
+    };
+    await open('btc', 50_000);
+    expect(hl.positions.has('BTC')).toBe(true);
+    expect(held('btc')).toBeDefined();
+    // The stop was refused all the same: MATS stays out of this market afterwards.
+    expect(trades.marketsWithoutStop()).toEqual(['btc']);
+  }, 20_000);
+
+  it('keeps its reason when the round has seen the trade before the answer to the order came', async () => {
+    const { held, open, engine, trades } = await desk();
+    hl.during = async ({ action }) => {
+      if (action?.type !== 'order' || !isOpening(action as never)) return;
+      engine.clearCaches();
+      await trades.sync();
+      expect(held('btc')).toMatchObject({ side: 'buy' });
+      expect(held('btc')!.entryThesis).toBeUndefined();
+    };
+    expect(await open('btc', 50_000)).toMatchObject({ success: true });
+    expect(held('btc')).toMatchObject({ entryThesis: 't' });
+    expect(hl.stops('BTC')).toHaveLength(1);
   });
 
   it('gets its own stop, also right after another trade at the same prices has ended', async () => {

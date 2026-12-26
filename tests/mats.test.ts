@@ -97,6 +97,31 @@ describe('a look', () => {
     expect(decisionOf(played, 'BTC')).toMatchObject({ outcome: { done: false, by: 'moved', figures: { move: expect.closeTo(0.03, 6) } } });
   });
 
+  it('opens nothing at a price that is as old as the question, when no live one comes', async () => {
+    const played = await running(['BTC']);
+    const { markets, state } = played;
+    played.script.leader = { BTC: 'buy' };
+    played.mats.feed.priceOf = () => null;
+    // The list of the markets is as old as the last time somebody has asked for it.
+    let listed = 100;
+    const [all, find] = [markets.all, markets.find];
+    markets.all = async () => {
+      if (state.silent) throw new Error('no answer');
+      listed = state.price['BTC']!;
+      return all();
+    };
+    markets.find = (name) => {
+      const market = find(name);
+      return market && { ...market, price: listed };
+    };
+    played.during.answer = ({ member }) => {
+      if (member === 'skeptics') state.price['BTC'] = 103;
+    };
+    await played.mats.trader.round(true);
+    expect(held(played, 'BTC')).toBeUndefined();
+    expect(decisionOf(played, 'BTC')).toMatchObject({ outcome: { done: false, by: 'moved' } });
+  });
+
   it('takes only the stronger one of two that are the same bet', async () => {
     const played = await running();
     played.script.leader = { BTC: 'buy', ETH: 'buy', 'xyz:GOLD': 'buy' };
@@ -239,6 +264,23 @@ describe('what never waits for the team', () => {
     mats.books.addReal({ symbol: GOLD, side: 'buy', quantity: 10, price: 10, leverage: 2, openedAt: Date.now() - 2 * 3_600_000, stops: { sl: 9.8, tp: 10.4 } });
     await mats.trader.round(false);
     expect(mats.books.openTrades('real')).toMatchObject([{ quantity: 10, averageEntryPrice: 10, stopLossPrice: 9.8 }]);
+  });
+
+  it('a real trade that ended while MATS was off is booked with all it has cost to hold it', async () => {
+    const now = Date.now();
+    const { mats } = await playedMats(undefined, (outside) => {
+      const { ask } = outside.sources;
+      const payments = Array.from({ length: 6 }, (_, i) => ({ time: now - (i + 0.25) * HOUR, fundingRate: '0.001', premium: '0' }));
+      outside.sources.ask = async (body) => ((body as { type: string }).type === 'fundingHistory' ? payments : ask(body));
+    });
+    vi.spyOn(mats.trades, 'kind', 'get').mockReturnValue('real');
+    mats.books.addReal({ symbol: 'BTC', side: 'buy', quantity: 10, price: 100, leverage: 2, openedAt: now - 5 * HOUR, stops: { sl: 98, tp: 104 } });
+    // The exchange tells at the first look that its stop was reached two hours ago.
+    vi.spyOn(mats.real, 'sync').mockImplementation(async () => {
+      mats.books.closeReal('BTC', 98, { price: 98, size: 10, fee: 0, endedAt: now - 2 * HOUR }, 'sl_tp');
+    });
+    await mats.trader.round(false);
+    expect(mats.books.closedTrades('real')).toMatchObject([{ closedAt: now - 2 * HOUR, held: expect.closeTo(3, 6), pnl: expect.closeTo(-23, 6) }]);
   });
 
   it('nothing is decided on a price that is not known', async () => {

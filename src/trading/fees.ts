@@ -26,6 +26,7 @@ export interface ExchangeFill {
   size?: number;
   /** In dollars. */
   fee?: number;
+  endedAt?: number;
 }
 
 /** What an execution really cost, as a share of its value. Undefined when the exchange did not say. */

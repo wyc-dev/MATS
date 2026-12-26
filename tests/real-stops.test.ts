@@ -42,7 +42,7 @@ describe('the stop of a real trade', () => {
 
   it('refused by the exchange three times: the trade is closed again, and not opened anew for a day', async () => {
     hl.refuse = (a) => (a.type === 'order' && a.orders[0]!.t.trigger ? 'Invalid TP/SL price.' : null);
-    const { held, closed, open } = await desk();
+    const { books, held, closed, open } = await desk();
     const refused = { success: false, error: expect.stringMatching(/^\[no-stop\]/) };
     const orders = () => hl.sent.filter((a) => a.type === 'order' && !a.orders[0]!.t.trigger).length;
     expect(await open('btc', 50_000)).toMatchObject(refused);
@@ -55,6 +55,10 @@ describe('the stop of a real trade', () => {
     hl.refuse = () => null;
     vi.setSystemTime(Date.now() + 23 * 3_600_000);
     expect(await open('btc', 50_000)).toMatchObject(refused);
+    // A restart changes nothing about it.
+    const again = await desk(null, JSON.parse(JSON.stringify(books.snapshot())) as never);
+    expect(again.trades.marketsWithoutStop()).toEqual(['btc']);
+    expect(await again.open('btc', 50_000)).toMatchObject(refused);
     expect(orders()).toBe(2);
     vi.setSystemTime(Date.now() + 2 * 3_600_000);
     expect(await open('btc', 50_000)).toMatchObject({ success: true });
@@ -91,6 +95,55 @@ describe('the stop of a real trade', () => {
     expect(hl.stops('BTC').map((o) => o.triggerPx)).toEqual(['49300']);
     expect(hl.unprotected).toEqual([]);
     expect(hl.targets('BTC').map((o) => o.oid)).toEqual(target); // nobody asked to move the target
+  });
+
+  it('that stood at the entry is put back below the price, when it is gone and the price has passed it', async () => {
+    const { open, trades, later, round } = await desk();
+    await open('btc', 50_000);
+    hl.price('BTC', 51_000);
+    later();
+    expect(await trades.moveStop('btc', 50_100)).toBe(true);
+    hl.orders = []; // somebody has cancelled everything
+    hl.price('BTC', 50_050);
+    await round();
+    expect(hl.stops('BTC')).toHaveLength(1);
+    expect(Number(hl.stops('BTC')[0]!.triggerPx)).toBeLessThan(50_050);
+    hl.price('BTC', 50_900);
+    await round();
+    expect(hl.stops('BTC').map((o) => Number(o.triggerPx))).toEqual([50_100]);
+  });
+
+  it('of a trade that ended while the stops were looked after does not come back with the next one', async () => {
+    const { open, trades, later, round } = await desk();
+    await open('doge', 0.1);
+    await open('btc', 50_000);
+    later();
+    // While DOGE is looked after, somebody closes Bitcoin.
+    let asked = 0;
+    hl.during = async ({ type }) => {
+      if (type === 'frontendOpenOrders' && ++asked === 3) await trades.close('btc', 'manual');
+    };
+    await trades.syncStops();
+    hl.during = () => undefined;
+    expect(hl.positions.has('BTC')).toBe(false);
+    later(3 * 3_600);
+    hl.price('BTC', 60_000);
+    expect(await open('btc', 60_000)).toMatchObject({ success: true });
+    const placed = hl.stops('BTC').map((o) => o.triggerPx);
+    for (let i = 0; i < 2; i++) await round();
+    expect(hl.stops('BTC').map((o) => o.triggerPx)).toEqual(placed);
+    expect(Number(placed[0])).toBeGreaterThan(57_000);
+  });
+
+  it('is not touched any more once MATS is back to practice money', async () => {
+    const { choices, open, round, trades } = await desk();
+    await open('btc', 50_000);
+    hl.orders = [];
+    hl.sent.length = 0;
+    choices.tradeMode = 'paper';
+    await round();
+    expect(await trades.moveStop('btc', 49_900)).toBe(false);
+    expect(hl.sent).toEqual([]);
   });
 
   it('stays as it was when the exchange refuses the new one', async () => {
@@ -193,6 +246,25 @@ describe('the stop of a real trade', () => {
     expect(trade!.quantity).toBeCloseTo(size, 8);
     expect(trade!.exitPrice).toBe(49_000);
     expect(trade!.pnl).toBeCloseTo(size * (49_000 - 50_000 - 99_000 * 0.00045), 6);
+  });
+
+  it('is booked alone, and at the time it was reached, when MATS was off and the user has traded there since', async () => {
+    const { closed, open, round, later } = await desk();
+    await open('btc', 50_000);
+    const { size } = hl.positions.get('BTC')!;
+    later();
+    hl.trigger('BTC', 48_500);
+    const endedAt = Date.now();
+    later(3_600);
+    hl.price('BTC', 52_000);
+    hl.byHand('BTC', true, 0.5);
+    later(3_600);
+    hl.price('BTC', 54_000);
+    hl.byHand('BTC', false, 0.5);
+    later(3_600);
+    await round();
+    expect(closed()).toMatchObject([{ exitPrice: 48_500, quantity: size, closeReason: 'sl_tp', closedAt: endedAt }]);
+    expect(closed()[0]!.pnl).toBeLessThan(0);
   });
 
   it('covers what was really bought when only a part of the order was filled', async () => {

@@ -153,14 +153,17 @@ export class Trader {
   private async tidy(): Promise<void> {
     const { trades, desk, settings, markets, feed, changed } = this.office;
     await markets.all();
+    const running = () => trades.running().map((t) => markets.officialName(t.symbol));
     if (trades.kind === 'real') {
+      // A trade may have ended while MATS was off. What it has cost to hold it must be known before it is booked.
+      await desk.follow(running());
       await trades.real.sync();
       await trades.real.syncStops();
       await this.readAccount();
     }
     this.pauseAfterFall();
     const chosen = settings.get().tradingMarkets.map((s) => markets.officialName(s));
-    const open = trades.running().map((t) => markets.officialName(t.symbol));
+    const open = running();
     feed.watch([...chosen, ...open]);
     await desk.prepare(chosen, open);
     // When a company splits its shares, the exchange carries a real trade on by itself, and maybe earlier than the bars show it.
@@ -364,7 +367,8 @@ export class Trader {
 
   private async open({ symbol, why, wrongIf }: Decision, side: Side, opened: ReadonlyArray<{ symbol: string; side: Side }>, stillWanted: () => boolean): Promise<Outcome> {
     const { desk, trades, settings, markets } = this.office;
-    const price = trades.livePrice(symbol) ?? markets.find(symbol)?.price;
+    // The list may be as old as the question. With an old price nobody would notice that the market has moved.
+    const price = trades.livePrice(symbol) ?? (await markets.all().then(() => markets.find(symbol)?.price, () => undefined));
     if (!price) return { done: false, by: 'data', detail: 'no price is known' };
     const late = desk.tooLate(symbol, side, price, opened);
     if (late) return { done: false, by: late.rule, detail: late.why, figures: late.figures };

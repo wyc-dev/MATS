@@ -161,6 +161,13 @@ describe('a real trade', () => {
     expect(real().closeReal('btc', 101, { price: 101, size: 3, fee: 0 }, 'sl_tp')).toMatchObject({ quantity: 3, pnl: 3 });
   });
 
+  it('has ended when the exchange says so, not when MATS hears of it, and is paid for until then', () => {
+    const [openedAt, endedAt] = [Date.now() - 9 * 3_600_000, Date.now() - 5 * 3_600_000];
+    const books = new Books(null, { gap: () => 0, held: (t, until) => (until - t.openedAt) / 3_600_000 });
+    books.addReal(trade({ quantity: 2, openedAt }));
+    expect(books.closeReal('btc', 101, { price: 101, size: 2, fee: 0, endedAt }, 'sl_tp')).toMatchObject({ closedAt: endedAt, held: 4, pnl: 2 - 4 });
+  });
+
   it('is counted with the usual fee when the exchange tells none', () => {
     expect(real().closeReal('btc', 100, undefined, 'manual')!.pnl).toBeCloseTo(-0.18, 10);
     // A trade that wins less than its fees is a loss.

@@ -218,8 +218,13 @@ export class Desk {
     }
     this.flow.save();
     const due = this.scoreboard.due(now);
-    await Promise.all([...open.map((s) => this.load(s, FRESH_MS, now)), ...due.filter((s) => !open.includes(s)).map((s) => this.load(s, JUDGED_EVERY_MS, now))]);
+    await Promise.all([this.follow(open, now), ...due.filter((s) => !open.includes(s)).map((s) => this.load(s, JUDGED_EVERY_MS, now))]);
     if (due.length > 0) this.scoreboard.judge((symbol, at) => this.history.priceAt(symbol, at), now);
+  }
+
+  /** The hours and the payments of the markets with an open trade, as they are now. */
+  async follow(open: readonly string[], now = Date.now()): Promise<void> {
+    await Promise.all(open.map((s) => this.load(s, FRESH_MS, now)));
   }
 
   private async load(symbol: string, freshMs: number, now: number): Promise<void> {

@@ -1,14 +1,15 @@
 // Real trading of MATS in front of the small Hyperliquid of these tests. Load it after `vi.resetModules()`.
 import { vi } from 'vitest';
+import type { SavedBooks } from '../src/trading/books.ts';
 import type { Guard } from '../src/trading/real-trades.ts';
 
 export const KEY = `0x${'0'.repeat(63)}1`; // a published test value that belongs to nobody
 export const ACCOUNT = `0x${'ab'.repeat(20)}`;
 
-export async function desk(guard: Guard | null = null) {
+export async function desk(guard: Guard | null = null, saved: SavedBooks | null = null) {
   const { Books } = await import('../src/trading/books.ts');
   const { RealTrades } = await import('../src/trading/real-trades.ts');
-  const books = new Books();
+  const books = new Books(saved);
   const choices = { tradeMode: 'real' as 'real' | 'paper', maxPortionPct: 0.5 };
   const trades = new RealTrades(books, () => choices, { walletAddress: ACCOUNT, privateKey: KEY }, guard);
   const engine = trades.engine!;

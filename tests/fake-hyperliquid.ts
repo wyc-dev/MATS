@@ -32,6 +32,8 @@ export class FakeHyperliquid {
   lost: (action: Action) => boolean = () => false;
   /** Return true to answer a question with an error. */
   silent: (question: { type: string; dex?: string }) => boolean = () => false;
+  /** Runs while an answer is on its way back: the world moves in the meantime. */
+  during: (asked: { type: string; dex?: string; action?: Action }) => unknown = () => undefined;
   /** The share of an order that finds a buyer or seller. */
   filled = 1;
   /** While true, the list of open trades still shows what was open before (the real one can be some seconds late). */
@@ -184,13 +186,16 @@ export class FakeHyperliquid {
   readonly fetch = async (url: unknown, init?: RequestInit): Promise<Response> => {
     const body = JSON.parse(String(init?.body ?? '{}')) as { type: string; dex?: string; action?: Action };
     if (!String(url).endsWith('/exchange')) {
-      return this.silent(body) ? new Response('error', { status: 500 }) : new Response(JSON.stringify(this.tell(body)));
+      const answer = this.silent(body) ? new Response('error', { status: 500 }) : new Response(JSON.stringify(this.tell(body)));
+      await this.during(body);
+      return answer;
     }
     if (this.refuse(body.action!) === 'network') throw new Error('no answer');
     const answer = this.act(body.action!);
     for (const [coin] of this.positions) {
       if (this.stops(coin).length === 0) this.unprotected.push(`${body.action!.type} ${coin}`);
     }
+    await this.during(body);
     if (this.lost(body.action!)) throw new Error('the answer was lost');
     return new Response(JSON.stringify(answer));
   };

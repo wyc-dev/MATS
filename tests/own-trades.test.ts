@@ -88,6 +88,43 @@ describe("the user's own trades", () => {
     expect(hl.positions.get('BTC')?.size).toBe(0.03);
   });
 
+  // The history of the account does not answer just then: only the trade in the books and the one on the exchange can be compared.
+  it.each([['the same way', true], ['the other way', false]])('are not taken for the trade of MATS that has just ended, when nobody tells whose they are (%s)', async (_, buys) => {
+    const { trades, held, closed, buy, round, later } = await desk();
+    await buy(50_000);
+    vi.setSystemTime(Date.now() + 60_000);
+    hl.trigger('BTC', 48_500);
+    hl.price('BTC', 48_400);
+    hl.byHand('BTC', buys, 0.03);
+    hl.silent = (q) => q.type === 'userFills';
+    later();
+    expect(await trades.close('btc', 'manual')).toBe(false);
+    await round(48_400);
+    expect(hl.positions.get('BTC')).toMatchObject({ size: buys ? 0.03 : -0.03, entry: 48_400 });
+    expect(hl.stops('BTC')).toEqual([]);
+    hl.silent = () => false;
+    await round(48_400);
+    expect(held('btc')).toBeUndefined();
+    expect(closed()).toMatchObject([{ exitPrice: 48_500, closeReason: 'sl_tp' }]);
+    expect(trades.getUsersTrades()).toEqual([{ symbol: 'btc', side: buys ? 'buy' : 'sell' }]);
+  });
+
+  it('are not meant when MATS on another computer has turned the other way: the first trade has ended, the second is a new one', async () => {
+    const first = await desk();
+    await first.buy(50_000);
+    vi.setSystemTime(Date.now() + 60_000);
+    hl.trigger('BTC', 48_500);
+    hl.price('BTC', 48_400);
+    vi.resetModules();
+    const second = await desk();
+    expect(await second.open('btc', 48_400, { side: 'sell' })).toMatchObject({ success: true });
+    await first.round(48_400);
+    expect(first.closed()).toMatchObject([{ side: 'buy', exitPrice: 48_500 }]);
+    expect(first.held('btc')).toMatchObject({ side: 'sell', averageEntryPrice: 48_400 });
+    expect(first.held('btc')!.stopLossPrice).toBeGreaterThan(48_400);
+    expect(hl.stops('BTC')).toHaveLength(1);
+  });
+
   it('are told apart from a trade of MATS whose answer was lost', async () => {
     const { held, buy, round } = await desk();
     hl.lost = (a) => a.type === 'order' && !a.orders[0]!.t.trigger;

@@ -38,6 +38,8 @@ const WHOLE = 0;
 /** An order at the market's price may be filled this far beyond the best offer, or beyond the last known price. */
 const SLACK = 0.005;
 const SLACK_WITHOUT_BOOK = 0.05;
+/** A trade is only opened when the best offer is this close to the price it was sized with. */
+const OPENING_WITHIN = 0.01;
 
 const say = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -287,19 +289,22 @@ export class HyperliquidEngine {
 
   /**
    * How a trade was closed, all parts as one: size, average price and whole fee. An order that closed it and opened
-   * one in the other direction counts with the part that closed. Undefined when nothing of it was sold since then.
+   * one in the other direction counts with the part that closed. It ends where nothing is left of it: what comes after
+   * that is another trade. Undefined when nothing of it was sold since then.
    */
   async closingOf(trade: { symbol: string; side: string }, since: number): Promise<ExchangeClosing | undefined> {
     const sign = trade.side === 'buy' ? 1 : -1;
     const closing: ExchangeClosing = { price: 0, size: 0, fee: 0, endedAt: 0, order: 0 };
-    for (const f of await this.lastFills()) {
-      const before = Number(f.startPosition);
-      const closes = f.side === (sign > 0 ? 'A' : 'B') && Math.sign(before) === sign ? Math.min(Number(f.sz), Math.abs(before)) : 0;
-      if (closes <= 0 || f.time < since || !sameMarket(f.coin, trade.symbol)) continue;
+    const left = (f: AccountFill) => Math.abs(Number(f.startPosition));
+    const here = (await this.lastFills()).filter((f) => f.time >= since && sameMarket(f.coin, trade.symbol));
+    for (const f of here.toSorted((a, b) => a.time - b.time || left(b) - left(a))) {
+      const closes = f.side === (sign > 0 ? 'A' : 'B') && Math.sign(Number(f.startPosition)) === sign ? Math.min(Number(f.sz), left(f)) : 0;
+      if (closes <= 0) continue;
       closing.price = (closing.price * closing.size + Number(f.px) * closes) / (closing.size + closes);
       closing.size += closes;
       closing.fee += (Number(f.fee) * closes) / Number(f.sz);
-      if (f.time > closing.endedAt) Object.assign(closing, { endedAt: f.time, order: f.oid });
+      Object.assign(closing, { endedAt: f.time, order: f.oid });
+      if (left(f) - closes <= left(f) * 1e-6) break;
     }
     return closing.size > 0 ? closing : undefined;
   }
@@ -357,7 +362,7 @@ export class HyperliquidEngine {
     return market && leverageWithin(asked, { most: market.most, feeRate: feeRateIn(symbol) }, FURTHEST);
   }
 
-  /** `stillWanted` is asked as the last thing before the order leaves. */
+  /** `stillWanted` is asked before anything is sent, and again as the last thing before the order leaves. */
   placeOrder(order: Order, stillWanted: () => boolean = () => true): Promise<OrderAnswer> {
     return this.inMarket.run(normalizeSymbol(order.symbol), () => this.place(order, stillWanted));
   }
@@ -368,6 +373,9 @@ export class HyperliquidEngine {
     try {
       const market = await marketOf(order.symbol);
       if (!market) return { success: false, error: `Hyperliquid does not know the market ${order.symbol}` };
+      const worst = await this.limitOf(market.name, order);
+      if (worst === null) return { success: false, error: `${market.name}: the offers did not come, or are too far from the last known price ${order.price}, so no order was sent` };
+      if (!stillWanted()) return { success: false, error: PAUSED_BEFORE_ORDER };
       const refused = order.reduceOnly ? null : await this.setLeverage(market, order);
       if (refused) return { success: false, error: refused };
       const buying = order.side === 'buy';
@@ -377,7 +385,7 @@ export class HyperliquidEngine {
           {
             a: market.number,
             b: buying,
-            p: priceText(await this.limitOf(market.name, order), market.szDecimals, buying ? 'down' : 'up'),
+            p: priceText(worst, market.szDecimals, buying ? 'down' : 'up'),
             s: sizeText(order.quantity, market.szDecimals),
             r: order.reduceOnly === true,
             t: { limit: { tif: 'Ioc' } }, // filled at once or not at all
@@ -419,17 +427,22 @@ export class HyperliquidEngine {
     return `Refused ${market.name}: Hyperliquid did not accept ${leverage}x, so no order was sent (${JSON.stringify(answer.response).slice(0, 120)})`;
   }
 
-  /** The worst price an order takes: a little beyond the best offer of this moment. */
-  private async limitOf(coin: string, { side, price }: Order): Promise<number> {
+  /**
+   * The worst price an order takes: a little beyond the best offer of this moment. Closing works without the offers
+   * too. Opening does not: null when they do not come, or when the last known price, with which the amount was worked
+   * out, turns out to be old. The trade would be larger than the owner allows, and at a price nobody has judged.
+   */
+  private async limitOf(coin: string, { side, price, reduceOnly }: Order): Promise<number | null> {
     const way = side === 'buy' ? 1 : -1;
+    let best = 0;
     try {
       const { levels } = (await askHyperliquid({ type: 'l2Book', coin })) as { levels?: Array<Array<{ px: string }>> };
-      const best = Number(levels?.[side === 'buy' ? 1 : 0]?.[0]?.px);
-      if (best > 0) return best * (1 + way * SLACK);
+      best = Number(levels?.[side === 'buy' ? 1 : 0]?.[0]?.px);
     } catch (err) {
-      log.warn(`${coin}: the offers did not come (${say(err)}), the order goes by the last known price`);
+      log.warn(`${coin}: the offers did not come: ${say(err)}`);
     }
-    return price * (1 + way * SLACK_WITHOUT_BOOK);
+    if (!reduceOnly && !(Math.abs(best / price - 1) <= OPENING_WITHIN)) return null;
+    return best > 0 ? best * (1 + way * SLACK) : price * (1 + way * SLACK_WITHOUT_BOOK);
   }
 
   /**
@@ -453,14 +466,19 @@ export class HyperliquidEngine {
   closePosition(symbol: string, justOpened?: JustOpened): Promise<boolean> {
     return this.inMarket.run(normalizeSymbol(symbol), async () => {
       try {
-        let left = (await this.positionIn(symbol)) ?? (justOpened ? asPosition(symbol, justOpened) : null);
+        let known = justOpened;
+        const stillOpen = async () => (await this.positionIn(symbol)) ?? (known ? asPosition(symbol, known) : null);
+        let left = await stillOpen();
         // A thin market may take the order in parts.
         for (let attempt = 0; left && attempt < 3; attempt++) {
           const { symbol: coin, quantity, currentPrice } = left;
           const answer = await this.place({ symbol: coin, side: left.side === 'buy' ? 'sell' : 'buy', quantity, price: currentPrice, reduceOnly: true });
           if (!answer.success) return false;
-          if (quantity - (answer.filled?.size ?? quantity) < quantity * 1e-6) break;
-          left = await this.positionIn(symbol);
+          const rest = quantity - (answer.filled?.size ?? quantity);
+          if (rest < quantity * 1e-6) break;
+          // A list that does not show the trade yet does not mean that nothing is left of it.
+          if (known) known = { ...known, quantity: rest };
+          left = await stillOpen();
           if (left && attempt === 2) return false;
         }
         // The position is gone: its stop and its target have nothing left to do.

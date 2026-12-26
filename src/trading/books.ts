@@ -222,13 +222,14 @@ export class Books {
   /** A trade that is open on Hyperliquid. One in the same market must have been closed before. */
   addReal(trade: NewTrade): Position {
     const known = this.real.get(normalizeSymbol(trade.symbol));
-    if (known) return known;
+    // The round has seen it on the exchange before the answer to its order was read: then it does not know yet why it was opened.
+    if (known) return Object.assign(known, trade.why && { entryThesis: trade.why }, trade.wrongIf && { wrongIf: trade.wrongIf });
     const position = this.begin(trade, REAL_MONEY);
     this.real.set(position.symbol, position);
     return position;
   }
 
-  /** Hyperliquid has closed it, by an order of MATS or without one. `fill` tells the price and the fee of the closing. */
+  /** Hyperliquid has closed it, by an order of MATS or without one. `fill` tells the price, the fee and the time of it: MATS may have been off. */
   closeReal(symbol: string, price: number, fill: ExchangeFill | undefined, reason: CloseReason): TradeRecord | null {
     const trade = this.real.get(normalizeSymbol(symbol));
     if (!trade) return null;
@@ -237,7 +238,8 @@ export class Books {
     if (fill?.size && fill.size > trade.quantity) trade.quantity = fill.size;
     const at = price > 0 && finite(price) ? price : trade.currentPrice;
     const fees = (trade.averageEntryPrice + at) * trade.quantity * (feeRateOf(fill) ?? feeRateIn(trade.symbol));
-    const record = this.record(trade, at, fees, this.costs.held(trade, Date.now()), reason);
+    const endedAt = fill?.endedAt ?? Date.now();
+    const record = this.record(trade, at, fees, this.costs.held(trade, endedAt), reason, endedAt);
     // The exchange's list can be late: then the same trade is seen, and closed, a second time.
     const twice = this.realClosed.some((t) => t.symbol === record.symbol && t.side === record.side && Math.abs(t.openedAt - record.openedAt) < SAME_OPENING_MS);
     if (twice) return null;
@@ -377,7 +379,7 @@ export class Books {
     trade.updatedAt = Date.now();
   }
 
-  private record(t: Position, exitPrice: number, fees: number, held: number, closeReason: CloseReason): TradeRecord {
+  private record(t: Position, exitPrice: number, fees: number, held: number, closeReason: CloseReason, closedAt = Date.now()): TradeRecord {
     const pnl = gainOf(t, exitPrice) - fees - held;
     log.info(`Trade closed (${closeReason}): ${t.side} ${t.symbol} @ ${exitPrice}, ${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)} dollars after all costs`);
     return {
@@ -394,7 +396,7 @@ export class Books {
       fees,
       held,
       openedAt: t.openedAt,
-      closedAt: Date.now(),
+      closedAt,
       agentId: t.agentId,
       status: 'closed',
       closeReason,

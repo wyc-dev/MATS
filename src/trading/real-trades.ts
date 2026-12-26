@@ -54,13 +54,17 @@ export class RealTrades {
   private account: Account;
   /** One after the other, so that each order sees what the last one has left of the money. */
   private readonly oneOrder = new AsyncMutex();
-  private readonly goneSince = new Map<string, number>();
-  private readonly noStopUntil = new Map<string, number>();
+  /** The round and the rule that moves a stop never look after the stops at the same time: the older wish could win. */
+  private readonly oneCheck = new AsyncMutex();
+  /** When the exchange has refused a stop, by market. */
+  private readonly refusedAt = new Map<string, number>();
+  // What is remembered about an open trade goes with it: the next one in the same market knows nothing of it.
+  private readonly goneSince = new WeakMap<Position, number>();
+  private readonly beyondSince = new WeakMap<Position, number>();
   /** Stops and targets the exchange has not taken yet. */
-  private readonly waiting = new Map<string, Stops>();
-  private readonly beyondSince = new Map<string, number>();
+  private readonly waiting = new WeakMap<Position, Stops>();
   /** Trades whose stop the owner has set by hand on Hyperliquid's page. */
-  private readonly ownersStop = new Set<string>();
+  private readonly ownersStop = new WeakSet<Position>();
   private usersTrades: ReadonlyArray<{ symbol: string; side: OrderSide }> = [];
 
   constructor(books: Books, choices: () => Pick<Choices, 'tradeMode' | 'maxPortionPct'>, account: Account, guard: Guard | null = null) {
@@ -121,9 +125,10 @@ export class RealTrades {
     return this.usersTrades;
   }
 
-  /** Where the exchange has refused a stop within the last day. */
+  /** Where the exchange has refused a stop within the last day. After a restart the books still know it. */
   marketsWithoutStop(now = Date.now()): string[] {
-    return [...this.noStopUntil].flatMap(([symbol, until]) => (until > now ? [symbol] : []));
+    const booked = this.books.closedTrades('real').flatMap((t) => (t.closeReason === 'no_stop' ? [[t.symbol, t.closedAt] as const] : []));
+    return [...new Set([...booked, ...this.refusedAt].flatMap(([symbol, at]) => (now - at < NO_STOP_PAUSE_MS ? [symbol] : [])))];
   }
 
   /** The trades of MATS that are open on Hyperliquid now. Throws when it does not answer. */
@@ -131,10 +136,16 @@ export class RealTrades {
     return this.engine ? this.openTrades(this.engine) : [];
   }
 
-  private isOurs(position: Position): boolean {
-    const copy = this.books.tradeIn(position.symbol, 'real');
-    if (copy && copy.side === position.side && !differs(copy.averageEntryPrice, position.averageEntryPrice)) return true;
-    return position.openedByMats ?? copy !== undefined;
+  /**
+   * The mark on the order that began it tells. Without one, as in trades of version 2, or when the account's history
+   * does not answer, it must be the very trade that is in the books: the owner may have opened one of their own where
+   * the one of MATS has just ended.
+   */
+  private isOurs({ symbol, side, averageEntryPrice, openedByMats }: Position): boolean {
+    if (openedByMats) return true;
+    const copy = this.books.tradeIn(symbol, 'real');
+    if (copy?.side !== side) return false;
+    return !differs(copy.averageEntryPrice, averageEntryPrice) || (openedByMats === undefined && splitBetween(symbol, copy.averageEntryPrice, averageEntryPrice) !== 1);
   }
 
   private async openTrades(engine: HyperliquidEngine): Promise<Position[]> {
@@ -175,8 +186,10 @@ export class RealTrades {
     const balance = await this.getBalance().catch(() => null);
     if (!balance) return no('Could not read the real account balance — no order was sent');
     let open: Position | null;
+    let running: Position[];
     try {
       open = await this.stillOpenIn(engine, symbol);
+      running = await this.openTrades(engine);
     } catch (err) {
       return no(`Could not read the open trades — no order was sent (${say(err)})`);
     }
@@ -191,9 +204,11 @@ export class RealTrades {
     const stop = await this.guard?.check(this.account.walletAddress, balance.total);
     if (stop) return no(`[loss-limit] ${stop}`);
 
-    const leverage = (await engine.leverageFor(symbol, entry.leverage).catch(() => null)) ?? entry.leverage;
-    const deposits = this.books.openTrades('real').reduce((sum, t) => sum + depositOf(t), 0);
-    const size = orderSize({ equity: balance.total, sizePct: entry.sizePct, price, leverage, deposits, maxPortionPct: this.choices().maxPortionPct });
+    const leverage = await engine.leverageFor(symbol, entry.leverage).catch(() => null);
+    if (leverage === null) return no(`${symbol}: the exchange did not say how much may be borrowed here, or would close the trade before its stop — no order was sent`);
+    // As the exchange counts them: a trade whose answer was lost is not in the books yet.
+    const deposits = new Map([...this.books.openTrades('real'), ...running].map((t) => [normalizeSymbol(t.symbol), depositOf(t)]));
+    const size = orderSize({ equity: balance.total, sizePct: entry.sizePct, price, leverage, deposits: [...deposits.values()].reduce((sum, d) => sum + d, 0), maxPortionPct: this.choices().maxPortionPct });
     if ('error' in size) return no(size.error);
     const answer = await engine.placeOrder({ symbol, side, quantity: size.quantity, price, leverage }, stillWanted);
     if (!answer.success) return no(answer.error ?? 'Hyperliquid gave no reason');
@@ -217,12 +232,12 @@ export class RealTrades {
       if (attempt > 0) await wait(1_000);
       if (await engine.setStops(symbol, stops, justOpened)) return { success: true };
     }
-    this.waiting.set(key, stops);
+    this.waiting.set(trade, stops);
+    this.refusedAt.set(key, Date.now());
     if (!(await engine.closePosition(symbol, justOpened))) {
       log.error(`${symbol} IS OPEN ON HYPERLIQUID WITHOUT A STOP, and could not be closed. MATS watches the price and tries again.`);
       return { success: true };
     }
-    this.noStopUntil.set(key, Date.now() + NO_STOP_PAUSE_MS);
     await this.bookEnded(engine, trade, 'no_stop');
     return no(`[no-stop] ${symbol}: the exchange refused the stop-loss, so the trade was closed again`);
   }
@@ -261,10 +276,6 @@ export class RealTrades {
   }
 
   private book(trade: Position, closing: ExchangeClosing | undefined, reason: CloseReason): TradeRecord | null {
-    this.goneSince.delete(trade.symbol);
-    this.waiting.delete(trade.symbol);
-    this.beyondSince.delete(trade.symbol);
-    this.ownersStop.delete(trade.symbol);
     if (closing) this.splitBefore(trade, closing);
     return this.books.closeReal(trade.symbol, closing?.price ?? trade.currentPrice, closing, reason);
   }
@@ -278,9 +289,9 @@ export class RealTrades {
   /** The trade is no longer among the open ones. Without a word in the history it is looked for again for an hour. */
   private async bookEnded(engine: HyperliquidEngine, trade: Position, reason?: CloseReason): Promise<void> {
     const closing = await engine.closingOf(trade, trade.openedAt);
-    const since = this.goneSince.get(trade.symbol) ?? Date.now();
+    const since = this.goneSince.get(trade) ?? Date.now();
     if (!closing && Date.now() - since < NO_HISTORY_MS) {
-      this.goneSince.set(trade.symbol, since);
+      this.goneSince.set(trade, since);
       log.warn(`${trade.symbol} is no longer open, but the history does not tell how it ended; MATS looks again`);
       return;
     }
@@ -295,18 +306,20 @@ export class RealTrades {
     if (!engine) return;
     try {
       const open = new Map((await this.openTrades(engine)).map((p) => [normalizeSymbol(p.symbol), p]));
-      for (const trade of this.books.openTrades('real')) if (!open.has(trade.symbol)) await this.bookEnded(engine, trade);
+      // The owner may have gone back to practice money in the meantime.
+      if (this.active !== engine) return;
+      // One in the other direction is another trade: the first has ended.
+      for (const trade of this.books.openTrades('real')) if (open.get(trade.symbol)?.side !== trade.side) await this.bookEnded(engine, trade);
       for (const [key, now] of open) {
-        this.goneSince.delete(key);
         const trade = this.books.tradeIn(key, 'real') ?? (await this.found(engine, now));
-        if (trade.side !== now.side) {
-          const { sl, tp } = firstStops(now.side, now.averageEntryPrice, await candleCache.getCandles(now.symbol, '1h', 100));
-          Object.assign(trade, { openedAt: now.openedAt, stopLossPrice: sl, takeProfitPrice: tp, originalStopLossPrice: sl, originalTakeProfitPrice: tp, bestPrice: undefined, worstPrice: undefined });
-        }
-        const { side, quantity, averageEntryPrice, leverage } = now;
+        if (trade.side !== now.side) continue; // until it is known how that one ended
+        this.goneSince.delete(trade);
+        const { quantity, averageEntryPrice, leverage } = now;
         // Its stops are only known here: after a split they follow the entry.
-        this.books.split(key, 'real', splitBetween(key, trade.averageEntryPrice, averageEntryPrice));
-        Object.assign(trade, { side, quantity, averageEntryPrice, leverage });
+        const factor = splitBetween(key, trade.averageEntryPrice, averageEntryPrice);
+        if (factor !== 1) this.waiting.delete(trade);
+        this.books.split(key, 'real', factor);
+        Object.assign(trade, { quantity, averageEntryPrice, leverage });
         this.books.price(key, now.currentPrice);
       }
     } catch (err) {
@@ -324,52 +337,51 @@ export class RealTrades {
   }
 
   /** Every open trade of MATS has its stop and its target on the exchange. What the owner set there counts. */
-  async syncStops(): Promise<void> {
-    const engine = this.engine;
-    if (!engine || !this.hasRealTrades()) return;
-    try {
-      const orders = await engine.getOpenOrders();
-      const open = new Map((await this.openTrades(engine)).map((p) => [normalizeSymbol(p.symbol), p]));
-      for (const trade of this.books.openTrades('real')) {
-        const now = open.get(trade.symbol);
-        if (!now || now.side !== trade.side) continue; // the next comparison tells
-        const owners = engine.ownersStops(orders, now);
-        if (owners.sl) this.ownersStop.add(trade.symbol);
-        else this.ownersStop.delete(trade.symbol);
-        const later = this.waiting.get(trade.symbol);
-        const sl = owners.sl ?? later?.sl ?? trade.stopLossPrice;
-        const tp = owners.tp ?? later?.tp ?? trade.takeProfitPrice;
-        const way = trade.side === 'buy' ? 1 : -1;
-        const entry = now.averageEntryPrice;
-        const wanted: Stops = {
-          sl: sl && (way * (entry - sl) > 0 || way * (now.currentPrice - sl) > 0) ? sl : undefined,
-          tp: tp && way * (tp - entry) > 0 ? tp : undefined,
-        };
-        if (!wanted.sl && !wanted.tp) continue;
-        if (!(await engine.setStops(trade.symbol, wanted))) {
-          this.waiting.set(trade.symbol, { sl, tp });
-          continue;
+  syncStops(): Promise<void> {
+    return this.oneCheck.runExclusive(async () => {
+      const engine = this.active;
+      if (!engine || !this.hasRealTrades()) return;
+      try {
+        const orders = await engine.getOpenOrders();
+        const open = new Map((await this.openTrades(engine)).map((p) => [normalizeSymbol(p.symbol), p]));
+        for (const trade of this.books.openTrades('real')) {
+          const now = open.get(trade.symbol);
+          if (!now || now.side !== trade.side) continue; // the next comparison tells
+          // While the others were looked after it may have ended.
+          if (this.books.tradeIn(trade.symbol, 'real') !== trade) continue;
+          const owners = engine.ownersStops(orders, now);
+          if (owners.sl) this.ownersStop.add(trade);
+          else this.ownersStop.delete(trade);
+          const later = this.waiting.get(trade);
+          const sl = owners.sl ?? later?.sl ?? trade.stopLossPrice;
+          const tp = owners.tp ?? later?.tp ?? trade.takeProfitPrice;
+          if (!sl && !tp) continue;
+          if (!(await engine.setStops(trade.symbol, { sl, tp }))) {
+            this.waiting.set(trade, { sl, tp });
+            continue;
+          }
+          this.waiting.delete(trade);
+          if (sl) trade.stopLossPrice = sl;
+          if (tp) trade.takeProfitPrice = tp;
         }
-        this.waiting.delete(trade.symbol);
-        if (wanted.sl) trade.stopLossPrice = wanted.sl;
-        if (wanted.tp) trade.takeProfitPrice = wanted.tp;
+      } catch (err) {
+        log.warn(`The stops could not be compared with Hyperliquid: ${say(err)}`);
       }
-    } catch (err) {
-      log.warn(`The stops could not be compared with Hyperliquid: ${say(err)}`);
-    }
+    });
   }
 
   /** Moves the stop of a trade of MATS towards the price. Away from it, to a larger risk, is not possible. */
   async moveStop(symbol: string, to: number): Promise<boolean> {
+    const engine = this.active;
     const trade = this.books.tradeIn(symbol, 'real');
-    if (!this.engine || !trade || !(to > 0)) return false;
-    const now = this.waiting.get(trade.symbol)?.sl ?? trade.stopLossPrice;
+    if (!engine || !trade || !(to > 0)) return false;
+    const now = this.waiting.get(trade)?.sl ?? trade.stopLossPrice;
     if (now && (trade.side === 'buy' ? to <= now : to >= now)) return false;
     // The owner's own stop stays where the owner has put it.
-    if (this.ownersStop.has(trade.symbol)) return false;
-    this.waiting.set(trade.symbol, { sl: to, tp: trade.takeProfitPrice });
+    if (this.ownersStop.has(trade)) return false;
+    this.waiting.set(trade, { sl: to, tp: trade.takeProfitPrice });
     // The price has just run. With the one remembered from some seconds ago the new stop would seem to lie beyond it.
-    this.engine.clearCaches();
+    engine.clearCaches();
     await this.syncStops();
     return trade.stopLossPrice === to;
   }
@@ -377,15 +389,16 @@ export class RealTrades {
   /** With every new price: the second net under the stop, should the exchange not have it or not act on it. */
   async watch(symbol: string, price: number): Promise<void> {
     const trade = this.books.tradeIn(symbol, 'real');
-    const end = trade && reached(trade, price);
-    if (!trade || !end) {
-      this.beyondSince.delete(normalizeSymbol(symbol));
+    if (!trade) return;
+    const end = reached(trade, price);
+    if (!end) {
+      this.beyondSince.delete(trade);
       return;
     }
-    const since = this.beyondSince.get(trade.symbol) ?? Date.now();
-    this.beyondSince.set(trade.symbol, since);
+    const since = this.beyondSince.get(trade) ?? Date.now();
+    this.beyondSince.set(trade, since);
     if (Date.now() - since < BEYOND_MS) return;
-    this.beyondSince.set(trade.symbol, Date.now());
+    this.beyondSince.set(trade, Date.now());
     log.warn(`${trade.symbol}: the price has passed the ${end === 'sl_tp' ? 'stop' : 'target'}, but the trade is still open; MATS closes it`);
     await this.close(trade.symbol, end);
   }
