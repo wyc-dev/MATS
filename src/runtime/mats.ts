@@ -19,10 +19,10 @@ import { candleCache } from '../data/candle-cache.ts';
 import { LiveFeed } from '../data/live-feed.ts';
 import { askHyperliquid, markets as everyMarket, type Markets } from '../data/markets.ts';
 import { coinMood, newsAbout, worldNews } from '../data/news.ts';
+import { getLLMRouter } from '../llm/index.ts';
 import { PLAIN_LANGUAGES } from '../llm/plain-words.ts';
 import { createLogger } from '../observability/logger.ts';
 import { Reports } from '../report/reports.ts';
-import { getLLMRouter } from '../llm/index.ts';
 import { askAssistant, askAuthor, askMember } from '../team/ask.ts';
 import type { AskAssistant } from '../team/assistant.ts';
 import { Desk, type Sources } from '../team/desk.ts';
@@ -92,6 +92,7 @@ const theRealOne = (): Outside => ({
   shop: {
     inUse: allAssignments,
     offered: async (provider) => (await getLLMRouter().listModelsFor(provider)).map((m) => m.id),
+    instead: (provider, model) => getLLMRouter().insteadOf(provider, model),
     replace: replaceModel,
   },
   program: { root: fileURLToPath(new URL('../..', import.meta.url)), again: (why) => void gracefulShutdown(why, EXIT_AGAIN) },

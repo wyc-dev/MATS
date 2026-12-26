@@ -4,11 +4,11 @@
 // over when it understands the jobs at least as well as the present one.
 
 import { ALL_PROVIDER_TYPES, type LLMProviderType } from '../llm/provider.ts';
+import { successorOf } from '../llm/successor.ts';
 import type { Role } from '../team/handbook.ts';
 import { better, PASS, train, trusted, type Training } from '../team/training.ts';
 import { MEMBERS, type Member } from '../team/types.ts';
 import type { ModelStep, Steps } from './steps.ts';
-import { successorOf } from './successor.ts';
 
 /** The AIs as the owner has set them up. */
 export interface Shop {
@@ -16,6 +16,8 @@ export interface Shop {
   inUse(): ReadonlyArray<{ role: Role; provider: LLMProviderType; model: string }>;
   /** The models an AI program has today. */
   offered(provider: LLMProviderType): Promise<string[]>;
+  /** What answers instead of a model that its program no longer has; null while it has it. */
+  instead(provider: LLMProviderType, model: string): Promise<string | null>;
   replace(provider: LLMProviderType, from: string, to: string): void;
 }
 
@@ -42,6 +44,17 @@ export async function findNewer(shop: Shop, steps: Steps): Promise<Newer[]> {
       const to = successorOf(from, offered);
       if (to) found.push({ provider, from, to });
     }
+  }
+  return found;
+}
+
+/** Models in use that their program no longer has, and what takes their place. */
+export async function findGone(shop: Shop): Promise<Newer[]> {
+  const used = new Map(shop.inUse().map(({ provider, model }) => [`${provider} ${model}`, { provider, from: model }]));
+  const found: Newer[] = [];
+  for (const { provider, from } of used.values()) {
+    const to = await shop.instead(provider, from);
+    if (to) found.push({ provider, from, to });
   }
   return found;
 }

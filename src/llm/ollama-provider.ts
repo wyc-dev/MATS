@@ -197,6 +197,11 @@ export class OllamaProvider implements LLMProvider {
     return this.list.models;
   }
 
+  /** Only for a cloud model: one of this computer is missing because its owner has removed it. */
+  async lacks(model: string): Promise<boolean> {
+    return isCloudModel(model) && (await this.getStatus(model)).state === 'no_model';
+  }
+
   async chat(request: LLMRequest): Promise<LLMResponse> {
     const began = performance.now();
     const patience = request.timeoutMs ?? USUAL_PATIENCE_MS;

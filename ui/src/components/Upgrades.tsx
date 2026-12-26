@@ -34,7 +34,7 @@ function Step({ step }: { step: Upgrade }) {
           {t('upTry')}
         </Button>
       )}
-      {(state === 'trial' || state === 'kept') && (
+      {(state === 'trial' || state === 'kept') && step.why !== 'gone' && (
         <Button small kind="quiet" busy={busy !== null} onClick={() => void doing(api.takeBackUpgrade(step.id))}>
           {t('upBack')}
         </Button>

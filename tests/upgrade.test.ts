@@ -3,7 +3,7 @@
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Fit } from '../src/team/fit.ts';
 import { Scoreboard, type Call } from '../src/team/scoreboard.ts';
 import { MEMBERS } from '../src/team/types.ts';
@@ -13,7 +13,7 @@ import { reasonsAgainst } from '../src/upgrade/inspect.ts';
 import type { Shop } from '../src/upgrade/newer.ts';
 import { writePapers, type PapersWanted } from '../src/upgrade/papers.ts';
 import type { Step } from '../src/upgrade/steps.ts';
-import { readName, successorOf } from '../src/upgrade/successor.ts';
+import { readName, successorOf } from '../src/llm/successor.ts';
 import { verdictOn } from '../src/upgrade/trial.ts';
 import { Upgrades, type Works } from '../src/upgrade/upgrades.ts';
 import type { Obstacle, Workshop } from '../src/upgrade/workshop.ts';
@@ -74,6 +74,8 @@ function world({ allowed = true, pick = () => correct }: { allowed?: boolean; pi
     /** What the tests say about each proposal, one after the other. */
     failures: [] as Array<string | null>,
     merged: true,
+    /** Models that are gone, and what takes their place. */
+    instead: {} as Record<string, string>,
     /** Another text in the questions of the changed program. */
     reads: (question: string) => question.replace('last 12 hours', 'the last 12 hours'),
   };
@@ -86,6 +88,7 @@ function world({ allowed = true, pick = () => correct }: { allowed?: boolean; pi
   const shop: Shop = {
     inUse: () => [...MEMBERS, 'terminal_agent' as const].map((role) => ({ role, provider: 'antigravity', model: state.model })),
     offered: async (provider) => (provider === 'antigravity' ? state.offered : []),
+    instead: async (_provider, model) => state.instead[model] ?? null,
     replace: (_provider, from, to) => {
       expect(state.model).toBe(from);
       state.model = to;
@@ -207,6 +210,19 @@ describe('a newer model', () => {
     expect(state.model).toBe('gemini-4.5-hydrogen-medium');
   });
 
+  it('is forgotten when the owner chooses another AI while it sits the exam', async () => {
+    const { state, works, file } = world();
+    const { askMember } = works;
+    works.askMember = async (question) => {
+      state.model = 'claude-sonnet-5-5-low';
+      return askMember(question);
+    };
+    const upgrades = new Upgrades(file, works);
+    await upgrades.work();
+    expect(state.model).toBe('claude-sonnet-5-5-low');
+    expect(upgrades.view().steps).toEqual([]);
+  });
+
   it('that this account may not use is no use', async () => {
     const { state, works, file } = world();
     works.askMember = async () => Promise.reject(new Error('The model gemini-4.5-hydrogen-medium is not available on your plan'));
@@ -214,6 +230,41 @@ describe('a newer model', () => {
     await upgrades.work();
     expect(state.model).toBe('gemini-4-hydrogen-medium');
     expect(upgrades.view().steps[0]).toMatchObject({ state: 'refused', why: 'failed' });
+  });
+});
+
+describe('a model that is gone', () => {
+  it('is replaced at the first failed question, without the switch, and the owner reads why', async () => {
+    const { state, works, file } = world({ allowed: false });
+    const upgrades = new Upgrades(file, works);
+    state.instead = { 'gemini-4-hydrogen-medium': 'gemini-4.5-hydrogen-medium' };
+    // Three members ask at the same time.
+    for (let i = 0; i < 3; i++) upgrades.asked('404: model gemini-4-hydrogen-medium does not exist');
+    await vi.waitFor(() => expect(state.model).toBe('gemini-4.5-hydrogen-medium'));
+    expect(upgrades.view().steps).toMatchObject([{ kind: 'model', state: 'kept', why: 'gone', from: 'gemini-4-hydrogen-medium', to: 'gemini-4.5-hydrogen-medium' }]);
+    // There is nothing to go back to.
+    expect(await upgrades.back(upgrades.view().steps[0]!.id)).toBe(false);
+  });
+
+  it('is noticed at the daily look as well', async () => {
+    const { state, works, file } = world({ allowed: false });
+    state.offered = ['gemini-4.5-hydrogen-medium'];
+    state.instead = { 'gemini-4-hydrogen-medium': 'gemini-4.5-hydrogen-medium' };
+    const upgrades = new Upgrades(file, works);
+    await upgrades.work();
+    expect(state.model).toBe('gemini-4.5-hydrogen-medium');
+    expect(upgrades.view().steps).toMatchObject([{ state: 'kept', why: 'gone' }]);
+  });
+
+  it('stays when its program still has it: then only the question has failed', async () => {
+    const { state, works, file } = world({ allowed: false });
+    const asked = vi.spyOn(works.shop, 'instead');
+    const upgrades = new Upgrades(file, works);
+    upgrades.asked('The model is not available at the moment');
+    upgrades.asked('Too many requests');
+    await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+    expect(state.model).toBe('gemini-4-hydrogen-medium');
+    expect(upgrades.view().steps).toEqual([]);
   });
 });
 

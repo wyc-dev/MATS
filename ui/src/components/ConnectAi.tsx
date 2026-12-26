@@ -140,7 +140,8 @@ export function ModelChoice({ id, note }: { id: ProviderId; note?: string }) {
       () => void refreshAi().then(() => notify(t('saved'))),
       (err: unknown) => notify(why(err), true),
     );
-  const speed = (m: ModelInfo) => (m.category === 'fast' ? ` · ${t('modelFast')}` : m.category === 'strong' ? ` · ${t('modelStrong')}` : '');
+  // Only a help to choose: behind the chosen one it would be cut on a phone.
+  const speed = (m: ModelInfo) => (m.id === now ? '' : m.category === 'fast' ? ` · ${t('modelFast')}` : m.category === 'strong' ? ` · ${t('modelStrong')}` : '');
   return (
     <label className="field">
       <span>{t('model')}</span>

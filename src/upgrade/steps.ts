@@ -26,6 +26,7 @@ export type StepWhy =
   | 'record' // the price proved it clearly wrong
   | 'owner' // the owner took it back
   | 'crash' // MATS could not start any more (written by scripts/start.mjs)
+  | 'gone' // the AI program no longer had the old model
   | 'update' // a new version from GitHub has replaced it (written by scripts/update.mjs)
   | 'nothing' // the AI saw nothing worth changing
   | 'unreadable' // no usable proposal

@@ -392,6 +392,19 @@ describe('a new installation and an old one', () => {
     expect(existsSync(folder)).toBe(true);
   });
 
+  it('does not begin by itself after a restart when markets were chosen but Start was never pressed', async () => {
+    const { mats, folder } = await playedMats();
+    mats.settings.setMarkets(['BTC']);
+    const again = await playedMats(folder);
+    expect(again.mats.view()).toMatchObject({ paused: true, everStarted: false, settings: { tradingMarkets: ['BTC'] } });
+    // Pressed once, it goes on after the next restart, until somebody presses Pause.
+    again.mats.run.start();
+    const third = await playedMats(folder);
+    expect(third.mats.view()).toMatchObject({ paused: false, everStarted: true });
+    third.mats.run.pause();
+    expect((await playedMats(folder)).mats.view()).toMatchObject({ paused: true, everStarted: true });
+  });
+
   it('goes back to practice money when the key is gone', async () => {
     const folder = newFolder();
     const first = await playedMats(folder);

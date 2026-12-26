@@ -5,10 +5,12 @@
 //
 //   once a day     is there a newer model of a kind that is in use
 //   once a week    does the program need a change; also when a newer model has come
-//   all the time   is what came into service still at least as good as before
+//   all the time   is what came into service still at least as good as before,
+//                  and does the AI program still have the model in use
 //
 // One change at a time. Without the owner's switch nothing is changed: then a
-// newer model is only offered.
+// newer model is only offered. Only a model that is gone is always replaced: the
+// team would fall silent without it.
 
 import { failureOf } from '../llm/provider-health.ts';
 import { createLogger } from '../observability/logger.ts';
@@ -17,7 +19,7 @@ import type { Scoreboard } from '../team/scoreboard.ts';
 import type { Answer, Question } from '../team/team.ts';
 import { MEMBERS, type Member } from '../team/types.ts';
 import { hasWeakness, improve, type AskAuthor, type Stage } from './improve.ts';
-import { examineNewer, findNewer, membersWith, type Shop } from './newer.ts';
+import { examineNewer, findGone, findNewer, membersWith, type Shop } from './newer.ts';
 import { Steps, type CodeStep, type ModelStep, type Step, type StepWhy } from './steps.ts';
 import { verdictOn } from './trial.ts';
 import type { Obstacle, Workshop } from './workshop.ts';
@@ -67,6 +69,7 @@ export class Upgrades {
   private busy: UpgradesView['busy'] = null;
   private obstacle: Obstacle | null = null;
   private running: Promise<void> | null = null;
+  private replacing: Promise<void> | null = null;
   /** The owner has asked for a look at everything now. */
   private wanted = false;
   /** MATS is about to start again. */
@@ -86,8 +89,9 @@ export class Upgrades {
     return { steps: this.steps.all().slice(0, 12), busy: this.busy, obstacle: this.obstacle, lookedAt: this.steps.lookedAt };
   }
 
-  /** Every question of the team, for the one that is on trial. */
+  /** Every question of the team: for the one that is on trial, and to notice that a model is gone. */
   asked(failure: string | null): void {
+    if (failure !== null && failureOf(failure) === 'model') void this.replaceGone();
     const step = this.steps.onTrial();
     if (!step || (failure !== null && !ITS_FAULT.has(failureOf(failure)))) return;
     this.steps.set(step.id, failure === null ? { heard: (step.heard ?? 0) + 1 } : { lost: (step.lost ?? 0) + 1 });
@@ -114,7 +118,7 @@ export class Upgrades {
   /** The owner does not want it any more. */
   async back(id: number): Promise<boolean> {
     const step = this.steps.get(id);
-    return step !== undefined && (step.state === 'trial' || step.state === 'kept') && this.takeBack(step, 'owner', '');
+    return step !== undefined && step.why !== 'gone' && (step.state === 'trial' || step.state === 'kept') && this.takeBack(step, 'owner', '');
   }
 
   /** One thing at a time; null when another one is being done. */
@@ -166,8 +170,27 @@ export class Upgrades {
 
   // ─── Models ───
 
+  /** The program of an AI no longer has a model that is in use. Its agents sit the exam anew, and real money waits for that. */
+  private replaceGone(): Promise<void> {
+    const work = async () => {
+      try {
+        for (const { provider, from, to } of await findGone(this.works.shop)) {
+          this.works.shop.replace(provider, from, to);
+          this.steps.begin<ModelStep>({ kind: 'model', at: Date.now(), state: 'kept', why: 'gone', provider, from, to });
+          log.warn(`${provider} no longer has ${from}: ${to} works instead`);
+        }
+      } catch (err) {
+        log.warn(`Nobody could say whether the models in use still exist: ${say(err)}`);
+      } finally {
+        this.replacing = null;
+      }
+    };
+    return (this.replacing ??= work());
+  }
+
   private async lookForModels(now: number): Promise<void> {
     const { shop } = this.works;
+    await this.replaceGone();
     for (const offer of this.steps.offers()) if (membersWith(shop, offer.provider, offer.from).length === 0) this.steps.drop(offer.id);
     for (const found of await findNewer(shop, this.steps)) {
       this.steps.begin<ModelStep>({ kind: 'model', at: now, state: 'offered', ...found });
@@ -203,6 +226,11 @@ export class Upgrades {
     if (!judged.fit) {
       log.info(`${step.to} did not do as well as ${step.from} in the exam`);
       this.steps.set(step.id, { state: 'refused', why: 'exam', scores, detail });
+      return false;
+    }
+    // The owner has chosen another AI, or gone back to an older model, while the exam ran.
+    if (membersWith(shop, step.provider, step.from).length === 0) {
+      this.steps.drop(step.id);
       return false;
     }
     const exact = this.exactness(members);

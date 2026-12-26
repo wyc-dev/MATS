@@ -74,6 +74,11 @@ export async function handleProviderRoute(
       const model = textField(body, 'defaultModel');
       if (model === null) return refuse(400, 'bad_model', 'Invalid defaultModel');
       router.setDefaultProvider(id, model);
+      if (!model) {
+        // The model used last time may be gone since then.
+        const instead = await router.insteadOf(id, router.getDefaultModelForProvider(id));
+        if (instead) router.setProviderDefaultModel(id, instead);
+      }
       return ok({ defaultProvider: id, defaultModel: router.getDefaultModelForProvider(id) });
     }
 

@@ -37,6 +37,8 @@ export class RunState {
       // No file yet. Whoever has already chosen markets keeps what they had: running.
       this.everStarted = hasMarkets;
       this.paused = !hasMarkets;
+      // Written down at once: markets chosen now, without Start, must not begin to trade after a restart.
+      this.save();
     }
   }
 

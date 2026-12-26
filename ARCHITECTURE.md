@@ -269,7 +269,9 @@ flowchart LR
 
 ### A newer model
 
-[`successor.ts`](src/upgrade/successor.ts) and [`newer.ts`](src/upgrade/newer.ts). A successor has the same name with a higher number: the "flash" of one family is never replaced by its "pro". It is not believed because it is newer. It sits the exam of every agent it would work for, the Leader and the Doubter first, may write notes like any other, and takes over when it is trusted with every job and passes on average, or is not clearly worse than the present one. Without the switch it is only offered to you.
+[`successor.ts`](src/llm/successor.ts) and [`newer.ts`](src/upgrade/newer.ts). A successor has the same name with a higher number: the "flash" of one family is never replaced by its "pro". It is not believed because it is newer. It sits the exam of every agent it would work for, the Leader and the Doubter first, may write notes like any other, and takes over when it is trusted with every job and passes on average, or is not clearly worse than the present one. Without the switch it is only offered to you.
+
+An old model may also simply disappear. Codex, Antigravity and Ollama say which models they have; when one in use is no longer among them, its successor takes its place at once, or else the usual model of the same program, with the switch off as well: the team would fall silent without it. Every agent sits the exam anew, real money waits for that, and the page says what was replaced.
 
 ### A better program
 

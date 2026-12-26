@@ -13,6 +13,8 @@ const CATEGORIES = ['crypto', 'stocks', 'indices', 'commodities', 'fx'] as const
 /** As many markets as MATS studies in one look. */
 export const MOST = 10;
 const FIRST_ROWS = 6;
+/** Most markets cost 0.045 % an order or far less. At 0.09 % few moves are large enough to pay for a trade. */
+const HIGH_FEE = 0.0005;
 
 export function MarketName({ symbol }: { symbol: string }) {
   const { lang } = useI18n();
@@ -99,7 +101,7 @@ export function MarketFinder({ onAdded }: { onAdded?: (symbol: string) => void }
             <li key={m.symbol} className="market">
               <span className="market-what">
                 <MarketName symbol={m.symbol} />
-                {m.feeRate !== undefined && <span className="muted">{t('fees', { money: usd(m.feeRate * 2 * 100) })}</span>}
+                {m.feeRate !== undefined && <span className="muted">{t(m.feeRate > HIGH_FEE ? 'feesHigh' : 'fees', { money: usd(m.feeRate * 2 * 100) })}</span>}
               </span>
               <span className="market-price">
                 <span className="figure">{price(m.price)}</span>

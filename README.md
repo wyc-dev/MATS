@@ -34,10 +34,10 @@ curl -L https://github.com/wyc-dev/MATS/archive/MATS_Backend.tar.gz | tar xz
 The first start takes a minute or two and opens the dashboard in your browser. Then it is three steps: **connect an AI, choose your markets, press Start.** If [Node.js](https://nodejs.org) 22 or newer is missing, a free program, its download page opens first.
 
 <p><picture>
-  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/app-phone-dark.webp">
-  <source media="(max-width: 600px)" srcset="docs/images/app-phone-light.webp">
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/app-dark.webp">
-  <img src="docs/images/app-light.webp" width="100%" alt="The dashboard with practice money: what the team is doing, what it decided about each market and why, and the open trades.">
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/start-phone-dark.webp">
+  <source media="(max-width: 600px)" srcset="docs/images/start-phone-light.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/start-dark.webp">
+  <img src="docs/images/start-light.webp" width="100%" alt="The first page: Google AI is connected, Bitcoin, the 500 large US companies and gold are chosen, and the Start button is ready. You begin with $1,000 of practice money.">
 </picture></p>
 
 Next time, double-click `start.command` or `start.bat` in the folder `MATS-MATS_Backend`. To update, turn MATS off and paste the two lines again: your settings and trades stay.
@@ -54,6 +54,15 @@ Next time, double-click `start.command` or `start.bat` in the folder `MATS-MATS_
 - **Nine jobs, no copies.** Every agent has figures the others do not see, and every one reads [the same page](TEAM.md) about who does what.
 - **No question is wasted.** Code does the arithmetic. Your AI is asked only when something has happened and its answer can change something: seven questions a look at most, none in a quiet hour.
 - **You are the owner.** Tell the Assistant "no trades at the weekend" or "never sell gold", and it becomes a rule the whole desk obeys.
+
+One look on a quiet Saturday, with practice money: eight markets, six questions, one trade, and every reason in plain words.
+
+<p><picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/app-phone-dark.webp">
+  <source media="(max-width: 600px)" srcset="docs/images/app-phone-light.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/app-dark.webp">
+  <img src="docs/images/app-light.webp" width="100%" alt="The running dashboard on 26 December 2026 with practice money. Seven markets wait. Coinbase has been falling for nine hours, news and the long way agree, so the team has sold it, with a stop-loss and a target, and says what would prove it wrong.">
+</picture></p>
 
 ## It keeps getting better
 

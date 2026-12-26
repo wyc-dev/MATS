@@ -218,7 +218,7 @@ export interface Agent {
 }
 
 export type UpgradeState = 'offered' | 'testing' | 'trial' | 'kept' | 'back' | 'refused';
-type UpgradeWhy = 'exam' | 'inexact' | 'silent' | 'record' | 'owner' | 'crash' | 'update' | 'nothing' | 'unreadable' | 'forbidden' | 'tests' | 'changed' | 'failed';
+type UpgradeWhy = 'exam' | 'inexact' | 'silent' | 'record' | 'owner' | 'crash' | 'gone' | 'update' | 'nothing' | 'unreadable' | 'forbidden' | 'tests' | 'changed' | 'failed';
 
 /** A newer AI model, or a change MATS has made to its own program. */
 export interface Upgrade {

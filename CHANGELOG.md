@@ -14,10 +14,11 @@ All notable changes to MATS are documented in this. See [ARCHITECTURE.md](ARCHIT
 - Every opinion, decision and refusal is compared with the real price four hours later. Whoever is right is heard more, whoever is wrong sits out.
 - Every agent takes an exam with the AI you use, writes itself notes about its mistakes and adjusts its limits, separately for every model.
 - **Automatic upgrades**, off until you switch them on: newer models take over when they pass the exam, and your AI may improve the program itself on a branch of its own, through every test and the exam, on trial, and taken back when it does worse. Orders, stops, limits and keys are out of its reach.
+- When an AI program no longer has the model you use, its successor takes its place, and the page says so. Before, the team would have fallen silent.
 - Real money waits until the Leader and the Doubter have passed their exam with your AI.
 
 **The page**
-- One way to start: connect an AI, choose the markets, press Start. "Slow and steady" is gone. If you used it, choose your markets and press Start again; an open trade stays with its stop.
+- One way to start: connect an AI, choose the markets, press Start. Nothing begins by itself before you have pressed it. "Slow and steady" is gone. If you used it, choose your markets and press Start again; an open trade stays with its stop.
 - Nine cards show what each agent said, how often it was right, its exam and its notes.
 - **Daily report**, off until you switch it on: every day as a PDF made to be shared, after all fees, in percent only. Any day can also be opened as a report by hand.
 

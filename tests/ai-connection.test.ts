@@ -572,3 +572,53 @@ describe('a short cut in the connection', () => {
     expect(calls).toBe(1);
   });
 });
+
+describe('a model that its program no longer has', () => {
+  const LIST = 'gemini-4-hydrogen-low\tA\ngemini-4-hydrogen-medium\tB\ngemini-4.5-carbon-low\tC\n';
+  const agyWith = (list: string | Error) =>
+    new AntigravityCliProvider(async (_bin, args) => {
+      if (args[0] !== 'models') return { stdout: 'ok', stderr: '' };
+      if (list instanceof Error) throw list;
+      return { stdout: list, stderr: '' };
+    });
+  const routerWith = (agy: AntigravityCliProvider, chosen: string) => {
+    const store = new ProviderConfigStore(join(mkdtempSync(join(tmpdir(), 'mats-gone-')), 'provider-config.json'));
+    store.setProviderDefaultModel('antigravity', chosen);
+    return new LLMRouter({ store, providers: { antigravity: agy } });
+  };
+
+  it('is missing only when the program itself has listed the others', async () => {
+    expect(await agyWith(LIST).lacks('gemini-4-hydrogen-medium')).toBe(false);
+    expect(await agyWith(LIST).lacks('gemini-3-carbon-low')).toBe(true);
+    // No list: MATS knows a few names itself, but that proves nothing.
+    expect(await agyWith(TOO_SLOW).lacks('gemini-3-carbon-low')).toBe(false);
+    const codex = new CodexCliProvider(async () => ({ stdout: JSON.stringify({ models: [{ slug: 'gpt-6.2-sol', visibility: 'list' }] }), stderr: '' }));
+    expect(await codex.lacks('gpt-5.4-mini')).toBe(true);
+    expect(await codex.lacks('gpt-6.2-sol')).toBe(false);
+  });
+
+  it('makes way for a newer one of its kind, otherwise for the usual one', async () => {
+    const router = routerWith(agyWith(LIST), '');
+    expect(await router.insteadOf('antigravity', 'gemini-4-hydrogen-medium')).toBeNull();
+    expect(await router.insteadOf('antigravity', 'gemini-4-carbon-low')).toBe('gemini-4.5-carbon-low');
+    expect(await router.insteadOf('antigravity', 'gemini-pro-orchestrator')).toBe('gemini-4-hydrogen-medium');
+    expect(await routerWith(agyWith('claude-opus-5-5-low\tA\n'), '').insteadOf('antigravity', 'gemini-4-carbon-low')).toBe('claude-opus-5-5-low');
+    // One that is asked with a key says so itself when a model is gone, and the owner chooses.
+    expect(await router.insteadOf('openai', 'gpt-4')).toBeNull();
+  });
+
+  it('is not used again when the owner comes back to this AI', async () => {
+    const shared = getLLMRouter();
+    vi.spyOn(shared, 'setDefaultProvider').mockImplementation(() => undefined);
+    vi.spyOn(shared, 'getDefaultModelForProvider').mockReturnValue('gpt-5.4-mini');
+    const instead = vi.spyOn(shared, 'insteadOf').mockResolvedValue('gpt-6.2-sol');
+    const saved = vi.spyOn(shared, 'setProviderDefaultModel').mockImplementation(() => undefined);
+    const choose = (body: object) => handleProviderRoute('POST', '/api/providers/default', new URLSearchParams(), { provider: 'codex', ...body });
+    await choose({});
+    expect(saved.mock.calls).toEqual([['codex', 'gpt-6.2-sol']]);
+    // Whoever names a model gets it.
+    await choose({ defaultModel: 'gpt-6-luna' });
+    expect(instead).toHaveBeenCalledTimes(1);
+    vi.restoreAllMocks();
+  });
+});

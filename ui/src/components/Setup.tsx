@@ -11,8 +11,11 @@ import { accountOf, LoginTrouble, ModelChoice, SIGN_IN, SigningIn, useLogin, WIT
 import { MarketFinder, MarketName, MOST } from './MarketFinder';
 import { Button, Change, Dialog } from './ui';
 
-/** The markets of the public record, see docs/track-record.md. Every other one is a tap further. */
-const FIRST_MARKETS = ['BTC', 'BNB', 'xyz:SP500', 'xyz:GOLD', 'xyz:SILVER', 'xyz:CL', 'xyz:MU', 'xyz:SNDK', 'xyz:SKHX', 'xyz:DRAM'];
+/**
+ * The markets of the public record, see docs/track-record.md, with Nvidia in the place of gold: gold costs ten times
+ * the fees of its neighbours, and in 13 months its usual move never once paid for them. Every other market is a tap further.
+ */
+const FIRST_MARKETS = ['BTC', 'BNB', 'xyz:SP500', 'xyz:NVDA', 'xyz:SILVER', 'xyz:CL', 'xyz:MU', 'xyz:SNDK', 'xyz:SKHX', 'xyz:DRAM'];
 
 /** What runs behind the account. */
 const PROGRAM: Partial<Record<ProviderId, string>> = { antigravity: 'Antigravity', codex: 'Codex', 'claude-code': 'Claude Code' };

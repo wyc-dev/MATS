@@ -363,6 +363,11 @@ export class CodexCliProvider implements LLMProvider {
     return [...CODEX_CURATED_MODELS];
   }
 
+  async lacks(model: string): Promise<boolean> {
+    await this.listModels();
+    return this.modelCache !== null && !this.modelCache.models.some((m) => m.id === model);
+  }
+
   async chat(request: LLMRequest): Promise<LLMResponse> {
     const startTime = performance.now();
     const model = request.model?.trim() || this.getDefaultModel();
@@ -616,6 +621,11 @@ export class AntigravityCliProvider implements LLMProvider {
       // Fallback to curated Antigravity catalog
     }
     return [...ANTIGRAVITY_CURATED_MODELS];
+  }
+
+  async lacks(model: string): Promise<boolean> {
+    await this.listModels();
+    return this.modelCache !== null && !this.modelCache.models.some((m) => m.id === model);
   }
 
   async chat(request: LLMRequest): Promise<LLMResponse> {

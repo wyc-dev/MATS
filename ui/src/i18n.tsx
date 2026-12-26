@@ -153,6 +153,7 @@ const TEXT = {
   showChart: ['Show the chart of {name}', '顯示{name}的走勢圖'],
   showMore: ['Show more', '顯示更多'],
   fees: ['Fees {money} per $100', '每 $100 手續費 {money}'],
+  feesHigh: ['High fees: {money} per $100', '手續費偏高：每 $100 {money}'],
   marketsFull: ['Ten is the most. Remove one first.', '最多十個，請先移除一個。'],
   notLookedYet: ['Not looked at yet', '尚未分析'],
 
@@ -451,6 +452,7 @@ const TEXT = {
   upWhy_record: ['The price proved it wrong too often.', '對照價格後，看錯的次數太多。'],
   upWhy_owner: ['You took it back.', '你已將它還原。'],
   upWhy_crash: ['MATS could not start with it.', 'MATS 無法啟動，已自動還原。'],
+  upWhy_gone: ['The old model is no longer offered.', '舊模型已經下架。'],
   upWhy_update: ['A new version of MATS took its place.', '已由 MATS 新版本取代。'],
   upWhy_nothing: ['Your AI found nothing worth changing.', '你的 AI 認為沒有需要修改的地方。'],
   upWhy_unreadable: ['The proposal could not be used.', '提出的修改無法使用。'],

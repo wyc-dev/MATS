@@ -30,10 +30,10 @@ export function verdictOn(step: Step, { fit, scoreboard }: { fit: Fit; scoreboar
   if (heard + lost >= ENOUGH_QUESTIONS && lost > heard) return { state: 'back', why: 'silent', detail: `${lost} of ${heard + lost} questions had no answer` };
   for (const member of members) {
     const { checks, right } = fit.of(member);
-    const now_ = checks > 0 ? right / checks : 1;
+    const share = checks > 0 ? right / checks : 1;
     const before = exact[member] ?? 1;
-    if (heard >= ENOUGH_QUESTIONS && checks >= ENOUGH_CHECKS && now_ < EXACT && now_ < before - CLEARLY_LESS) {
-      return { state: 'back', why: 'inexact', detail: `${member}: ${pct(before)} → ${pct(now_)}` };
+    if (heard >= ENOUGH_QUESTIONS && checks >= ENOUGH_CHECKS && share < EXACT && share < before - CLEARLY_LESS) {
+      return { state: 'back', why: 'inexact', detail: `${member}: ${pct(before)} → ${pct(share)}` };
     }
     const record = scoreboard.recordSince(member, since, now);
     if (record.judged >= ENOUGH_VIEWS && record.sure <= -2) return { state: 'back', why: 'record', detail: `${member}: right in ${record.right} of ${record.judged}` };

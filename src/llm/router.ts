@@ -30,6 +30,7 @@ import {
   CodexCliProvider,
 } from './cli-providers.ts';
 import { ProviderHealthBook, isAuthFailure } from './provider-health.ts';
+import { successorOf } from './successor.ts';
 
 const BUILTIN_PROVIDER_DEFAULT_MODELS: Record<LLMProviderType, string> = {
   ollama: DEFAULT_OLLAMA_MODEL,
@@ -395,5 +396,16 @@ export class LLMRouter implements LLMProvider {
     const impl = this.providers.get(id);
     if (!impl?.listModels) return [];
     return impl.listModels();
+  }
+
+  /**
+   * What answers instead of a model that its program no longer has: a newer one of the same kind,
+   * otherwise the usual one. Null while the program has it, and when it cannot say.
+   */
+  async insteadOf(id: LLMProviderType, model: string): Promise<string | null> {
+    if (!(await this.providers.get(id)?.lacks?.(model))) return null;
+    const offered = (await this.listModelsFor(id)).map((m) => m.id).filter((other) => other !== model);
+    const usual = BUILTIN_PROVIDER_DEFAULT_MODELS[id];
+    return successorOf(model, offered) ?? (offered.includes(usual) ? usual : (offered[0] ?? null));
   }
 }

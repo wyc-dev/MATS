@@ -100,6 +100,8 @@ export interface LLMProvider {
   /** `model` is the one the user chose for this provider. */
   getStatus?(model?: string): Promise<ProviderStatus>;
   listModels?(): Promise<ProviderModelInfo[]>;
+  /** True only when the program itself says that it does not have this model any more. */
+  lacks?(model: string): Promise<boolean>;
   /** Check a key before it is saved. */
   verifyKey?(key: string, address?: string): Promise<{ state: ProviderConnectionState; detail: string }>;
 }
