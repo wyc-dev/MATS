@@ -8,7 +8,7 @@ import { chartBrief } from '../src/team/briefs.ts';
 import { Fit } from '../src/team/fit.ts';
 import { pick } from '../src/team/pick.ts';
 import { Scoreboard, type Call } from '../src/team/scoreboard.ts';
-import { MEMBERS } from '../src/team/types.ts';
+import { MEMBERS, type Member } from '../src/team/types.ts';
 import { applyEdits, OPEN_FILES, readProposal, type OpenFile } from '../src/upgrade/edits.ts';
 import type { Message } from '../src/upgrade/improve.ts';
 import { reasonsAgainst } from '../src/upgrade/inspect.ts';
