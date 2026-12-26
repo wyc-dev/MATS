@@ -20,10 +20,12 @@ export function becomeClone() {
   const again = isClone();
   if (again && git('config', MARK) === null) return;
 
-  say('  Fetching the history of MATS, for later updates …');
+  say('  Preparing later updates …');
   const done = [
     ...(again ? [] : [['init', '--quiet'], ['symbolic-ref', 'HEAD', `refs/heads/${BRANCH}`], ['config', MARK, 'true'], ['remote', 'add', 'origin', HOME]]),
-    // Only what happened when; the files of older versions stay at GitHub.
+    // All files of this version in one go: git would ask for them one by one, which takes minutes.
+    ['fetch', '--quiet', '--no-tags', '--no-filter', '--depth=1', 'origin', version],
+    // Of all others only what happened when; their files stay at GitHub until they are needed.
     ['fetch', '--quiet', '--no-tags', '--filter=blob:none', 'origin', `+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}`],
     ['reset', '--quiet', '--mixed', version],
     ['branch', '--quiet', `--set-upstream-to=origin/${BRANCH}`],

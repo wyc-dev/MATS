@@ -213,8 +213,15 @@ describe('a download without a history', () => {
   it('names its version, and becomes a clone that can be updated and can upgrade itself', async () => {
     const version = git(['rev-parse', 'HEAD']);
     expect(read('scripts/downloaded.txt', folder).trim()).toBe(version);
+    // There is a newer one already when the folder is started for the first time.
+    write('README.md', 'newer\n');
+    commit('newer');
     becomeClone();
     expect(git(['rev-parse', 'HEAD'], folder)).toBe(version);
+    expect(git(['rev-list', '--count', 'HEAD..@{upstream}'], folder)).toBe('1');
+    // All files of this version are here, so that git need not ask for each of them; those of the newer one are not.
+    expect(git(['rev-list', '--objects', '--missing=print', 'HEAD'], folder)).not.toMatch(/^\?/m);
+    expect(git(['rev-list', '--objects', '--missing=print', '--all'], folder)).toMatch(/^\?/m);
     expect(git(['status', '--porcelain'], folder)).toBe('');
     expect(await new Workshop(folder, join(folder, 'data', 'upgrade')).obstacle()).toBeNull();
     write('src/a.ts', 'export const a = 9;\n');
@@ -236,6 +243,7 @@ describe('a download without a history', () => {
     commit('news');
     download();
     becomeClone();
+    expect(git(['rev-list', '--objects', '--missing=print', git(['rev-parse', 'HEAD'])], folder)).not.toMatch(/^\?/m);
     expect(read('TEAM.md', folder)).toBe('one\ntwo\nthree\n');
     expect(git(['rev-parse', 'HEAD'], folder)).toBe(git(['rev-parse', 'HEAD']));
     expect(git(['status', '--porcelain'], folder)).toBe('');
