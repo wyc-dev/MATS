@@ -1,0 +1,56 @@
+// What the scripts beside this file share.
+
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+export const say = (text = '') => console.log(text);
+
+export function stop(...lines) {
+  say();
+  for (const line of lines) say(`  ${line}`);
+  say();
+  process.exit(1);
+}
+
+/** From the environment, or from the file `.env`. */
+function setting(name) {
+  const file = process.env.MATS_ENV_FILE || join(ROOT, '.env');
+  const written = existsSync(file) ? new RegExp(`^${name}=(.+)$`, 'm').exec(readFileSync(file, 'utf-8'))?.[1].trim() : undefined;
+  return process.env[name] || written;
+}
+
+export const port = () => setting('API_PORT') || '3456';
+
+export async function isMats(address) {
+  try {
+    const reply = await fetch(`${address}/api/health`, { signal: AbortSignal.timeout(2_000) });
+    return (await reply.json()).app === 'mats';
+  } catch {
+    return false;
+  }
+}
+
+/** Who makes MATS's own commits (src/upgrade/workshop.ts). */
+export const MATS_ITSELF = 'mats@localhost';
+
+/** The answer of git without the last line break; null when it refused. */
+export function git(...args) {
+  const own = ['core.hooksPath=/dev/null', 'commit.gpgsign=false', 'user.name=MATS', `user.email=${MATS_ITSELF}`].flatMap((s) => ['-c', s]);
+  const done = spawnSync('git', [...own, ...args], { cwd: ROOT, encoding: 'utf-8', env: { ...process.env, GIT_EDITOR: 'true' } });
+  return done.status === 0 ? done.stdout.trimEnd() : null;
+}
+
+/** Changes the steps MATS has written down about its upgrades. `change` gets each one and returns true when it has changed it. */
+export function changeUpgrades(change) {
+  const file = join(setting('MATS_DATA_DIR') || join(ROOT, 'data'), 'evolution', 'upgrades.json');
+  try {
+    const book = JSON.parse(readFileSync(file, 'utf-8'));
+    if (book.steps.filter(change).length > 0) writeFileSync(file, JSON.stringify(book, null, 2));
+  } catch {
+    /* There are none. */
+  }
+}

@@ -10,6 +10,7 @@
   },
   "scripts": {
     "start": "node scripts/start.mjs",
+    "update": "node scripts/update.mjs",
     "predev": "node scripts/start.mjs --prepare",
     "dev": "concurrently -n api,ui -c cyan,green \"tsx watch --ignore \\\"data/**\\\" src/index.ts\" \"npm --prefix ui run dev\"",
     "dev:backend": "tsx watch --ignore \"data/**\" src/index.ts",
@@ -17,7 +18,6 @@
     "build": "npm run typecheck && npm run build:ui",
     "build:ui": "npm --prefix ui run build",
     "typecheck": "tsc --noEmit",
-    "lint": "tsc --noEmit",
     "test": "vitest run --maxWorkers=1",
     "test:watch": "vitest --maxWorkers=1"
   },

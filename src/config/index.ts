@@ -71,7 +71,7 @@ const envSchema = z.object({
   // Which AI, and which model of it. The keys can also be entered on the page.
   MATS_LLM_PROVIDER: z.enum(['ollama', 'openai', 'codex', 'claude-code', 'anthropic', 'antigravity', 'gemini']).optional(),
   OLLAMA_BASE_URL: z.string().url().default('http://localhost:11434'),
-  OLLAMA_MODEL_DEFAULT: z.string().default('glm-5.3-flash:cloud'),
+  OLLAMA_MODEL_DEFAULT: z.string().default('deepseek-v4.1-flash:cloud'),
   OPENAI_API_KEY: z.string().default(''),
   OPENAI_BASE_URL: z.string().url().default('https://api.openai.com/v1'),
   OPENAI_MODEL_DEFAULT: z.string().default('gpt-6-luna'),

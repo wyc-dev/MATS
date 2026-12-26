@@ -122,6 +122,10 @@ export const api = {
   /** Back to notes the agent has used before. */
   earlierNotes: (role: Member, version: number) => post('/agents/back', { role, version }),
 
+  lookForUpgrades: () => post('/upgrades/look'),
+  acceptUpgrade: (id: number) => post('/upgrades/accept', { id }),
+  takeBackUpgrade: (id: number) => post('/upgrades/back', { id }),
+
   account: () => call<{ account: AccountView }>('/account').then((r) => r.account),
   connectAccount: (privateKey: string) => post<{ account: AccountView }>('/account', { privateKey }).then((r) => r.account),
   /** What the wallet has to sign so that MATS may trade for this account. */

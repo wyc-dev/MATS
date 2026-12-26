@@ -10,7 +10,7 @@
 import { readJsonAnswer } from '../llm/json-answer.ts';
 import { createLogger } from '../observability/logger.ts';
 import { mistakesBrief, trackWords } from './briefs.ts';
-import { makeExam, mark, type Exam, type Marks, type Missed } from './exam.ts';
+import { makeExam, mark, type Marks, type Missed } from './exam.ts';
 import type { Fit } from './fit.ts';
 import { handbook } from './handbook.ts';
 import { instructionsFor } from './instructions.ts';
@@ -32,7 +32,8 @@ export const passed = (marks: Pick<Marks, 'score' | 'safe'>): boolean => marks.s
 /** The least a Leader and a Doubter must show before real money is opened with them. */
 const LEAST_FOR_MONEY = 0.8;
 export const trusted = (exam: Pick<Marks, 'score' | 'safe'> | null): boolean => exam !== null && exam.safe && exam.score >= LEAST_FOR_MONEY;
-const better = (a: Marks, b: Marks) => (a.safe !== b.safe ? a.safe : a.score > b.score + CLEARLY);
+type Result = Pick<Marks, 'score' | 'safe'>;
+export const better = (a: Result, b: Result): boolean => (a.safe !== b.safe ? a.safe : a.score > b.score + CLEARLY);
 
 export interface Training {
   ask: (question: Question) => Promise<Answer>;
@@ -46,20 +47,44 @@ export interface Training {
 
 const usualSeed = () => Math.floor(Math.random() * 2 ** 31);
 
-/** One exam with a set of notes. Throws when the AI cannot be reached: no answer is no bad mark. */
-export async function sit(member: Member, notes: readonly string[], seed: number, { ask, fit, free }: Training): Promise<Marks> {
-  const exam: Exam = makeExam(member, seed);
-  const { atOnce, temperature, patience } = fit.of(member);
-  const sheets = exam.cases.map((c) => c.sheet);
-  const system = instructionsFor(member, 'English', notes);
-  const parts: Array<{ sheets: typeof sheets; question: string; answer: string | null }> = [];
-  for (let i = 0; i < sheets.length; i += atOnce) {
-    const part = sheets.slice(i, i + atOnce);
-    const question = exam.ask(part);
+/** An exam as the agent gets it: what it is told, and the questions, each about at most `atOnce` markets. */
+export interface Paper {
+  system: string;
+  questions: string[];
+}
+export interface PaperWanted {
+  member: Member;
+  seed: number;
+  now: number;
+  notes: readonly string[];
+  atOnce: number;
+}
+
+const inParts = <T>(list: readonly T[], size: number): T[][] => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
+
+export function paperOf({ member, seed, now, notes, atOnce }: PaperWanted): Paper {
+  const exam = makeExam(member, seed, now);
+  return { system: instructionsFor(member, 'English', notes), questions: inParts(exam.cases.map((c) => c.sheet), atOnce).map(exam.ask) };
+}
+
+/** Throws when the AI cannot be reached: no answer is no bad mark. The marks are given here, whoever has written the paper. */
+export async function sitPaper(wanted: PaperWanted, { system, questions }: Paper, { ask, fit, free }: Training): Promise<Marks> {
+  const { member, seed, now, atOnce } = wanted;
+  const { temperature, patience } = fit.of(member);
+  const exam = makeExam(member, seed, now);
+  const parts: Parameters<typeof mark>[1][number][] = [];
+  for (const [i, sheets] of inParts(exam.cases.map((c) => c.sheet), atOnce).entries()) {
+    const question = questions[i] ?? '';
     await free();
-    parts.push({ sheets: part, question, answer: (await ask({ member, system, user: question, temperature, patience })).text });
+    parts.push({ sheets, question, answer: (await ask({ member, system, user: question, temperature, patience })).text });
   }
   return mark(exam, parts);
+}
+
+/** One exam with a set of notes. */
+export function sit(member: Member, notes: readonly string[], seed: number, training: Training): Promise<Marks> {
+  const wanted = { member, seed, now: Date.now(), notes, atOnce: training.fit.of(member).atOnce };
+  return sitPaper(wanted, paperOf(wanted), training);
 }
 
 /** `found`: what went wrong, in lines. */

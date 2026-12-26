@@ -209,7 +209,6 @@ export class OpenAIProvider implements LLMProvider {
       const data = (await res.json()) as {
         model?: string;
         choices?: Array<{ message?: { content?: string | null } }>;
-        usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
       };
       const content = data.choices?.[0]?.message?.content ?? '';
       return {
@@ -217,13 +216,6 @@ export class OpenAIProvider implements LLMProvider {
         model: data.model ?? model,
         provider: 'openai',
         latencyMs: Math.round(performance.now() - startTime),
-        usage: data.usage
-          ? {
-              promptTokens: data.usage.prompt_tokens ?? 0,
-              completionTokens: data.usage.completion_tokens ?? 0,
-              totalTokens: data.usage.total_tokens ?? 0,
-            }
-          : undefined,
       };
     } finally {
       clearTimeout(timer);

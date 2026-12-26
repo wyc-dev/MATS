@@ -184,7 +184,6 @@ export class AnthropicProvider implements LLMProvider {
         model?: string;
         stop_reason?: string;
         content?: Array<{ type?: string; text?: string }>;
-        usage?: { input_tokens?: number; output_tokens?: number };
       };
       const content = (data.content ?? [])
         .filter((b) => b.type === 'text' && typeof b.text === 'string')
@@ -196,16 +195,11 @@ export class AnthropicProvider implements LLMProvider {
       if (!content && data.stop_reason === 'max_tokens') {
         throw new Error('Claude ran out of room before it could answer');
       }
-      const promptTokens = data.usage?.input_tokens ?? 0;
-      const completionTokens = data.usage?.output_tokens ?? 0;
       return {
         content,
         model: data.model ?? model,
         provider: 'anthropic',
         latencyMs: Math.round(performance.now() - startTime),
-        usage: data.usage
-          ? { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens }
-          : undefined,
       };
     } finally {
       clearTimeout(timer);

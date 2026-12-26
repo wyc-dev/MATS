@@ -170,6 +170,28 @@ function extractTextFromJsonEnvelope(raw: string): string {
   return trimmed;
 }
 
+/**
+ * What Claude Code says beside its answer: whether it is one at all (a used-up limit comes in the same place), and
+ * which model has given it. "sonnet" is another model after every release.
+ */
+export function readClaudeCode(raw: string, asked: string): { content: string; model: string } {
+  interface Result {
+    is_error?: boolean;
+    result?: string;
+    errors?: string[];
+    modelUsage?: Record<string, { outputTokens?: number }>;
+  }
+  let said: Result;
+  try {
+    said = JSON.parse(raw) as Result;
+  } catch {
+    return { content: extractTextFromJsonEnvelope(raw), model: asked };
+  }
+  if (said.is_error) throw new Error(`claude: ${(said.result || said.errors?.join(' ') || 'ended with an error').slice(0, 300)}`);
+  const [most] = Object.entries(said.modelUsage ?? {}).sort(([, a], [, b]) => (b.outputTokens ?? 0) - (a.outputTokens ?? 0));
+  return { content: extractTextFromJsonEnvelope(raw), model: most?.[0] ?? asked };
+}
+
 interface CliStatusSpec {
   id: LLMProviderType;
   label: string;
@@ -514,8 +536,7 @@ export class ClaudeCodeCliProvider implements LLMProvider {
       (timeout) => this.runner('claude', args, { timeout }),
     );
     return {
-      content: extractTextFromJsonEnvelope(stdout),
-      model,
+      ...readClaudeCode(stdout, model),
       provider: 'claude-code',
       latencyMs: Math.round(performance.now() - startTime),
     };

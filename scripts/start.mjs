@@ -10,9 +10,8 @@ import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { changeUpgrades, git, isMats, port, ROOT, say, stop } from './common.mjs';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const UI = join(ROOT, 'ui');
 const LOG = join(ROOT, 'logs', 'mats.log');
 const LOG_LIMIT = 20 * 1024 * 1024;
@@ -24,15 +23,7 @@ const BAD_SETTING = 4;
 const AGAIN = 42;
 
 const showLog = process.argv.includes('--log');
-const say = (text = '') => console.log(text);
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
-
-function stop(...lines) {
-  say();
-  for (const line of lines) say(`  ${line}`);
-  say();
-  process.exit(1);
-}
 
 /** npm, the way it was started: on Windows `npm` alone is not a program. */
 function npm(...args) {
@@ -82,21 +73,6 @@ function buildDashboard() {
   say('  The dashboard could not be built, so you see the one from before.');
 }
 
-function port() {
-  const file = process.env.MATS_ENV_FILE || join(ROOT, '.env');
-  const written = existsSync(file) ? /^API_PORT=(\d+)/m.exec(readFileSync(file, 'utf-8'))?.[1] : undefined;
-  return process.env.API_PORT || written || '3456';
-}
-
-async function isMats(address) {
-  try {
-    const reply = await fetch(`${address}/api/health`, { signal: AbortSignal.timeout(2_000) });
-    return (await reply.json()).app === 'mats';
-  } catch {
-    return false;
-  }
-}
-
 function openBrowser(address) {
   if (process.env.MATS_AUTO_OPEN_BROWSER === '0') return;
   const [file, ...args] =
@@ -132,12 +108,24 @@ function logFile() {
 
 /** Says so when a newer MATS is out. Fetching it stays the user's decision: this program can hold a trading key. */
 function lookForUpdate() {
-  const git = (args, then) => execFile('git', args, { cwd: ROOT, timeout: 30_000 }, (err, out) => !err && then(out.trim()));
-  git(['fetch', '--quiet'], () =>
-    git(['rev-list', '--count', 'HEAD..@{upstream}'], (count) => {
-      if (Number(count) > 0) say('  A newer MATS is out. To get it: stop MATS, type "git pull", and start it again.\n');
-    }),
-  );
+  execFile('git', ['fetch', '--quiet'], { cwd: ROOT, timeout: 30_000 }, (err) => {
+    if (!err && Number(git('rev-list', '--count', 'HEAD..@{upstream}')) > 0) say('  A newer MATS is out. To get it: stop MATS, type "npm run update", and start it again.\n');
+  });
+}
+
+/** What MATS has changed about its own program must not keep it from starting. True when something was taken back. */
+function takeBackUpgrade() {
+  let done = false;
+  changeUpgrades((step) => {
+    if (step.kind !== 'code' || step.state !== 'trial') return false;
+    if (git('revert', '-m', '1', '--no-edit', step.after) === null) {
+      git('revert', '--abort');
+      return false;
+    }
+    done = true;
+    return Object.assign(step, { state: 'back', why: 'crash' });
+  });
+  return done;
 }
 
 async function run(address) {
@@ -159,7 +147,8 @@ async function run(address) {
     const began = Date.now();
     child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts'], {
       cwd: ROOT,
-      env: { ...process.env, MATS_AUTO_OPEN_BROWSER: first ? (process.env.MATS_AUTO_OPEN_BROWSER ?? '1') : '0' },
+      // MATS_KEEPER: somebody is here to start it again after it has upgraded itself.
+      env: { ...process.env, MATS_KEEPER: '1', MATS_AUTO_OPEN_BROWSER: first ? (process.env.MATS_AUTO_OPEN_BROWSER ?? '1') : '0' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     child.stdout.on('data', log.write);
@@ -185,8 +174,16 @@ async function run(address) {
       stop(`Another program already uses port ${port()}.`, 'Close it, or write API_PORT=3457 into the file .env, and start MATS again.');
     }
     if (code === BAD_SETTING) stop('The file .env has a mistake. Correct it, or delete the line, and start MATS again:', ...log.lastLines(4));
-    if (code === AGAIN) continue;
+    if (code === AGAIN) {
+      say('  MATS starts again.');
+      continue;
+    }
     quick = Date.now() - began < 30_000 ? quick + 1 : 0;
+    if (quick === 2 && takeBackUpgrade()) {
+      say('  An upgrade MATS had made itself kept it from starting. It has been taken back.');
+      quick = 0;
+      continue;
+    }
     if (quick >= 3) stop('MATS cannot start. These are its last words:', ...log.lastLines(8), '', `Everything it wrote: ${LOG}`);
     say('  MATS stopped by surprise. It starts again in 5 seconds …');
     await pause(5_000);

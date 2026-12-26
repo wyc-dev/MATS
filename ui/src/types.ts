@@ -224,6 +224,27 @@ export interface Agent {
   atOnce: number | null;
 }
 
+export type UpgradeState = 'offered' | 'testing' | 'trial' | 'kept' | 'back' | 'refused';
+export type UpgradeWhy = 'exam' | 'inexact' | 'silent' | 'record' | 'owner' | 'crash' | 'update' | 'nothing' | 'unreadable' | 'forbidden' | 'tests' | 'changed' | 'failed';
+
+/** A newer AI model, or a change MATS has made to its own program. */
+export interface Upgrade {
+  id: number;
+  kind: 'model' | 'code';
+  at: number;
+  state: UpgradeState;
+  why?: UpgradeWhy;
+  detail?: string;
+  /** In service since. */
+  since?: number;
+  scores?: { before: number | null; after: number };
+  /** Of a model. */
+  from?: string;
+  to?: string;
+  /** Of a change of the program. */
+  title?: string;
+}
+
 export interface LiveData {
   version: string;
   paused: boolean;
@@ -240,6 +261,7 @@ export interface LiveData {
     cyclePeriodMinutes: number;
     language: Language;
     dailyReport: boolean;
+    autoUpgrade: boolean;
   };
   money: {
     balance: number | null;
@@ -271,6 +293,14 @@ export interface LiveData {
   reply: string;
   /** Who is taking an exam or working on its notes now. */
   school: { member: Member; at: number } | null;
+  upgrades: {
+    /** Newest first. */
+    steps: readonly Upgrade[];
+    busy: { step: number; stage: 'tests' | 'writing' | 'exam'; member?: Member } | null;
+    /** Why MATS cannot change its own program here. */
+    obstacle: 'no_git' | 'no_branch' | 'own_changes' | 'no_keeper' | null;
+    lookedAt: number;
+  };
 }
 
 export interface AccountView {

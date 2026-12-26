@@ -186,7 +186,7 @@ export class GeminiProvider implements LLMProvider {
 
       const data = (await res.json()) as {
         candidates?: Array<{ finishReason?: string; content?: { parts?: Array<{ text?: string }> } }>;
-        usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number };
+        modelVersion?: string;
       };
       const content = (data.candidates?.[0]?.content?.parts ?? [])
         .map((p) => (typeof p.text === 'string' ? p.text : ''))
@@ -197,16 +197,9 @@ export class GeminiProvider implements LLMProvider {
       }
       return {
         content,
-        model,
+        model: data.modelVersion ?? model,
         provider: 'gemini',
         latencyMs: Math.round(performance.now() - startTime),
-        usage: data.usageMetadata
-          ? {
-              promptTokens: data.usageMetadata.promptTokenCount ?? 0,
-              completionTokens: data.usageMetadata.candidatesTokenCount ?? 0,
-              totalTokens: data.usageMetadata.totalTokenCount ?? 0,
-            }
-          : undefined,
       };
     } finally {
       clearTimeout(timer);

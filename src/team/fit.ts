@@ -18,6 +18,8 @@ const CALM = 40;
 /** Counts fade: about the last fifty answers decide. */
 const FADE = 0.98;
 const VERSIONS_KEPT = 12;
+/** So many answers in a row from another model are no slip of its name. */
+const ANOTHER_ONE = 3;
 
 export interface ExamResult {
   at: number;
@@ -61,10 +63,16 @@ export interface ModelFit {
   calm: number;
   faults: number;
   versions: Version[];
+  /** The model that has really answered. A name such as "sonnet" can stand for another one tomorrow. */
+  by?: string;
+  /** Answers in a row from another one than that. */
+  others?: number;
 }
 
 /** What the program can check in one answer without asking anybody. */
 export interface Served {
+  /** The model that says it has answered. */
+  by?: string;
   /** The answer could be read at all. */
   readable: boolean;
   timedOut?: boolean;
@@ -92,30 +100,45 @@ const fresh = (edition: string, now: number): ModelFit => ({
   versions: [{ number: 1, at: now, notes: [], score: null, why: 'first' }],
 });
 
+/** What is known about every agent with every model that has answered for it. */
+interface Shelf {
+  known: Record<string, ModelFit>;
+}
+
+function openShelf(file: string): Shelf {
+  if (!existsSync(file)) return { known: {} };
+  try {
+    return { known: JSON.parse(readFileSync(file, 'utf8')) as Record<string, ModelFit> };
+  } catch {
+    log.warn('The notes of the agents could not be read; they start anew');
+    return { known: {} };
+  }
+}
+
 export class Fit {
   private readonly file: string;
   private readonly modelOf: (member: Member) => string;
   private readonly editionOf: (member: Member) => string;
-  private known: Record<string, ModelFit> = {};
+  private readonly shelf: Shelf;
 
-  constructor(file: string, modelOf: (member: Member) => string, editionOf: (member: Member) => string) {
+  constructor(file: string, modelOf: (member: Member) => string, editionOf: (member: Member) => string, shelf = openShelf(file)) {
     this.file = file;
     this.modelOf = modelOf;
     this.editionOf = editionOf;
-    if (!existsSync(file)) return;
-    try {
-      this.known = JSON.parse(readFileSync(file, 'utf8')) as Record<string, ModelFit>;
-    } catch {
-      log.warn('The notes of the agents could not be read; they start anew');
-    }
+    this.shelf = shelf;
+  }
+
+  /** The same book, open at another model: for one that sits its exam before it comes into service. */
+  with(model: string): Fit {
+    return new Fit(this.file, () => model, this.editionOf, this.shelf);
   }
 
   private save(): void {
-    atomicWriteFileSafe(this.file, JSON.stringify(this.known, null, 2));
+    atomicWriteFileSafe(this.file, JSON.stringify(this.shelf.known, null, 2));
   }
 
   startOver(): void {
-    this.known = {};
+    this.shelf.known = {};
     this.save();
   }
 
@@ -123,14 +146,21 @@ export class Fit {
   of(member: Member, now = Date.now()): ModelFit {
     const key = `${member} ${this.modelOf(member)}`;
     const edition = this.editionOf(member);
-    const known = this.known[key];
+    const known = this.shelf.known[key];
     if (known && known.edition === edition) return known;
     // The page has changed: the notes were made for the old one, the limits belong to the model.
     const { atOnce, temperature, patience, versions } = known ?? fresh(edition, now);
     const number = known ? (versions.at(-1)?.number ?? 0) + 1 : 1;
     const next: ModelFit = { ...fresh(edition, now), atOnce, temperature, patience, version: number };
     next.versions = known ? [...versions, { number, at: now, notes: [], score: null, why: 'first' as const }].slice(-VERSIONS_KEPT) : next.versions;
-    return (this.known[key] = next);
+    return (this.shelf.known[key] = next);
+  }
+
+  /** True when the name now stands for another model: then everything begins anew, like after a change of the page. */
+  private isAnother(fit: ModelFit, by: string): boolean {
+    fit.by ??= by;
+    fit.others = fit.by === by ? 0 : (fit.others ?? 0) + 1;
+    return fit.others >= ANOTHER_ONE;
   }
 
   /** Share of everything that could be checked in its answers; null before the first one. */
@@ -141,7 +171,13 @@ export class Fit {
 
   /** Every answer of every look is checked, and the limits follow from what is found. */
   served(member: Member, answer: Served): void {
-    const fit = this.of(member);
+    let fit = this.of(member);
+    if (answer.by && this.isAnother(fit, answer.by)) {
+      log.info(`${member}: ${this.modelOf(member)} now stands for ${answer.by} instead of ${fit.by}; it sits the exam anew`);
+      fit.edition = '';
+      fit = this.of(member);
+      fit.by = answer.by;
+    }
     if (answer.timedOut) {
       fit.patience = Math.min(2.5, fit.patience * 1.25);
     } else {

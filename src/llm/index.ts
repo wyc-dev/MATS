@@ -24,7 +24,7 @@ export type {
   ProviderStatus,
   ProviderTelemetry,
 } from './provider.ts';
-export { ALL_PROVIDER_TYPES, buildSystemPrompt } from './provider.ts';
+export { ALL_PROVIDER_TYPES } from './provider.ts';
 export { LLMRouter, BUILTIN_PROVIDER_DEFAULT_MODELS, parseCompositeModel, formatCompositeModel } from './router.ts';
 export { ProviderConfigStore, providerConfigStore, maskSecret, saveProviderApiKey, isValidProviderType } from './provider-store.ts';
 

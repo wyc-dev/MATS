@@ -11,6 +11,7 @@
 // do is not asked. Who does what stands in TEAM.md.
 
 import { failureOf, type AiFailure } from '../llm/provider-health.ts';
+import type { LLMProviderType } from '../llm/provider.ts';
 import { readChecks, readOpinions, readWishes, type Wish } from './answers.ts';
 import { mistakesBrief, trackWords } from './briefs.ts';
 import { realFigures } from './figures.ts';
@@ -25,6 +26,8 @@ import { ANALYSTS, type Analyst, type Heard, type Member, type Opinion, type Sid
 
 export interface Question {
   member: Member;
+  /** Another AI than the present one: it sits its exam before it comes into service. */
+  as?: { provider: LLMProviderType; model: string };
   system: string;
   user: string;
   temperature: number;
@@ -130,7 +133,7 @@ export class Team {
             const answer = await this.ask({ member, system, user, temperature, patience });
             const entries = read(answer.text, symbolsOf(part));
             const words = (entries ?? []).map((e) => `${e.why} ${e.wrongIf ?? ''}`).join('\n');
-            this.fit.served(member, { readable: entries !== null, asked: part.length, answered: entries?.length ?? 0, ...realFigures(words, user) });
+            this.fit.served(member, { by: answer.model, readable: entries !== null, asked: part.length, answered: entries?.length ?? 0, ...realFigures(words, user) });
             if (!entries) throw new Error(`the answer holds no readable JSON: ${answer.text.slice(0, 200)}`);
             return { entries, model: answer.model, latencyMs: answer.latencyMs };
           } catch (err) {

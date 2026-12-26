@@ -6,6 +6,7 @@
 import { getActiveProvider } from '../llm/index.ts';
 import { readJsonAnswer } from '../llm/json-answer.ts';
 import type { AskAssistant } from './assistant.ts';
+import type { AskAuthor } from '../upgrade/improve.ts';
 import { modelFor } from './models.ts';
 import type { Answer, Question } from './team.ts';
 import type { Member } from './types.ts';
@@ -15,7 +16,7 @@ const PATIENCE_MS: Partial<Record<Member, number>> = { meta_agent: 180_000, skep
 const USUAL_PATIENCE_MS = 120_000;
 const ASKED_AGAIN: readonly Member[] = ['meta_agent', 'skeptics'];
 
-export async function askMember({ member, system, user, temperature, patience }: Question): Promise<Answer> {
+export async function askMember({ member, as, system, user, temperature, patience }: Question): Promise<Answer> {
   const ask = async () => {
     const { content, model, latencyMs } = await getActiveProvider().chat({
       messages: [
@@ -23,8 +24,7 @@ export async function askMember({ member, system, user, temperature, patience }:
         { role: 'user', content: user },
       ],
       temperature,
-      model: modelFor(member),
-      agentRole: member,
+      ...(as ?? { model: modelFor(member), agentRole: member }),
       responseFormat: 'json',
       timeoutMs: (PATIENCE_MS[member] ?? USUAL_PATIENCE_MS) * patience,
     });
@@ -50,4 +50,20 @@ export const askAssistant: AskAssistant = async ({ system, user, json }) => {
     timeoutMs: ASSISTANT_PATIENCE_MS,
   });
   return content;
+};
+
+/** To change a program takes longer than to answer the owner. */
+const AUTHOR_PATIENCE_MS = 8 * 60_000;
+
+export const askAuthor: AskAuthor = async (messages) => {
+  const { content, model } = await getActiveProvider().chat({
+    messages,
+    temperature: 0.3,
+    maxTokens: 16_000,
+    model: modelFor('terminal_agent'),
+    agentRole: 'terminal_agent',
+    responseFormat: 'text',
+    timeoutMs: AUTHOR_PATIENCE_MS,
+  });
+  return { text: content, model };
 };

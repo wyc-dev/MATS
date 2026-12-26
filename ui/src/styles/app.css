@@ -1531,6 +1531,48 @@ input[type='range']::-moz-range-thumb {
   min-width: 0;
 }
 
+/* What MATS changes about itself. */
+.upgrades {
+  margin-block: 1.5rem;
+  padding: 1.25rem;
+  border: 1px solid var(--edge);
+  border-radius: 1rem;
+}
+
+.upgrades-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.625rem;
+  overflow-wrap: anywhere;
+}
+
+.upgrades-lock {
+  display: flex;
+  gap: 0.625rem;
+}
+
+.upgrades-lock svg {
+  flex: none;
+  margin-top: 0.25rem;
+}
+
+.upgrades .days li {
+  flex-wrap: wrap;
+}
+
+.upgrades .days li > div {
+  flex: 1 1 14rem;
+}
+
+.upgrades .row > p {
+  flex: 1 1 12rem;
+}
+
+.upgrades .button {
+  margin-inline-start: auto;
+}
+
 /* What somebody said: the market, the word, the reason. */
 .lines-said {
   display: grid;

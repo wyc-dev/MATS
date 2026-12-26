@@ -1,0 +1,178 @@
+// With a real git: the branch on which MATS tests a change of itself, the merge,
+// the way back, and the update from GitHub. Every test has its own small repository.
+
+import { execFileSync, spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AUTHOR, Workshop } from '../src/upgrade/workshop.ts';
+
+let root = '';
+let place = '';
+const git = (args: string[], cwd = root) => execFileSync('git', ['-c', 'user.name=Owner', '-c', 'user.email=owner@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' }).trim();
+const write = (name: string, text: string, folder = root) => {
+  mkdirSync(join(folder, name, '..'), { recursive: true });
+  writeFileSync(join(folder, name), text);
+};
+const read = (name: string, folder = root) => readFileSync(join(folder, name), 'utf8');
+const commit = (message: string, cwd = root) => {
+  git(['add', '-A'], cwd);
+  git(['commit', '--quiet', '-m', message], cwd);
+};
+
+beforeEach(() => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'mats-workshop-')));
+  root = join(folder, 'mats');
+  place = join(root, 'data', 'upgrade');
+  mkdirSync(join(root, 'node_modules'), { recursive: true });
+  git(['init', '--quiet', '-b', 'main']);
+  write('.gitignore', 'node_modules/\n/data/\n');
+  write('TEAM.md', 'one\ntwo\nthree\n');
+  write('src/a.ts', 'export const a = 1;\n');
+  commit('first');
+  vi.stubEnv('MATS_KEEPER', '1');
+});
+afterEach(() => vi.unstubAllEnvs());
+
+/** One upgrade from the copy to the merge. */
+async function upgrade(workshop: Workshop, title: string, text: string): Promise<string | null> {
+  const bench = await workshop.open(`mats/${title}`);
+  await bench.lay(new Map([['TEAM.md', text]]));
+  await bench.commit(['TEAM.md'], title, 'why');
+  const merged = await workshop.merge(bench, title);
+  await workshop.close(bench);
+  return merged;
+}
+
+describe('the workshop', () => {
+  it('says why MATS cannot change itself here', async () => {
+    const workshop = new Workshop(root, place);
+    expect(await workshop.obstacle()).toBeNull();
+    // Trades, keys and other files of the owner are not in git: they are no obstacle.
+    write('notes.txt', 'mine');
+    expect(await workshop.obstacle()).toBeNull();
+    write('TEAM.md', 'one\nmine\n');
+    expect(await workshop.obstacle()).toBe('own_changes');
+    git(['checkout', '--quiet', '--', 'TEAM.md']);
+    vi.stubEnv('MATS_KEEPER', '');
+    expect(await workshop.obstacle()).toBe('no_keeper');
+    git(['checkout', '--quiet', '--detach']);
+    expect(await workshop.obstacle()).toBe('no_branch');
+    expect(await new Workshop(join(root, 'src'), place).obstacle()).toBe('no_git');
+    expect(await new Workshop(tmpdir(), place).obstacle()).toBe('no_git');
+  });
+
+  it('works in a copy, leaves the running program alone, and merges with a commit of its own', async () => {
+    const workshop = new Workshop(root, place);
+    const bench = await workshop.open('mats/upgrade-1');
+    await bench.lay(new Map([['TEAM.md', 'one\nTWO\nthree\n'], ['src/a.ts', 'broken']]));
+    await bench.lay(new Map([['TEAM.md', 'one\ntwo\nTHREE\n']]));
+    // Every proposal begins with the program as it is.
+    expect(read('src/a.ts', bench.folder)).toBe('export const a = 1;\n');
+    expect(read('TEAM.md')).toBe('one\ntwo\nthree\n');
+    await bench.commit(['TEAM.md'], 'Three is louder', 'because');
+    const merged = await workshop.merge(bench, 'Three is louder');
+    await workshop.close(bench);
+    expect(read('TEAM.md')).toBe('one\ntwo\nTHREE\n');
+    expect(git(['rev-parse', 'HEAD'])).toBe(merged);
+    expect(git(['log', '-1', '--format=%an %ae %s'])).toBe(`${AUTHOR.name} ${AUTHOR.email} MATS upgrades itself: Three is louder`);
+    expect(git(['log', '-1', '--format=%P']).split(' ')).toHaveLength(2);
+    expect(git(['branch', '--format=%(refname:short)'])).toBe('main');
+    expect(existsSync(place)).toBe(false);
+    expect(git(['status', '--porcelain'])).toBe('');
+  });
+
+  it('does not merge over a change the owner has made meanwhile', async () => {
+    const workshop = new Workshop(root, place);
+    const bench = await workshop.open('mats/upgrade-1');
+    await bench.lay(new Map([['TEAM.md', 'x\n']]));
+    await bench.commit(['TEAM.md'], 'x', 'y');
+    write('src/a.ts', 'export const a = 2;\n');
+    expect(await workshop.merge(bench, 'x')).toBeNull();
+    commit('mine');
+    expect(await workshop.merge(bench, 'x')).toBeNull();
+    expect(read('TEAM.md')).toBe('one\ntwo\nthree\n');
+  });
+
+  it('takes one upgrade back and keeps the later ones; not when a later one stands on it', async () => {
+    const workshop = new Workshop(root, place);
+    const first = await upgrade(workshop, 'first', 'ONE\ntwo\nthree\n');
+    write('src/a.ts', 'export const a = 3;\n');
+    commit('mine');
+    expect(await workshop.takeBack(first!)).toBe(true);
+    expect(read('TEAM.md')).toBe('one\ntwo\nthree\n');
+    expect(read('src/a.ts')).toBe('export const a = 3;\n');
+
+    const second = await upgrade(workshop, 'second', 'one\nTWO\nthree\n');
+    await upgrade(workshop, 'third', 'one\nTWO!\nthree\n');
+    expect(await workshop.takeBack(second!)).toBe(false);
+    expect(read('TEAM.md')).toBe('one\nTWO!\nthree\n');
+    expect(git(['status', '--porcelain'])).toBe('');
+    expect(await workshop.takeBack('0'.repeat(40))).toBe(false);
+  });
+
+  it('cleans up after a test that was cut short, and runs no hook of the owner', async () => {
+    const workshop = new Workshop(root, place);
+    await workshop.open('mats/upgrade-1');
+    write('.git/hooks/pre-commit', '#!/bin/sh\nexit 1\n');
+    execFileSync('chmod', ['+x', join(root, '.git/hooks/pre-commit')]);
+    expect(await upgrade(workshop, 'upgrade-1', 'again\n')).not.toBeNull();
+    expect(read('TEAM.md')).toBe('again\n');
+  });
+});
+
+describe('npm run update', () => {
+  const scripts = fileURLToPath(new URL('../scripts', import.meta.url));
+  let home = '';
+  /** An installation that follows `root`, as if that were GitHub. */
+  beforeEach(() => {
+    cpSync(scripts, join(root, 'scripts'), { recursive: true });
+    commit('scripts');
+    home = join(root, '..', 'home');
+    git(['clone', '--quiet', root, home]);
+    mkdirSync(join(home, 'data', 'evolution'), { recursive: true });
+    write('data/evolution/upgrades.json', JSON.stringify({ steps: [{ id: 1, kind: 'code', state: 'trial', title: 'x' }, { id: 2, kind: 'model', state: 'trial' }], lookedAt: 5 }), home);
+  });
+  const update = () => spawnSync(process.execPath, ['scripts/update.mjs'], { cwd: home, encoding: 'utf8', env: { ...process.env, API_PORT: '9', MATS_ENV_FILE: 'none', MATS_DATA_DIR: '' } });
+  const steps = () => (JSON.parse(read('data/evolution/upgrades.json', home)) as { steps: Array<{ state: string; why?: string }> }).steps;
+  const news = () => {
+    write('src/a.ts', 'export const a = 9;\n');
+    commit('news');
+  };
+
+  it('says so when there is nothing newer, and fetches what is', () => {
+    expect(update()).toMatchObject({ status: 0, stdout: expect.stringContaining('You have the newest MATS') as string });
+    news();
+    expect(update()).toMatchObject({ status: 0, stdout: expect.stringContaining('Done') as string });
+    expect(read('src/a.ts', home)).toBe('export const a = 9;\n');
+    expect(steps()[0]).toEqual({ id: 1, kind: 'code', state: 'trial', title: 'x' });
+  });
+
+  it('puts the new version in the place of what MATS had changed itself', async () => {
+    await upgrade(new Workshop(home, join(home, 'data', 'upgrade')), 'mine', 'changed\n');
+    news();
+    expect(update().status).toBe(0);
+    expect(read('TEAM.md', home)).toBe('one\ntwo\nthree\n');
+    expect(git(['rev-parse', 'HEAD'], home)).toBe(git(['rev-parse', 'HEAD']));
+    expect(git(['show', 'mats/before-update:TEAM.md'], home)).toBe('changed');
+    expect(steps()).toEqual([{ id: 1, kind: 'code', state: 'back', why: 'update', title: 'x' }, { id: 2, kind: 'model', state: 'trial' }]);
+  });
+
+  it('never throws away what the owner has written', () => {
+    news();
+    write('TEAM.md', 'mine\n', home);
+    expect(update()).toMatchObject({ status: 1, stdout: expect.stringContaining('You have changed files') as string });
+    expect(read('TEAM.md', home)).toBe('mine\n');
+    commit('mine', home);
+    expect(update().status).toBe(0);
+    expect(read('TEAM.md', home)).toBe('mine\n');
+    expect(read('src/a.ts', home)).toBe('export const a = 9;\n');
+    write('TEAM.md', 'theirs\n');
+    commit('theirs');
+    expect(update()).toMatchObject({ status: 1, stdout: expect.stringContaining('change the same lines') as string });
+    expect(read('TEAM.md', home)).toBe('mine\n');
+    expect(git(['status', '--porcelain'], home)).toBe('');
+  });
+});

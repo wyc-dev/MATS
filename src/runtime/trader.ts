@@ -5,7 +5,7 @@
 //   2. looks after the open trades without asking anybody (trading/exits.ts);
 //   3. as often as the owner chose: a look of the team (team/desk.ts), and what it has decided
 //      is carried out, closings first, then openings, the strongest first;
-//   4. looks back on trades that have ended, and lets the agents learn.
+//   4. looks back on trades that have ended, lets the agents learn, and looks for upgrades.
 //
 // The first two also happen while MATS is paused: an open trade is never left alone.
 //
@@ -33,6 +33,7 @@ import { endedBy, stopAtEntry } from '../trading/exits.ts';
 import { feeRateIn } from '../trading/fees.ts';
 import type { RealMoneyGuard, RealStop } from '../trading/real-money-guard.ts';
 import type { Position } from '../trading/types.ts';
+import type { Upgrades } from '../upgrade/upgrades.ts';
 import { AsyncMutex } from '../utils/concurrency.ts';
 import { LookClock } from '../utils/look-clock.ts';
 import { isShuttingDown } from '../utils/shutdown.ts';
@@ -61,6 +62,7 @@ export interface Office {
   school: School;
   rules: OwnerRules;
   reviews: Reviews;
+  upgrades: Upgrades;
   /** A trade has just been opened. */
   opened(trade: Position): void;
   /** The books have changed: they are written down, and the page is told. */
@@ -128,7 +130,7 @@ export class Trader {
   /** One round; none when another one is still running. */
   async round(look: boolean, wanted = false): Promise<void> {
     if (isShuttingDown()) return;
-    const { run, reviews, school, trades } = this.office;
+    const { run, reviews, school, trades, upgrades } = this.office;
     const done = await this.oneRound.tryRunExclusive(async () => {
       try {
         await this.tidy();
@@ -138,7 +140,10 @@ export class Trader {
       }
     });
     if (!done.acquired || run.paused || isShuttingDown()) return;
-    void reviews.catchUp(trades.kind).then(() => school.open());
+    void reviews
+      .catchUp(trades.kind)
+      .then(() => school.open())
+      .then(() => upgrades.work());
   }
 
   // ─── Without the team ───

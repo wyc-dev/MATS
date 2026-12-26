@@ -67,10 +67,11 @@ const CHOICES: Record<string, (mats: Mats, value: unknown) => void> = {
     settings.setDailyReport(yesOrNo(value));
     void reports.catchUp();
   },
+  autoUpgrade: ({ settings }, value) => settings.setAutoUpgrade(yesOrNo(value)),
 };
 
 export function routesOf(mats: Mats, turnOff: () => void): Pick<ServerParts, 'routes' | 'others'> {
-  const { settings, run, books, real, trades, trader, guard, account, markets, desk, rules, school, telegram, reports, tell } = mats;
+  const { settings, run, books, real, trades, trader, guard, account, markets, desk, rules, school, upgrades, telegram, reports, tell } = mats;
   const plainWords = new PlainWords((request) => getActiveProvider().chat(request));
   let lookLater: NodeJS.Timeout | undefined;
 
@@ -228,6 +229,19 @@ export function routesOf(mats: Mats, turnOff: () => void): Pick<ServerParts, 'ro
     'POST /api/agents/back': ({ body }) => {
       if (!desk.fit.goBack(oneOf<Member>(body['role'], MEMBERS), Number(body['version']))) throw bad('There is no such version');
       tell();
+    },
+
+    // ─── Upgrades ───
+    'POST /api/upgrades/look': () => {
+      if (run.paused) throw new Refusal('paused', '', 409);
+      upgrades.lookNow();
+    },
+    'POST /api/upgrades/accept': ({ body }) => {
+      if (run.paused) throw new Refusal('paused', '', 409);
+      if (!upgrades.accept(numberIn(body['id'], 1, 1e9))) throw new Refusal('busy', '', 409);
+    },
+    'POST /api/upgrades/back': async ({ body }) => {
+      if (!(await upgrades.back(numberIn(body['id'], 1, 1e9)))) throw new Refusal('not_back', 'It could not be taken back', 409);
     },
 
     // ─── The account ───

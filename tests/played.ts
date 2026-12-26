@@ -101,7 +101,11 @@ export async function playedMats(folder = newFolder(), prepare: (outside: Outsid
       reviews.push(user);
       return 'The reason held; the stop was too near.';
     },
+    askAuthor: async () => ({ text: 'TITLE: nothing', model: 'played' }),
     modelOf: () => 'played/one',
+    shop: { inUse: () => [], offered: async () => [], replace: () => undefined },
+    // No folder of a program: MATS cannot change itself in a test.
+    program: { root: tmpdir(), again: () => undefined },
     account: { walletAddress: '', privateKey: '' },
   };
   prepare(outside);

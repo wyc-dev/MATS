@@ -242,7 +242,7 @@ describe('how careful MATS is', () => {
   it('remembers the level, and forgets it when an amount is set by hand', () => {
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'risk-')), 'choices.json');
     const first = new Settings(file);
-    expect(first.get()).toMatchObject({ risk: 'balanced', leverage: 3, tradeMode: 'paper', dailyReport: false });
+    expect(first.get()).toMatchObject({ risk: 'balanced', leverage: 3, tradeMode: 'paper', dailyReport: false, autoUpgrade: false });
     first.setRisk('calm');
     const second = new Settings(file);
     expect(second.get()).toMatchObject({ risk: 'calm', positionSizePct: 0.05, leverage: 2, maxPortionPct: 0.2 });
@@ -256,7 +256,7 @@ describe('how careful MATS is', () => {
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'risk-')), 'choices.json');
     fs.writeFileSync(file, JSON.stringify({ tradeMode: 'other', tradingMarkets: ['BTC', 'BTC', 7, ''], leverage: 99, cyclePeriodMinutes: null, positionSizePct: 'x', exchange: 'hyperliquid' }));
     expect(new Settings(file).get()).toEqual({
-      tradeMode: 'paper', tradingMarkets: ['BTC'], positionSizePct: 0.1, maxPortionPct: 0.3, leverage: 10, cyclePeriodMinutes: 5, language: 'en', dailyReport: false,
+      tradeMode: 'paper', tradingMarkets: ['BTC'], positionSizePct: 0.1, maxPortionPct: 0.3, leverage: 10, cyclePeriodMinutes: 5, language: 'en', dailyReport: false, autoUpgrade: false,
     });
     fs.writeFileSync(file, 'broken');
     expect(new Settings(file).get().risk).toBe('balanced');

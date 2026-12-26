@@ -7,10 +7,12 @@
 //   the data            src/data      Hyperliquid, news
 //   the round           trader.ts     what happens every few minutes
 //   the daily report    src/report    a finished day as a page
+//   its own growth      src/upgrade   newer AI models, and changes to its own program
 //   the page            routes.ts     what it may ask, live-data.ts what it shows
 
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { config } from '../config/index.ts';
 import { Settings, type Language, type TradeMode } from '../config/settings.ts';
 import { candleCache } from '../data/candle-cache.ts';
@@ -20,11 +22,12 @@ import { coinMood, newsAbout, worldNews } from '../data/news.ts';
 import { PLAIN_LANGUAGES } from '../llm/plain-words.ts';
 import { createLogger } from '../observability/logger.ts';
 import { Reports } from '../report/reports.ts';
-import { askAssistant, askMember } from '../team/ask.ts';
+import { getLLMRouter } from '../llm/index.ts';
+import { askAssistant, askAuthor, askMember } from '../team/ask.ts';
 import type { AskAssistant } from '../team/assistant.ts';
 import { Desk, type Sources } from '../team/desk.ts';
 import { editionFor, handbook } from '../team/handbook.ts';
-import { assignmentOf } from '../team/models.ts';
+import { allAssignments, assignmentOf, replaceModel } from '../team/models.ts';
 import { OwnerRules } from '../team/owner-rules.ts';
 import { Reviews } from '../team/reviews.ts';
 import { School } from '../team/school.ts';
@@ -38,6 +41,11 @@ import { readWorth, RealMoneyGuard } from '../trading/real-money-guard.ts';
 import { RealTrades, type Account } from '../trading/real-trades.ts';
 import { loadBooks, saveBooks } from '../trading/saved-books.ts';
 import type { Position, TradeRecord } from '../trading/types.ts';
+import type { AskAuthor } from '../upgrade/improve.ts';
+import type { Shop } from '../upgrade/newer.ts';
+import { Upgrades } from '../upgrade/upgrades.ts';
+import { Workshop } from '../upgrade/workshop.ts';
+import { EXIT_AGAIN, gracefulShutdown } from '../utils/shutdown.ts';
 import { liveData, type LiveData } from './live-data.ts';
 import { RunState } from './run-state.ts';
 import { Telegram } from './telegram.ts';
@@ -57,7 +65,11 @@ export interface Outside {
   sources: Omit<Sources, 'markets'>;
   askMember(question: Question): Promise<Answer>;
   askAssistant: AskAssistant;
+  askAuthor: AskAuthor;
   modelOf(member: Member): string;
+  shop: Shop;
+  /** The folder of the program, and what happens when it has changed itself. */
+  program: { root: string; again(why: string): void };
   account: Account;
 }
 
@@ -72,10 +84,17 @@ const theRealOne = (): Outside => ({
   },
   askMember,
   askAssistant,
+  askAuthor,
   modelOf: (member) => {
     const { provider, model } = assignmentOf(member);
     return `${provider}/${model}`;
   },
+  shop: {
+    inUse: allAssignments,
+    offered: async (provider) => (await getLLMRouter().listModelsFor(provider)).map((m) => m.id),
+    replace: replaceModel,
+  },
+  program: { root: fileURLToPath(new URL('../..', import.meta.url)), again: (why) => void gracefulShutdown(why, EXIT_AGAIN) },
   account: { walletAddress: config.realTrading.hyperliquidWalletAddress, privateKey: config.realTrading.hyperliquidPrivateKey },
 });
 
@@ -90,6 +109,7 @@ export class Mats {
   readonly account: AccountDesk;
   readonly desk: Desk;
   readonly school: School;
+  readonly upgrades: Upgrades;
   readonly rules: OwnerRules;
   readonly reviews: Reviews;
   readonly reports: Reports;
@@ -112,7 +132,17 @@ export class Mats {
     this.run = new RunState(folder, this.settings.get().tradingMarkets.length > 0);
     this.rules = new OwnerRules(file('root-command-prompt.json'));
     this.telegram = new Telegram(file('tg-signal-settings.json'));
-    this.desk = new Desk(folder, { ...outside.sources, markets: this.markets }, outside.askMember, outside.modelOf, (member) => editionFor(handbook(), member));
+    const ask = async (question: Question): Promise<Answer> => {
+      try {
+        const answer = await outside.askMember(question);
+        if (!question.as) this.upgrades.asked(null);
+        return answer;
+      } catch (err) {
+        if (!question.as) this.upgrades.asked(err instanceof Error ? err.message : String(err));
+        throw err;
+      }
+    };
+    this.desk = new Desk(folder, { ...outside.sources, markets: this.markets }, ask, outside.modelOf, (member) => editionFor(handbook(), member));
 
     this.booksFile = file('portfolio-state.json');
     this.books = new Books(loadBooks(this.booksFile), { gap: (symbol) => this.markets.find(symbol)?.spreadPct ?? 0, held: (trade, until) => this.paidForHolding(trade, until) });
@@ -143,7 +173,21 @@ export class Mats {
     });
     const language = () => this.languageName(choices().language);
     this.reviews = new Reviews(this.books, outside.askAssistant, language, () => this.changed());
-    this.school = new School(outside.askMember, this.desk.fit, this.desk.scoreboard, () => this.trader.free(), tell);
+    const free = () => this.trader.free();
+    this.school = new School(outside.askMember, this.desk.fit, this.desk.scoreboard, free, tell);
+    this.upgrades = new Upgrades(file('upgrades.json'), {
+      fit: this.desk.fit,
+      scoreboard: this.desk.scoreboard,
+      shop: outside.shop,
+      workshop: new Workshop(outside.program.root, join(dirname(folder), 'upgrade')),
+      askMember: outside.askMember,
+      askAuthor: outside.askAuthor,
+      free,
+      allowed: () => choices().autoUpgrade,
+      language,
+      again: outside.program.again,
+      tell,
+    });
     this.trader = new Trader({
       settings: this.settings,
       run: this.run,
@@ -155,6 +199,7 @@ export class Mats {
       school: this.school,
       rules: this.rules,
       reviews: this.reviews,
+      upgrades: this.upgrades,
       opened: (trade) => this.telegram.opened(trade, choices().language),
       changed: () => this.changed(),
       tell,
@@ -167,6 +212,7 @@ export class Mats {
     this.feed.watch(this.trades.running().map((t) => this.markets.officialName(t.symbol)));
     this.trader.start();
     this.reports.start();
+    void this.upgrades.start();
   }
 
   /** An order on its way still gets its answer and its stop. */

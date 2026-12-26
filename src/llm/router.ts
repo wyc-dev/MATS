@@ -21,7 +21,7 @@ import {
   isValidProviderType,
   providerConfigStore,
 } from './provider-store.ts';
-import { DEFAULT_OLLAMA_MODEL, OllamaProvider, resolveActiveOllamaModel } from './ollama-provider.ts';
+import { activeOllamaModel, DEFAULT_OLLAMA_MODEL, OllamaProvider } from './ollama-provider.ts';
 import { OpenAIProvider } from './openai-provider.ts';
 import { AnthropicProvider } from './anthropic-provider.ts';
 import { GeminiProvider } from './gemini-provider.ts';
@@ -160,13 +160,11 @@ export class LLMRouter implements LLMProvider {
   getDefaultModelForProvider(provider: LLMProviderType): string {
     const saved = this.store.getState().providerDefaultModels[provider];
     if (saved) {
-      return provider === 'ollama' ? resolveActiveOllamaModel(saved).model : saved;
+      return provider === 'ollama' ? activeOllamaModel(saved) : saved;
     }
     switch (provider) {
       case 'ollama':
-        return resolveActiveOllamaModel(
-          (process.env['OLLAMA_MODEL_DEFAULT'] ?? config.ollama.modelDefault).trim() || BUILTIN_PROVIDER_DEFAULT_MODELS.ollama,
-        ).model;
+        return activeOllamaModel(process.env['OLLAMA_MODEL_DEFAULT'] ?? config.ollama.modelDefault);
       case 'openai':
         return (process.env['OPENAI_MODEL_DEFAULT'] ?? config.providers.openai.modelDefault).trim() || BUILTIN_PROVIDER_DEFAULT_MODELS.openai;
       case 'codex':

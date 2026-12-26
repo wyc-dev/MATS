@@ -29,6 +29,8 @@ export interface Choices {
   language: Language;
   /** Write a report of every day, ready to be shown to others. */
   dailyReport: boolean;
+  /** Newer AI models may take over, and MATS may change its own program, when the tests are passed. */
+  autoUpgrade: boolean;
 }
 
 export const RISK_LEVELS: Record<RiskLevel, Pick<Choices, 'positionSizePct' | 'leverage' | 'maxPortionPct'>> = {
@@ -39,7 +41,7 @@ export const RISK_LEVELS: Record<RiskLevel, Pick<Choices, 'positionSizePct' | 'l
 
 export const MOST_MARKETS = 10;
 
-const FIRST: Choices = { tradeMode: 'paper', tradingMarkets: [], ...RISK_LEVELS.balanced, risk: 'balanced', cyclePeriodMinutes: 5, language: 'en', dailyReport: false };
+const FIRST: Choices = { tradeMode: 'paper', tradingMarkets: [], ...RISK_LEVELS.balanced, risk: 'balanced', cyclePeriodMinutes: 5, language: 'en', dailyReport: false, autoUpgrade: false };
 
 const between = (value: unknown, least: number, most: number, otherwise: number) => {
   const n = Number(value);
@@ -61,6 +63,7 @@ export function readChoices(saved: Record<string, unknown>): Choices {
     cyclePeriodMinutes: Math.round(between(saved['cyclePeriodMinutes'], 1, 60, FIRST.cyclePeriodMinutes)),
     language: saved['language'] === 'zh' ? 'zh' : 'en',
     dailyReport: saved['dailyReport'] === true,
+    autoUpgrade: saved['autoUpgrade'] === true,
   };
 }
 
@@ -124,5 +127,9 @@ export class Settings {
 
   setDailyReport(dailyReport: boolean): void {
     this.change({ dailyReport });
+  }
+
+  setAutoUpgrade(autoUpgrade: boolean): void {
+    this.change({ autoUpgrade });
   }
 }

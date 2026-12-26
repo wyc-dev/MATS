@@ -40,4 +40,17 @@ export function release(role: string): void {
   else providerConfigStore.clearAgentOverride(role);
 }
 
+/** The newer model of the same kind takes the place of the older one, wherever it was used. */
+export function replaceModel(provider: LLMProviderType, from: string, to: string): void {
+  const router = getLLMRouter();
+  if (router.getDefaultModelForProvider(provider) === from) {
+    // An AI that MATS has found by itself becomes the chosen one: otherwise the next start would forget the model.
+    if (provider === router.getDefaultProvider()) router.setDefaultProvider(provider, to);
+    else router.setProviderDefaultModel(provider, to);
+  }
+  for (const [role, own] of Object.entries(providerConfigStore.getState().agentOverrides)) {
+    if (own.provider === provider && own.model.trim() === from) providerConfigStore.setAgentOverride(role, provider, to);
+  }
+}
+
 export const allAssignments = (): Array<Assignment & { role: Role }> => ASKING.map((role) => ({ role, ...assignmentOf(role) }));

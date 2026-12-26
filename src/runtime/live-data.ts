@@ -17,6 +17,7 @@ import { MEMBERS, type Member, type Side } from '../team/types.ts';
 import { feeRateIn } from '../trading/fees.ts';
 import type { RealStop } from '../trading/real-money-guard.ts';
 import type { Position, TradeRecord } from '../trading/types.ts';
+import type { UpgradesView } from '../upgrade/upgrades.ts';
 import type { Mats } from './mats.ts';
 
 export const VERSION = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version;
@@ -82,6 +83,7 @@ export interface LiveData {
   reply: string;
   /** Who is working on itself now. */
   school: SchoolState | null;
+  upgrades: UpgradesView;
 }
 
 function agentView({ desk }: Mats, role: Role): AgentView {
@@ -114,7 +116,7 @@ function agentView({ desk }: Mats, role: Role): AgentView {
 const feesOf = (t: TradeRecord) => t.fees ?? (t.entryPrice + t.exitPrice) * t.quantity * feeRateIn(t.symbol);
 
 export function liveData(mats: Mats): LiveData {
-  const { settings, run, books, real, trades, trader, desk, rules, school } = mats;
+  const { settings, run, books, real, trades, trader, desk, rules, school, upgrades } = mats;
   const { kind } = trades;
   const open = trades.running();
   const closed = books.closedTrades(kind);
@@ -140,5 +142,6 @@ export function liveData(mats: Mats): LiveData {
     rules: rules.get().map(({ text, check }) => ({ text, enforced: check !== null })),
     reply: rules.lastWords(),
     school: school.now,
+    upgrades: upgrades.view(),
   };
 }

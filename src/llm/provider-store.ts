@@ -8,7 +8,7 @@ import { dataPath } from '../config/data-dir.ts';
 import { envFilePath, saveEnvValues } from '../config/env-file.ts';
 import { atomicWriteFileSafe } from '../utils/concurrency.ts';
 import { ALL_PROVIDER_TYPES, type LLMProviderType } from './provider.ts';
-import { resolveActiveOllamaModel } from './ollama-provider.ts';
+import { activeOllamaModel } from './ollama-provider.ts';
 
 export interface PersistedProviderConfig {
   defaultProvider: LLMProviderType;
@@ -92,7 +92,7 @@ export class ProviderConfigStore {
       if (parsed.providerDefaultModels && typeof parsed.providerDefaultModels === 'object') {
         for (const [k, v] of Object.entries(parsed.providerDefaultModels)) {
           if (isValidProviderType(k) && typeof v === 'string' && v.trim().length > 0) {
-            providerDefaultModels[k] = k === 'ollama' ? resolveActiveOllamaModel(v).model : v.trim();
+            providerDefaultModels[k] = k === 'ollama' ? activeOllamaModel(v) : v.trim();
           }
         }
       }
@@ -110,7 +110,7 @@ export class ProviderConfigStore {
             const ovModel = (entry as { model: string }).model.trim();
             agentOverrides[role] = {
               provider: ovProvider,
-              model: ovProvider === 'ollama' ? resolveActiveOllamaModel(ovModel).model : ovModel,
+              model: ovProvider === 'ollama' ? activeOllamaModel(ovModel) : ovModel,
             };
           }
         }

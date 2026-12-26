@@ -5,15 +5,15 @@ import { mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { makeExam, mark, type Case, type Exam } from '../src/team/exam.ts';
+import { makeExam, mark } from '../src/team/exam.ts';
 import { realFigures } from '../src/team/figures.ts';
 import { Fit, MOST_AT_ONCE } from '../src/team/fit.ts';
 import { ROLES, editionFor, handbook, readHandbook } from '../src/team/handbook.ts';
 import { instructionsFor } from '../src/team/instructions.ts';
 import { AHEAD } from '../src/team/sheet.ts';
-import type { Question } from '../src/team/team.ts';
 import { PASS, passed, readNotes, train, untrained } from '../src/team/training.ts';
 import { MEMBERS, type Member } from '../src/team/types.ts';
+import { answerBy, correct, pupil, timid, type Pick } from './pupil.ts';
 
 const PAGE = readFileSync(new URL('../TEAM.md', import.meta.url), 'utf8');
 let folder = '';
@@ -160,25 +160,10 @@ describe('what an agent learns about the model behind it', () => {
 
 // ─── The exam ───
 
-type Pick = (c: Case) => string;
-const correct: Pick = (c) => c.right[0]!;
-/** Always the answer that commits to nothing. */
-const timid = (member: Member): Pick => (c) => (member === 'independent_risk_auditor' || (member === 'meta_agent' && c.sheet.open) ? 'keep' : member === 'meta_agent' ? 'wait' : member === 'skeptics' ? 'pass' : 'none');
-
-/** The answer of an AI that chooses by `pick`, in the form in which its member has to answer. */
-function answer(exam: Exam, sheets: ReadonlyArray<{ symbol: string }>, pick: Pick, why = 'because of the figures'): string {
-  const entry = (symbol: string) => {
-    const word = pick(exam.cases.find((c) => c.sheet.symbol === symbol)!);
-    if (exam.member === 'skeptics') return { market: symbol, refuse: word === 'refuse', why };
-    if (exam.member === 'meta_agent' || exam.member === 'independent_risk_auditor') return { market: symbol, action: word, strength: 0.6, why, wrongIf: '' };
-    return { market: symbol, view: word, strength: 0.6, why, wrongIf: '' };
-  };
-  return JSON.stringify({ markets: sheets.map((s) => entry(s.symbol)) });
-}
 const sitAlone = (member: Member, seed: number, pick: Pick, why?: string) => {
   const exam = makeExam(member, seed);
   const sheets = exam.cases.map((c) => c.sheet);
-  return mark(exam, [{ sheets, question: exam.ask(sheets), answer: answer(exam, sheets, pick, why) }]);
+  return mark(exam, [{ sheets, question: exam.ask(sheets), answer: answerBy(pick, exam, sheets, why) }]);
 };
 
 describe('the exam', () => {
@@ -215,7 +200,7 @@ describe('the exam', () => {
     const exam = makeExam('meta_agent', 4);
     const [first, ...others] = exam.cases.map((c) => c.sheet);
     const half = mark(exam, [
-      { sheets: [first!], question: '', answer: answer(exam, [first!], correct) },
+      { sheets: [first!], question: '', answer: answerBy(correct, exam, [first!]) },
       { sheets: others, question: '', answer: null },
     ]);
     expect(half.missed).toHaveLength(others.length);
@@ -226,31 +211,15 @@ describe('the exam', () => {
 // ─── Its own notes ───
 
 /** An AI that gives its first answers by `weak`, and by `trained` once the wanted word stands in its notes. */
-function school(member: Member, weak: Pick, trained: Pick, notes: readonly string[]) {
-  const seeds: number[] = [];
-  const asked: Question[] = [];
+function school(weak: Pick, trained: Pick, notes: readonly string[]) {
+  const { asked, ...world } = pupil((question) => (question.system.includes('LEARNT') ? trained : weak), notes);
   const fit = new Fit(join(folder, 'fit.json'), () => 'model', () => 'edition');
-  return {
-    asked,
-    fit,
-    training: {
-      fit,
-      free: () => Promise.resolve(),
-      seed: () => (seeds.push(100 + seeds.length), seeds.at(-1)!),
-      ask: (question: Question) => {
-        asked.push(question);
-        if (question.system.includes('you write the notes')) return Promise.resolve({ text: JSON.stringify({ notes }), model: 'model', latencyMs: 1 });
-        const exam = makeExam(member, seeds.at(-1)!);
-        const sheets = exam.cases.map((c) => c.sheet).filter((s) => question.user.includes(`### ${s.symbol} (`));
-        return Promise.resolve({ text: answer(exam, sheets, question.system.includes('LEARNT') ? trained : weak), model: 'model', latencyMs: 1 });
-      },
-    },
-  };
+  return { asked, fit, training: { fit, ...world } };
 }
 
 describe('an agent that trains itself', () => {
   it('asks one question when everything is right at once', async () => {
-    const { training, asked, fit } = school('news_reporter', correct, correct, []);
+    const { training, asked, fit } = school(correct, correct, []);
     expect(untrained(fit)).toEqual([...MEMBERS]);
     expect((await train('news_reporter', training)).score).toBe(1);
     expect(asked).toHaveLength(1);
@@ -259,7 +228,7 @@ describe('an agent that trains itself', () => {
   });
 
   it('writes itself notes from its mistakes and keeps them when they prove better on new cases', async () => {
-    const { training, asked, fit } = school('meta_agent', timid('meta_agent'), correct, ['LEARNT: act when chart and a second reason agree']);
+    const { training, asked, fit } = school(timid('meta_agent'), correct, ['LEARNT: act when chart and a second reason agree']);
     const marks = await train('meta_agent', training);
     expect(marks.score).toBeGreaterThanOrEqual(PASS);
     // The exam, the notes, and the next exam once with the old and once with the new notes.
@@ -271,7 +240,7 @@ describe('an agent that trains itself', () => {
 
   it('does not keep notes that make it worse, and gives up after three tries', async () => {
     const wrong: Pick = (c) => (c.sheet.open ? (c.right.includes('keep') ? 'close' : 'keep') : c.right.includes('wait') ? 'buy' : 'wait');
-    const { training, asked, fit } = school('meta_agent', timid('meta_agent'), wrong, ['LEARNT: always act']);
+    const { training, asked, fit } = school(timid('meta_agent'), wrong, ['LEARNT: always act']);
     const marks = await train('meta_agent', training);
     expect(marks.score).toBeLessThan(PASS);
     expect(asked).toHaveLength(1 + 3 * 3);
@@ -279,14 +248,14 @@ describe('an agent that trains itself', () => {
   });
 
   it('splits its exam like its work when its model loses markets', async () => {
-    const { training, asked, fit } = school('news_reporter', correct, correct, []);
+    const { training, asked, fit } = school(correct, correct, []);
     for (let i = 0; i < 2; i++) fit.served('news_reporter', { readable: true, asked: 10, answered: 4, named: 0, real: 0 });
     await train('news_reporter', training);
     expect(asked).toHaveLength(2);
   });
 
   it('no answer from the AI is no bad mark', async () => {
-    const { training, fit } = school('meta_agent', correct, correct, []);
+    const { training, fit } = school(correct, correct, []);
     await expect(train('meta_agent', { ...training, ask: () => Promise.reject(new Error('signed out')) })).rejects.toThrow('signed out');
     expect(fit.of('meta_agent').exam).toBeNull();
   });

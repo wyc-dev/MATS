@@ -3,6 +3,7 @@ import { pct } from '../format';
 import { useI18n } from '../i18n';
 import { useApp } from '../state';
 import { Fold, Panel } from './ui';
+import { Upgrades } from './Upgrades';
 
 /** How the team gets better, and what no agent can change. */
 export function AdvancedPanel() {
@@ -12,7 +13,8 @@ export function AdvancedPanel() {
   const { limit } = live.money;
   const judged = live.team.reduce((sum, a) => sum + (a.record?.judged ?? 0), 0);
   const passed = live.team.filter((a) => a.exam?.safe && a.exam.score >= 0.8).length;
-  const improved = live.team.reduce((sum, a) => sum + a.versions.filter((v) => v.why === 'exam' || v.why === 'record').length, 0);
+  const improved =
+    live.team.reduce((sum, a) => sum + a.versions.filter((v) => v.why === 'exam' || v.why === 'record').length, 0) + live.upgrades.steps.filter((s) => s.state === 'trial' || s.state === 'kept').length;
   return (
     <Panel title={t('advancedTitle')} text={t('advancedText')}>
       <dl className="stats stats-3">
@@ -20,6 +22,7 @@ export function AdvancedPanel() {
         <Stat3 label={t('examsPassed')} value={t('winnersValue', { a: passed, b: 7 })} />
         <Stat3 label={t('notesImproved')} value={improved.toLocaleString('en-US')} />
       </dl>
+      <Upgrades />
       <div className="folds">
         <Fold title={t('betterTitle')}>
           <ol className="points">
