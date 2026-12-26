@@ -118,7 +118,7 @@ export class LLMRouter implements LLMProvider {
   }
 
   getDefaultProvider(): LLMProviderType {
-    return this.sessionProvider ?? this.store.getState().defaultProvider;
+    return this.sessionProvider ?? this.store.getState().defaultProvider ?? 'ollama';
   }
 
   /** Use a provider for this run without changing what is saved. */
@@ -135,7 +135,7 @@ export class LLMRouter implements LLMProvider {
 
   /** False until the user has picked an AI themselves. */
   hasUserChoice(): boolean {
-    return this.sessionProvider === null && this.store.hasPersistedFile();
+    return this.sessionProvider === null && this.store.getState().defaultProvider !== undefined;
   }
 
   getDefaultModelForProvider(provider: LLMProviderType): string {

@@ -3,7 +3,7 @@
 // read, the Leader and the Doubter are asked once more: without the first nothing
 // is decided, without the second nothing is opened.
 
-import { getActiveProvider } from '../llm/index.ts';
+import { getLLMRouter } from '../llm/index.ts';
 import { readJsonAnswer } from '../llm/json-answer.ts';
 import type { AskAssistant } from './assistant.ts';
 import type { AskAuthor } from '../upgrade/improve.ts';
@@ -18,7 +18,7 @@ const ASKED_AGAIN: readonly Member[] = ['meta_agent', 'skeptics'];
 
 export async function askMember({ member, as, system, user, temperature, patience }: Question): Promise<Answer> {
   const ask = async () => {
-    const { content, model, latencyMs } = await getActiveProvider().chat({
+    const { content, model, latencyMs } = await getLLMRouter().chat({
       messages: [
         { role: 'system', content: system },
         { role: 'user', content: user },
@@ -38,7 +38,7 @@ export async function askMember({ member, as, system, user, temperature, patienc
 const ASSISTANT_PATIENCE_MS = 90_000;
 
 export const askAssistant: AskAssistant = async ({ system, user, json }) => {
-  const { content } = await getActiveProvider().chat({
+  const { content } = await getLLMRouter().chat({
     messages: [
       { role: 'system', content: system },
       { role: 'user', content: user },
@@ -56,7 +56,7 @@ export const askAssistant: AskAssistant = async ({ system, user, json }) => {
 const AUTHOR_PATIENCE_MS = 8 * 60_000;
 
 export const askAuthor: AskAuthor = async (messages) => {
-  const { content, model } = await getActiveProvider().chat({
+  const { content, model } = await getLLMRouter().chat({
     messages,
     temperature: 0.3,
     maxTokens: 16_000,

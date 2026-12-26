@@ -223,7 +223,15 @@ describe('LLMRouter', () => {
     await chooseProviderForThisRun(router, undefined);
     expect(router.getDefaultProvider()).toBe('codex');
     expect(router.hasUserChoice()).toBe(false);
-    expect(store.hasPersistedFile()).toBe(false);
+    // Another model for one agent chooses nothing for the others, neither now nor at the next start.
+    store.setAgentOverride('skeptics', 'claude-code', 'opus');
+    router.setProviderDefaultModel('codex', 'gpt-6.3-astra');
+    expect(router.hasUserChoice()).toBe(false);
+    expect(new ProviderConfigStore(join(dir, 'provider-config.json')).getState()).toMatchObject({ agentOverrides: { skeptics: { model: 'opus' } } });
+    expect(new ProviderConfigStore(join(dir, 'provider-config.json')).getState().defaultProvider).toBeUndefined();
+    router.setDefaultProvider('codex');
+    expect(router.hasUserChoice()).toBe(true);
+    expect(new ProviderConfigStore(join(dir, 'provider-config.json')).getState().defaultProvider).toBe('codex');
   });
 
   it('"Test" really asks the model, and says so when it fails', async () => {

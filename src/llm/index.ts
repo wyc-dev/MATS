@@ -4,7 +4,7 @@
 
 import { rootLogger } from '../observability/logger.ts';
 import { config } from '../config/index.ts';
-import type { LLMProvider, LLMProviderType } from './provider.ts';
+import type { LLMProviderType } from './provider.ts';
 import { providerConfigStore } from './provider-store.ts';
 import { LLMRouter } from './router.ts';
 import { CliLoginManager } from './cli-login.ts';
@@ -37,19 +37,7 @@ export function getCliLoginManager(): CliLoginManager {
   return loginManager;
 }
 
-export function getLLMRouter(): LLMRouter {
-  if (!activeRouter) {
-    activeRouter = new LLMRouter();
-  }
-  return activeRouter;
-}
-
-export function getActiveProvider(): LLMProvider {
-  if (!activeRouter) {
-    throw new Error('LLM provider not initialized. Call initializeLLM() first.');
-  }
-  return activeRouter;
-}
+export const getLLMRouter = (): LLMRouter => (activeRouter ??= new LLMRouter());
 
 /**
  * An AI the user picked stays picked. A slow or failed check at start must
@@ -77,14 +65,5 @@ export async function chooseProviderForThisRun(router: LLMRouter, chosen: LLMPro
   log.info(`✓ AI provider for this run: ${ready} (${router.getDefaultModelForProvider(ready)})`);
 }
 
-export async function initializeLLM(preferred?: LLMProviderType): Promise<{
-  provider: LLMProvider;
-  type: LLMProviderType;
-}> {
-  const router = getLLMRouter();
-  const saved = providerConfigStore.hasPersistedFile() ? providerConfigStore.getState().defaultProvider : undefined;
-  await chooseProviderForThisRun(router, preferred ?? saved ?? config.providers.preferred);
-
-  activeRouter = router;
-  return { provider: router, type: router.getDefaultProvider() };
-}
+export const initializeLLM = (): Promise<void> =>
+  chooseProviderForThisRun(getLLMRouter(), providerConfigStore.getState().defaultProvider ?? config.providers.preferred);

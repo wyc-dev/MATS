@@ -5,7 +5,7 @@
 import { saveEnvValues } from '../config/env-file.ts';
 import { MOST_MARKETS, RISK_LEVELS, type RiskLevel, type TradeMode } from '../config/settings.ts';
 import { candleCache, INTERVALS, type Interval } from '../data/candle-cache.ts';
-import { getActiveProvider } from '../llm/index.ts';
+import { getLLMRouter } from '../llm/index.ts';
 import { MAX_NOTE_CHARS, MAX_NOTES, PlainWords } from '../llm/plain-words.ts';
 import { handleProviderRoute } from '../llm/provider-routes.ts';
 import { maskSecret } from '../llm/provider-store.ts';
@@ -72,7 +72,7 @@ const CHOICES: Record<string, (mats: Mats, value: unknown) => void> = {
 
 export function routesOf(mats: Mats, turnOff: () => void): Pick<ServerParts, 'routes' | 'others'> {
   const { settings, run, books, real, trades, trader, guard, account, markets, desk, rules, school, upgrades, telegram, reports, tell } = mats;
-  const plainWords = new PlainWords((request) => getActiveProvider().chat(request));
+  const plainWords = new PlainWords((request) => getLLMRouter().chat(request));
   let lookLater: NodeJS.Timeout | undefined;
 
   const useMoney = async (mode: TradeMode) => {
