@@ -155,8 +155,7 @@ function lens(dt: number): void {
     marks.style.transform = `rotate(${(time * 6) % 360}deg)`;
   }
   for (const { box, left, top } of lights) {
-    box.style.setProperty('--lx', `${at.x - left}px`);
-    box.style.setProperty('--ly', `${at.y - top}px`);
+    box.style.backgroundPosition = box.style.maskPosition = `${at.x - at.r - left}px ${at.y - at.r - top}px`;
     if (!lit.has(box)) {
       lit.add(box);
       box.dataset['lit'] = '';

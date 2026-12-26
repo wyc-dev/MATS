@@ -18,7 +18,7 @@ export type Look = 'dark' | 'light';
 /** The colours of ui/src/styles/tokens.css. */
 export const COLOURS: Record<Look, Record<string, string>> = {
   dark: { background: '#0d0d0e', foreground: '#ececec', surface: '#151516', border: '#2b2b2d', muted: '#a8a8a8', up: '#3ddc84', down: '#ff7070' },
-  light: { background: '#f5f5f5', foreground: '#141414', surface: '#ffffff', border: '#e0e0e0', muted: '#525252', up: '#14803c', down: '#c8302c' },
+  light: { background: '#f5f5f5', foreground: '#141414', surface: '#ffffff', border: '#e0e0e0', muted: '#525252', up: '#117a37', down: '#c8302c' },
 };
 
 /** The letters of the computer beside Sora, which has the Latin ones. It lacks some of Vietnamese. */

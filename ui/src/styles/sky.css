@@ -1,18 +1,6 @@
 /* The starry sky, the lens round the mouse and the sight in its middle, as on mats.trading. src/sky moves them.
    The lens colours the grey page under it: light words turn mint by night, dark words turn deep green by day. */
 
-@property --lx {
-  syntax: '<length>';
-  inherits: false;
-  initial-value: -999px;
-}
-
-@property --ly {
-  syntax: '<length>';
-  inherits: false;
-  initial-value: -999px;
-}
-
 :root {
   --pool: radial-gradient(closest-side, #000 74%, rgb(0 0 0 / 0.82) 82%, rgb(0 0 0 / 0.34) 92%, transparent);
   --lens-blend: multiply;
@@ -229,20 +217,21 @@
   z-index: 82;
 }
 
-/* A box the lens touches: its edge catches the light, and it throws a soft green shadow. */
+/* A box the lens touches: its edge catches the light, and it throws a soft green shadow. Each light is a picture as large
+   as the lens. Where it lies is written on the box (lens.ts) as the place of a background and of a mask, which the box
+   itself does not have, and its light inherits it. Not as a variable: Safari then gives every box the place of the first. */
 :is(.panel, .tile, .provider, .wallet, .chosen, .button-primary) {
   position: relative;
 }
 
 [data-lit]:not(.button-primary)::before {
-  --lx: inherit;
-  --ly: inherit;
-
   position: absolute;
   inset: -1px;
   padding: 1px;
   border-radius: inherit;
-  background: radial-gradient(circle calc(var(--lens-r) * 0.95) at var(--lx) var(--ly), var(--lit-edge), transparent);
+  background: radial-gradient(circle calc(var(--lens-r) * 0.95), var(--lit-edge), transparent) no-repeat;
+  background-position: inherit;
+  background-size: calc(var(--lens-r) * 2) calc(var(--lens-r) * 2);
   content: '';
   pointer-events: none;
   -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
@@ -250,17 +239,16 @@
 }
 
 .panel[data-lit]::after {
-  --lx: inherit;
-  --ly: inherit;
-
   position: absolute;
   inset: -1px;
   border-radius: inherit;
   box-shadow: var(--lit-shade);
   content: '';
   pointer-events: none;
-  /* It reaches 32 px past the box on every side, or it would cut the shadow off. */
-  mask: radial-gradient(circle calc(var(--lens-r) * 0.92) at calc(var(--lx) + 32px) calc(var(--ly) + 32px), #000 40%, transparent) center / calc(100% + 64px) calc(100% + 64px) no-repeat no-clip;
+  /* Not cut off at the box, or there would be no shadow left. */
+  mask: radial-gradient(circle calc(var(--lens-r) * 0.92), #000 40%, transparent) no-repeat no-clip;
+  mask-position: inherit;
+  mask-size: calc(var(--lens-r) * 2) calc(var(--lens-r) * 2);
 }
 
 /* The main button flows from one green to the other while the lens is on it. */
@@ -269,9 +257,6 @@
 }
 
 .button-primary[data-lit]:enabled::before {
-  --lx: inherit;
-  --ly: inherit;
-
   position: absolute;
   z-index: -1;
   inset: -1px;
@@ -279,8 +264,9 @@
   background: linear-gradient(105deg, var(--flow-a), var(--flow-b), var(--flow-a), var(--flow-b), var(--flow-a)) 0 50% / 300% 100%;
   content: '';
   animation: flow 2.6s linear infinite;
-  -webkit-mask-image: radial-gradient(circle var(--lens-r) at var(--lx) var(--ly), #000 74%, transparent 100%);
-  mask-image: radial-gradient(circle var(--lens-r) at var(--lx) var(--ly), #000 74%, transparent 100%);
+  mask: radial-gradient(circle var(--lens-r), #000 74%, transparent) no-repeat;
+  mask-position: inherit;
+  mask-size: calc(var(--lens-r) * 2) calc(var(--lens-r) * 2);
 }
 
 @keyframes flow {

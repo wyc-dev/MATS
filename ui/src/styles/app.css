@@ -902,6 +902,7 @@ textarea {
 
 .tiles-markets .tile {
   grid-template-rows: 1fr auto;
+  padding-inline: 0.875rem;
 }
 
 .tile > strong,
@@ -943,6 +944,7 @@ textarea {
 
 .tiles-markets .tile-foot {
   flex-wrap: wrap;
+  column-gap: 0.375rem;
 }
 
 .tile-foot svg {
