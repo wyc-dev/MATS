@@ -250,7 +250,7 @@ flowchart TB
 AI 模型進步的速度，比任何人重寫周邊程式的速度更快。所以開啟**自動升級**之後，MATS 會自己做兩件事（[`src/upgrade/`](src/upgrade/)）。一次只做一件，只在兩次分析之間進行，而且一定先試用。
 
 ```mermaid
-flowchart LR
+flowchart TB
   subgraph M["更新的模型"]
     M1["每天一次：同一類模型<br/>有沒有更高的版本？"] --> M2["替每位會用到它的成員<br/>參加考試"]
   end

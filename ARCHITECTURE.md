@@ -250,7 +250,7 @@ The percentages on the page say how exactly an agent **reads its figures, keeps 
 AI models get better faster than anybody rewrites a program around them. So with **Automatic upgrades** switched on, MATS does two things by itself ([`src/upgrade/`](src/upgrade/)). One at a time, only between looks, and always on trial.
 
 ```mermaid
-flowchart LR
+flowchart TB
   subgraph M["A newer model"]
     M1["Once a day: is there a<br/>higher version of the same kind?"] --> M2["Sits the exam of every agent<br/>it would work for"]
   end
