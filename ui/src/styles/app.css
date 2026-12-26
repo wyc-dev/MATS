@@ -2319,6 +2319,24 @@ input[type='range']::-moz-range-thumb {
 }
 
 @media (max-width: 359px) {
+  /* The name over the whole width, price and button under it. */
+  .market {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .market-what {
+    grid-column: 1 / -1;
+  }
+
+  .market .market-price {
+    justify-items: start;
+  }
+
+  .chosen-show {
+    column-gap: 0.5rem;
+    padding-inline-start: 0.625rem;
+  }
+
   .ai-chip-name {
     display: none;
   }
