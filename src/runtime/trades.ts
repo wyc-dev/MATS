@@ -36,7 +36,7 @@ export class Trades {
 
   /** `stillWanted` is asked again just before the order leaves. */
   open(entry: Entry, stillWanted: () => boolean): Promise<Opened> {
-    return this.doors.run(normalizeSymbol(entry.symbol), () => (this.kind === 'real' ? this.real.open(entry, stillWanted) : this.practice.open(entry, stillWanted)));
+    return this.doors.run(normalizeSymbol(entry.symbol), async () => (this.kind === 'real' ? this.real.open(entry, stillWanted) : this.practice.open(entry, stillWanted)));
   }
 
   /** False when it is still open afterwards. */

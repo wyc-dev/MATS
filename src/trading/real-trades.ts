@@ -15,7 +15,7 @@ import { depositOf, orderSize } from './amounts.ts';
 import { reached, type Books } from './books.ts';
 import { firstStops } from './first-stops.ts';
 import { HyperliquidEngine, type JustOpened } from './hyperliquid-engine.ts';
-import { PAUSED_BEFORE_ORDER, type AccountBalance, type CloseReason, type Entry, type ExchangeClosing, type Opened, type OrderSide, type Position, type TradeRecord } from './types.ts';
+import { type AccountBalance, type CloseReason, type Entry, type ExchangeClosing, type Opened, type OrderSide, type Position, type TradeRecord } from './types.ts';
 
 const log = createLogger({ phase: 'real-trades' });
 
@@ -58,6 +58,8 @@ export class RealTrades {
   /** Stops and targets the exchange has not taken yet. */
   private readonly waiting = new Map<string, Stops>();
   private readonly beyondSince = new Map<string, number>();
+  /** Trades whose stop the owner has set by hand on Hyperliquid's page. */
+  private readonly ownersStop = new Set<string>();
   private usersTrades: ReadonlyArray<{ symbol: string; side: OrderSide }> = [];
 
   constructor(books: Books, choices: () => Pick<Choices, 'tradeMode' | 'maxPortionPct'>, account: Account, guard: Guard | null = null) {
@@ -186,9 +188,6 @@ export class RealTrades {
     const deposits = this.books.openTrades('real').reduce((sum, t) => sum + depositOf(t), 0);
     const size = orderSize({ equity: balance.total, sizePct: entry.sizePct, price, leverage, deposits, maxPortionPct: this.choices().maxPortionPct });
     if ('error' in size) return no(size.error);
-    // Loaded before the order: afterwards the stop must not wait for anything.
-    const hours = await candleCache.getCandles(symbol, '1h', 100);
-    if (!stillWanted()) return no(PAUSED_BEFORE_ORDER);
     const answer = await engine.placeOrder({ symbol, side, quantity: size.quantity, price, leverage }, stillWanted);
     if (!answer.success) return no(answer.error ?? 'Hyperliquid gave no reason');
 
@@ -196,7 +195,7 @@ export class RealTrades {
     const filled = answer.filled ?? { size: size.quantity, price };
     const seen = await engine.getPositions().then((all) => all.find((p) => normalizeSymbol(p.symbol) === key)).catch(() => undefined);
     const at = seen?.averageEntryPrice ?? filled.price;
-    const stops = firstStops(side, at, hours);
+    const stops = firstStops(side, at, entry.hours);
     const trade = this.books.addReal({
       symbol, side, stops,
       quantity: filled.size,
@@ -258,6 +257,7 @@ export class RealTrades {
     this.goneSince.delete(trade.symbol);
     this.waiting.delete(trade.symbol);
     this.beyondSince.delete(trade.symbol);
+    this.ownersStop.delete(trade.symbol);
     return this.books.closeReal(trade.symbol, closing?.price ?? trade.currentPrice, closing, reason);
   }
 
@@ -318,6 +318,8 @@ export class RealTrades {
         const now = open.get(trade.symbol);
         if (!now || now.side !== trade.side) continue; // the next comparison tells
         const owners = engine.ownersStops(orders, now);
+        if (owners.sl) this.ownersStop.add(trade.symbol);
+        else this.ownersStop.delete(trade.symbol);
         const later = this.waiting.get(trade.symbol);
         const sl = owners.sl ?? later?.sl ?? trade.stopLossPrice;
         const tp = owners.tp ?? later?.tp ?? trade.takeProfitPrice;
@@ -347,9 +349,13 @@ export class RealTrades {
     if (!this.engine || !trade || !(to > 0)) return false;
     const now = this.waiting.get(trade.symbol)?.sl ?? trade.stopLossPrice;
     if (now && (trade.side === 'buy' ? to <= now : to >= now)) return false;
+    // The owner's own stop stays where the owner has put it.
+    if (this.ownersStop.has(trade.symbol)) return false;
     this.waiting.set(trade.symbol, { sl: to, tp: trade.takeProfitPrice });
+    // The price has just run. With the one remembered from some seconds ago the new stop would seem to lie beyond it.
+    this.engine.clearCaches();
     await this.syncStops();
-    return !this.waiting.has(trade.symbol);
+    return trade.stopLossPrice === to;
   }
 
   /** With every new price: the second net under the stop, should the exchange not have it or not act on it. */

@@ -9,6 +9,7 @@
 
 import fs from 'node:fs';
 import { atomicWriteFileSafe } from '../utils/concurrency.ts';
+import { hlRateLimitedFetch } from '../utils/hl-global-limiter.ts';
 
 const INFO_URL = 'https://api.hyperliquid.xyz/info';
 
@@ -36,15 +37,15 @@ interface Mark {
 }
 
 type Points = Array<[number, string]>;
+type AskFetch = (url: string, options: RequestInit) => Promise<Response>;
 
 /** 'day', 'week', 'month' and 'allTime', each with what the account was worth and what it had won or lost. */
-async function readPortfolio(account: string, fetchImpl: typeof fetch): Promise<Map<string, { accountValueHistory?: Points; pnlHistory?: Points }> | null> {
+async function readPortfolio(account: string, ask: AskFetch): Promise<Map<string, { accountValueHistory?: Points; pnlHistory?: Points }> | null> {
   try {
-    const res = await fetchImpl(INFO_URL, {
+    const res = await ask(INFO_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ type: 'portfolio', user: account }),
-      signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) return null;
     return new Map((await res.json()) as Array<[string, { accountValueHistory?: Points; pnlHistory?: Points }]>);
@@ -53,16 +54,16 @@ async function readPortfolio(account: string, fetchImpl: typeof fetch): Promise<
   }
 }
 
-export async function readRealResult(account: string, fetchImpl: typeof fetch = fetch): Promise<RealResult | null> {
-  const windows = await readPortfolio(account, fetchImpl);
+export async function readRealResult(account: string, ask: AskFetch = hlRateLimitedFetch): Promise<RealResult | null> {
+  const windows = await readPortfolio(account, ask);
   const last = (name: string): number => Number(windows?.get(name)?.pnlHistory?.at(-1)?.[1] ?? NaN);
   const result = { day: last('day'), total: last('allTime') };
   return Number.isFinite(result.day) && Number.isFinite(result.total) ? result : null;
 }
 
 /** What the account was worth at a moment, for the daily report; null before its first money. */
-export async function readWorth(account: string, fetchImpl: typeof fetch = fetch): Promise<((at: number) => number | null) | null> {
-  const windows = await readPortfolio(account, fetchImpl);
+export async function readWorth(account: string, ask: AskFetch = hlRateLimitedFetch): Promise<((at: number) => number | null) | null> {
+  const windows = await readPortfolio(account, ask);
   // The short windows are the finest: together they answer for every moment as exactly as Hyperliquid can.
   const points = [...(windows?.values() ?? [])]
     .flatMap((w) => w.accountValueHistory ?? [])

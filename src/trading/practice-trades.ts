@@ -3,7 +3,6 @@
 // shows what real money would have done. Stops and targets work with every new
 // price: see Books.price.
 
-import { candleCache } from '../data/candle-cache.ts';
 import type { Choices } from '../config/settings.ts';
 import { createLogger } from '../observability/logger.ts';
 import { depositOf, leverageWithin, orderSize } from './amounts.ts';
@@ -26,16 +25,15 @@ export class PracticeTrades {
     this.choices = choices;
   }
 
-  async open(entry: Entry, stillWanted: () => boolean = () => true): Promise<Opened> {
-    const hours = await candleCache.getCandles(entry.symbol, '1h', 100);
-    const refused = stillWanted() ? this.openNow(entry, hours) : PAUSED_BEFORE_ORDER;
+  open(entry: Entry, stillWanted: () => boolean = () => true): Opened {
+    const refused = stillWanted() ? this.openNow(entry) : PAUSED_BEFORE_ORDER;
     if (refused === null) return { success: true };
     log.warn(`${entry.side} ${entry.symbol} was not opened: ${refused}`);
     return { success: false, error: refused };
   }
 
-  private openNow(entry: Entry, hours: Parameters<typeof firstStops>[2]): string | null {
-    const { symbol, side, price, sizePct, why, wrongIf } = entry;
+  private openNow(entry: Entry): string | null {
+    const { symbol, side, price, sizePct, hours, why, wrongIf } = entry;
     if (this.books.tradeIn(symbol, 'paper')) return `MATS already has a trade in ${symbol}`;
     const limit = this.books.lossStop();
     if (limit) return `[loss-limit] ${limit.stop}`;

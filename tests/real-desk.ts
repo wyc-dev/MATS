@@ -13,7 +13,7 @@ export async function desk(guard: Guard | null = null) {
   const trades = new RealTrades(books, () => choices, { walletAddress: ACCOUNT, privateKey: KEY }, guard);
   const engine = trades.engine!;
   const open = (symbol: string, price: number, more: { share?: number; leverage?: number; side?: 'buy' | 'sell' } = {}, stillWanted?: () => boolean) =>
-    trades.open({ symbol, side: more.side ?? 'buy', price, sizePct: more.share ?? 0.2, leverage: more.leverage ?? 2, why: 't' }, stillWanted);
+    trades.open({ symbol, side: more.side ?? 'buy', price, sizePct: more.share ?? 0.2, leverage: more.leverage ?? 2, hours: [], why: 't' }, stillWanted);
   const later = (seconds = 60) => {
     vi.setSystemTime(Date.now() + seconds * 1_000);
     if (seconds > 10) engine.clearCaches();

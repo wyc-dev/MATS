@@ -1,8 +1,10 @@
 // ─── Hyperliquid counts what we ask ───
 // It allows 1200 points a minute for one internet address, whoever asks: this
-// program, a second copy of it, another tool in the same house. Every request
-// of MATS passes here. Data may use three quarters of the points, so that an
-// order, a stop or the balance never has to wait behind prices.
+// program, a second copy of it, another tool in the same house. Everything MATS
+// asks while it runs passes here. Market data stands in line and may use three
+// quarters of the points. Orders, and questions about the account, pass that
+// line: a trade that has to be closed never waits behind a chart.
+// https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/rate-limits-and-user-limits
 
 import { createLogger } from '../observability/logger.ts';
 
@@ -17,20 +19,30 @@ const MAX_TRIES = 5;
 const LIGHT = new Set(['l2Book', 'allMids', 'clearinghouseState', 'orderStatus', 'spotClearinghouseState', 'exchangeStatus']);
 const BAR_MS: Record<string, number> = { '1m': 60_000, '5m': 300_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000, '1d': 86_400_000 };
 
-/** The points of one question, from Hyperliquid's published table; long answers cost more. */
-function pointsOf(body: unknown): number {
-  const ask = (body ?? {}) as { type?: string; startTime?: number; req?: { interval?: string; startTime?: number; endTime?: number } };
-  if (LIGHT.has(ask.type ?? '')) return 2;
-  if (ask.type === 'userRole') return 60;
-  if (ask.type === 'candleSnapshot') {
-    const { interval = '', startTime = 0, endTime = Date.now() } = ask.req ?? {};
-    return 20 + Math.ceil(Math.min(5000, Math.max(0, endTime - startTime) / (BAR_MS[interval] ?? 60_000)) / 60);
+/** Lists that cost a point more for every twenty entries. How many come is known only afterwards. */
+const HISTORIES = new Set(['userFills', 'userFillsByTime']);
+
+interface Ask {
+  type?: string;
+  user?: string;
+  startTime?: number;
+  req?: { interval?: string; startTime?: number; endTime?: number };
+}
+
+/** The points of one question, from Hyperliquid's published table. */
+function pointsOf({ type = '', startTime = 0, req }: Ask): number {
+  if (LIGHT.has(type)) return 2;
+  if (type === 'userRole') return 60;
+  if (type === 'candleSnapshot') {
+    const { interval = '', startTime: from = 0, endTime = Date.now() } = req ?? {};
+    return 20 + Math.ceil(Math.min(5000, Math.max(0, endTime - from) / (BAR_MS[interval] ?? 60_000)) / 60);
   }
-  if (ask.type === 'fundingHistory') return 20 + Math.ceil(Math.min(500, Math.max(0, Date.now() - (ask.startTime ?? 0)) / 3_600_000) / 20);
-  // Up to 2000 closed trades come back.
-  if (ask.type === 'userFills' || ask.type === 'userFillsByTime' || ask.type === 'historicalOrders') return 120;
+  if (type === 'fundingHistory') return 20 + Math.ceil(Math.min(500, Math.max(0, Date.now() - startTime) / 3_600_000) / 20);
   return 20;
 }
+
+/** What an order or a stop may depend on: the account, the numbers of the markets ("meta"), and everything that costs next to nothing. */
+const isUrgent = ({ type = '', user }: Ask) => user !== undefined || type === 'meta' || LIGHT.has(type);
 
 let spent: Array<{ at: number; points: number }> = [];
 let lastAt = 0;
@@ -65,9 +77,9 @@ async function take(points: number, limit: number): Promise<void> {
   }
 }
 
-/** Heavy questions stand in line, light ones pass them. */
-function turn(points: number): Promise<void> {
-  if (points <= 2) return take(points, ALL_POINTS);
+function turn(ask: Ask): Promise<void> {
+  const points = pointsOf(ask);
+  if (isUrgent(ask)) return take(points, ALL_POINTS);
   const mine = line.then(() => take(points, DATA_POINTS));
   line = mine.catch(() => undefined);
   return mine;
@@ -83,23 +95,32 @@ async function once(url: string, options: RequestInit | undefined, timeoutMs: nu
   }
 }
 
-const bodyOf = (options: RequestInit | undefined): unknown => {
+const bodyOf = (options: RequestInit | undefined): Ask => {
   try {
-    return JSON.parse(String(options?.body ?? '{}'));
+    return JSON.parse(String(options?.body ?? '{}')) as Ask;
   } catch {
     return {};
   }
 };
 
+/** The rest of the price of a long answer. */
+async function payForLength(res: Response): Promise<void> {
+  const list = (await res.clone().json().catch(() => null)) as unknown;
+  if (Array.isArray(list) && list.length > 0) spent.push({ at: Date.now(), points: Math.ceil(list.length / 20) });
+}
+
 /** For questions: tried again when the line breaks, no answer comes or Hyperliquid is busy. */
 export async function hlRateLimitedFetch(url: string, options?: RequestInit, timeoutMs = 15_000): Promise<Response> {
-  const points = pointsOf(bodyOf(options));
+  const ask = bodyOf(options);
   for (let attempt = 0; attempt < MAX_TRIES; attempt++) {
-    await turn(points);
+    await turn(ask);
     const wait = Math.min(1000 * 2 ** attempt, 8000);
     try {
       const res = await once(url, options, timeoutMs);
-      if (res.status !== 429) return res;
+      if (res.status !== 429) {
+        if (HISTORIES.has(ask.type ?? '')) await payForLength(res);
+        return res;
+      }
       restUntil = Date.now() + wait;
       log.warn(`Hyperliquid is busy (429), asking again in ${wait} ms`);
     } catch (err) {

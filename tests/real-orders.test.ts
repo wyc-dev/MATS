@@ -191,6 +191,29 @@ describe('moving the stop of a real trade', () => {
     expect(held('btc')!.stopLossPrice).toBe(stopLossPrice! + 100);
   });
 
+  it('counts with the price of now, not with the one it has just heard', async () => {
+    const { trades, held, open, engine, later } = await desk();
+    await open('btc', 50_000);
+    later();
+    await engine.getPositions();
+    hl.price('BTC', 51_000);
+    expect(await trades.moveStop('btc', 50_100)).toBe(true);
+    expect(hl.stops('BTC').map((o) => Number(o.triggerPx))).toEqual([50_100]);
+    expect(held('btc')!.stopLossPrice).toBe(50_100);
+  });
+
+  it('leaves the stop the owner has set by hand where it is', async () => {
+    const { trades, held, open, round } = await desk();
+    await open('btc', 50_000);
+    hl.orders = hl.orders.filter((o) => o.tpsl !== 'sl');
+    hl.ownOrder({ coin: 'BTC', side: 'A', sz: String(held('btc')!.quantity), triggerPx: '49500', tpsl: 'sl' });
+    await round();
+    hl.price('BTC', 51_000);
+    expect(await trades.moveStop('btc', 50_100)).toBe(false);
+    expect(hl.stops('BTC').map((o) => Number(o.triggerPx))).toEqual([49_500]);
+    expect(held('btc')!.stopLossPrice).toBe(49_500);
+  });
+
   it('never makes the risk larger, on the screen or on the exchange', async () => {
     const { trades, held, open, later } = await desk();
     await open('btc', 50_000);

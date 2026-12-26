@@ -1,5 +1,6 @@
 // ─── Words the order code shares ───
 
+import type { Candle } from '../data/candle-cache.ts';
 import type { ExitRule } from './exits.ts';
 
 export type OrderSide = 'buy' | 'sell';
@@ -98,6 +99,8 @@ export interface Entry {
   /** The value of the trade as a share of the account. */
   sizePct: number;
   leverage: number;
+  /** The hours the team has judged: from their swings follows how far away the stop is. */
+  hours: readonly Candle[];
   why?: string;
   wrongIf?: string;
 }

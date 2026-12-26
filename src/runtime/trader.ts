@@ -358,7 +358,8 @@ export class Trader {
     const late = desk.tooLate(symbol, side, price, opened);
     if (late) return { done: false, by: late.rule, detail: late.why, figures: late.figures };
     const { positionSizePct: sizePct, leverage } = settings.get();
-    const answer = await trades.open({ symbol, side, price, sizePct, leverage, why, wrongIf }, stillWanted);
+    const hours = desk.history.hours(symbol);
+    const answer = await trades.open({ symbol, side, price, sizePct, leverage, hours, why, wrongIf }, stillWanted);
     if (!answer.success) return { done: false, by: stillWanted() ? 'order' : 'paused', detail: answer.error };
     const trade = trades.books.tradeIn(symbol, trades.kind);
     if (trade) this.office.opened(trade);

@@ -147,6 +147,7 @@ Refuse a new trade when
 - a figure contradicts its reason, or its reason is not in the figures at all;
 - the move it needs is not several times its cost, or lies within the usual swings;
 - it runs after a move that has already happened;
+- the market goes sideways and it buys near the upper edge of its range, or sells near the lower one;
 - it repeats a trade that has just been lost, and nothing is new;
 - it breaks a rule of the owner.
 
