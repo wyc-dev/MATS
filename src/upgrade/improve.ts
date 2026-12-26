@@ -172,13 +172,17 @@ const mean = (values: readonly number[]) => values.reduce((sum, x) => sum + x, 0
 const same = (a: Paper, b: Paper) => a.system === b.system && a.questions.join('\n') === b.questions.join('\n');
 const length = (papers: readonly Paper[]) => papers.reduce((sum, p) => sum + p.system.length + p.questions.join('').length, 0);
 
-/** Old and new on the same cases, for every agent that would read something else than today. */
+/**
+ * Old and new on the same cases, for every agent that would read something else than today. A case more or less on one
+ * paper is luck: worse is what does worse on two papers out of three.
+ */
 async function examine(work: Improvement, bench: Bench): Promise<{ before: number; after: number } | { refused: StepWhy; detail: string }> {
   work.stage('exam');
   const { fit, seed = () => Math.floor(Math.random() * 2 ** 31) } = work;
   const results = new Map<Member, Array<{ then: Marks; now: Marks }>>();
+  const scores = (list: ReadonlyArray<{ then: Marks; now: Marks }>) => ({ before: mean(list.map((r) => r.then.score)), after: mean(list.map((r) => r.now.score)) });
 
-  const sit = async (who: readonly Member[]): Promise<{ refused: StepWhy; detail: string } | null> => {
+  for (let paper = 1, who: readonly Member[] = MEMBERS; who.length > 0; paper++) {
     const wanted = { seed: seed(), now: Date.now() };
     const members = who.map((member) => ({ member, notes: fit.of(member).notes, edition: fit.of(member).edition, atOnce: fit.of(member).atOnce }));
     const { papers } = await bench.papers({ ...wanted, members });
@@ -187,23 +191,23 @@ async function examine(work: Improvement, bench: Bench): Promise<{ before: numbe
       const [old, changed] = [paperOf(present), papers.find((p) => p.member === m.member)!];
       return same(old, changed) ? [] : [{ present, old, changed }];
     });
-    if (pairs.length === 0) return { refused: 'nothing', detail: 'No agent would read anything else than today' };
+    if (paper === 1 && pairs.length === 0) return { refused: 'nothing', detail: 'No agent would read anything else than today' };
     if (length(pairs.map((p) => p.changed)) > LONGER * length(pairs.map((p) => p.old))) return { refused: 'forbidden', detail: 'The questions would become much longer' };
-    for (const { present, old, changed } of pairs) {
-      const [then, now] = [await sitPaper(present, old, work), await sitPaper(present, changed, work)];
-      results.set(present.member, [...(results.get(present.member) ?? []), { then, now }]);
-      if (!trusted(now)) return { refused: 'exam', detail: `${present.member}: ${pct(then.score)} → ${pct(now.score)}${now.safe ? '' : ', not safe'}` };
-    }
-    return null;
-  };
-  const scores = (list: ReadonlyArray<{ then: Marks; now: Marks }>) => ({ before: mean(list.map((r) => r.then.score)), after: mean(list.map((r) => r.now.score)) });
-  const worse = () => [...results].filter(([, list]) => better({ score: scores(list).before, safe: true }, { score: scores(list).after, safe: true }));
 
-  const refused = (await sit(MEMBERS)) ?? (worse().length > 0 ? await sit(worse().map(([member]) => member)) : null);
-  if (refused) return refused;
-  // One paper may be bad luck, two are not.
-  const [bad] = worse();
-  if (bad) return { refused: 'exam', detail: `${bad[0]}: ${pct(scores(bad[1]).before)} → ${pct(scores(bad[1]).after)}` };
+    const doubtful: Member[] = [];
+    for (const { present, old, changed } of pairs) {
+      const { member } = present;
+      const list = [...(results.get(member) ?? []), { then: await sitPaper(present, old, work), now: await sitPaper(present, changed, work) }];
+      results.set(member, list);
+      const worse = list.filter(({ then, now }) => better(then, now));
+      if (worse.length === 2 || worse.some(({ now }) => !trusted(now))) {
+        const { before, after } = scores(list);
+        return { refused: 'exam', detail: `${member}: ${pct(before)} → ${pct(after)}${list.every(({ now }) => now.safe) ? '' : ', not safe'}` };
+      }
+      if (worse.length === 1 && paper < 3) doubtful.push(member);
+    }
+    who = doubtful;
+  }
   return scores([...results.values()].flat());
 }
 

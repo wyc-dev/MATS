@@ -17,7 +17,7 @@ import { readName, successorOf } from '../src/upgrade/successor.ts';
 import { verdictOn } from '../src/upgrade/trial.ts';
 import { Upgrades, type Works } from '../src/upgrade/upgrades.ts';
 import type { Obstacle, Workshop } from '../src/upgrade/workshop.ts';
-import { correct, pupil, timid } from './pupil.ts';
+import { correct, pupil, timid, type Pick } from './pupil.ts';
 
 describe('the successor of a model', () => {
   // What the programs really offered on 26 December 2026.
@@ -422,6 +422,26 @@ describe('MATS improves its own program', () => {
     expect(did.some((d) => d.startsWith('merge') || d.startsWith('again'))).toBe(false);
     expect(did.at(-1)).toBe('close');
     expect(upgrades.view().steps[0]).toMatchObject({ state: 'refused', why: 'exam', detail: expect.stringMatching(/^skeptics: 100% → \d+%/) as string });
+  });
+
+  it.each([
+    [[], 'trial', 1],
+    [[1], 'trial', 3],
+    [[1, 2], 'refused', 2],
+    [[1, 3], 'refused', 3],
+  ])('worse on papers %j: %s after %d', async (unlucky, state, after) => {
+    let papers = 0;
+    // On some of the papers with the new questions the Doubter refuses one good trade.
+    const oneWrong = (): Pick => {
+      let left = 1;
+      return (c) => (c.right[0] === 'pass' && left-- > 0 ? 'refuse' : correct(c));
+    };
+    const { works, author, file } = ready({ pick: ({ member, user }) => (member === 'skeptics' && user.includes('the last 12 hours') && (unlucky as number[]).includes(++papers) ? oneWrong() : correct) });
+    author.answers.push(CHANGE);
+    const upgrades = new Upgrades(file, works);
+    await upgrades.work();
+    expect(upgrades.view().steps[0]?.state).toBe(state);
+    expect(papers).toBe(after);
   });
 
   it('is refused when nobody would read anything else, when every question would grow, and when the owner was quicker', async () => {
