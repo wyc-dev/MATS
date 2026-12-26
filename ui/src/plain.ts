@@ -30,7 +30,7 @@ export const isMember = (role: Role): role is Member => role !== 'market_agent' 
 /** Their voices are weighed; the others decide or check. */
 export const hasVoice = (role: Role): boolean => ROLES.indexOf(role) >= 1 && ROLES.indexOf(role) <= 4;
 
-const FAILURES = ['signed_out', 'quota', 'timeout', 'offline', 'too_long', 'model', 'unreadable'] as const;
+const FAILURES = ['signed_out', 'versions', 'quota', 'timeout', 'offline', 'too_long', 'model', 'unreadable'] as const;
 
 /** Why an AI gave no answer. */
 export function whyNoAnswer(failure: string | undefined, t: I18n['t']): string {

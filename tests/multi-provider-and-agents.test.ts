@@ -164,6 +164,7 @@ describe('one AI for all, or one for each', () => {
         }
         return { stdout: '', stderr: '' };
       }
+      if (bin === 'codex' && args[0] === 'mcp') return { stdout: '[]', stderr: '' };
       if (bin === 'claude' && args[0] === 'auth') {
         return {
           stdout: JSON.stringify({ loggedIn: true, email: 'user@example.com', planTier: 'max_5x' }),

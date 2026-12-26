@@ -14,7 +14,7 @@ const KEY_CHECK_TIMEOUT_MS = 10_000;
 /** How long a confirmed answer may stand in for a check that could not finish. */
 export const LAST_KNOWN_GOOD_MS = 10 * 60_000;
 
-type ProbeFailure = 'not_installed' | 'timeout' | 'signed_out' | 'unknown';
+type ProbeFailure = 'not_installed' | 'timeout' | 'signed_out' | 'versions' | 'unknown';
 
 interface ExecFailure {
   code?: unknown;
@@ -27,9 +27,12 @@ interface ExecFailure {
 
 const SIGNED_OUT_RE = /not (?:signed|logged) in|please (?:sign|log) in|login required|"loggedIn"\s*:\s*false/i;
 
+/** The program does not know a switch or a command that MATS gave it. */
+const UNKNOWN_SWITCH_RE = /unknown (?:option|command|feature flag)|(?:unexpected|unrecognized) (?:argument|subcommand)|flags? provided but not defined/i;
+
 /**
- * Tell apart the four ways a CLI sign-in check can end badly. Only an explicit
- * statement from the CLI counts as "signed out".
+ * Tell apart the ways a CLI call can end badly. Only an explicit statement
+ * from the CLI counts as "signed out".
  */
 export function classifyCliFailure(err: unknown): ProbeFailure {
   const e = (err ?? {}) as ExecFailure;
@@ -38,6 +41,7 @@ export function classifyCliFailure(err: unknown): ProbeFailure {
   // The CLI's own words win over how the process ended.
   const said = `${String(e.stdout ?? '')}\n${String(e.stderr ?? '')}`;
   if (SIGNED_OUT_RE.test(said) || SIGNED_OUT_RE.test(message)) return 'signed_out';
+  if (UNKNOWN_SWITCH_RE.test(said)) return 'versions';
   if (e.killed === true || e.signal === 'SIGTERM' || e.signal === 'SIGKILL' || e.code === 'ETIMEDOUT' || /timed? ?out/i.test(message)) {
     return 'timeout';
   }
@@ -54,9 +58,10 @@ export function isAuthFailure(message: string): boolean {
 }
 
 /** Why an AI gave no usable answer. The dashboard says it in the user's language. */
-export type AiFailure = 'signed_out' | 'quota' | 'timeout' | 'offline' | 'too_long' | 'model' | 'unreadable' | 'other';
+export type AiFailure = 'signed_out' | 'versions' | 'quota' | 'timeout' | 'offline' | 'too_long' | 'model' | 'unreadable' | 'other';
 
 const FAILURES: ReadonlyArray<[AiFailure, RegExp]> = [
+  ['versions', /do not fit together/],
   ['quota', /quota|usage limit|rate[ _-]?limit|limit reached|hit your [\w -]*limit|too many requests|\b429\b|resource[ _]exhausted|credit balance/i],
   ['timeout', /timed? ?out/i],
   ['offline', /connection|econnrefused|econnreset|enotfound|fetch failed|could not resolve/i],

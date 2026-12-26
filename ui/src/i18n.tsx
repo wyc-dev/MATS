@@ -270,6 +270,7 @@ const TEXT = {
   quiet_chance: ['What followed hours like this one was only chance.', '過去相似的時刻看不出規律。'],
   quiet_no_news: ['No fresh headline.', '沒有新消息。'],
   fail_signed_out: ['Your AI is no longer signed in.', '你的 AI 已經登出。'],
+  fail_versions: ['This AI program and MATS do not fit together. Update both.', '這個 AI 程式和 MATS 的版本不合，請把兩者都更新。'],
   fail_quota: ['The quota of your AI account is used up for now.', '你的 AI 帳號目前的額度已經用完。'],
   fail_timeout: ['The AI took too long to answer.', 'AI 太久沒有回答。'],
   fail_offline: ['There was no connection to the AI.', '連不上 AI。'],

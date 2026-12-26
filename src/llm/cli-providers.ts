@@ -5,6 +5,11 @@
 //   - Antigravity CLI  (`agy login --status`, `agy models`, `agy -p`)
 //
 // Zero credential scraping, zero shell interpolation.
+//
+// All three can do far more than answer: run commands, read files, use the accounts and servers their owner has
+// connected. MATS asks for an opinion on what it wrote down, and part of that are headlines strangers have written. So
+// every question is asked without all of it, whatever the owner has allowed the program for other work; a program
+// that does not know how to leave it out is not asked at all.
 
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -30,7 +35,7 @@ type CliExecResult = { stdout: string; stderr: string };
 export type CliExecRunner = (
   bin: string,
   args: string[],
-  options: { timeout: number; stdin?: string },
+  options: { timeout: number; stdin?: string; env?: Record<string, string> },
 ) => Promise<CliExecResult>;
 
 const DEFAULT_MAX_BUFFER = 16 * 1024 * 1024;
@@ -55,7 +60,7 @@ export const defaultCliExecRunner: CliExecRunner = (bin, args, options) =>
         timeout: options.timeout,
         maxBuffer: DEFAULT_MAX_BUFFER,
         encoding: 'utf-8',
-        env: envForOthers(),
+        env: { ...envForOthers(), ...options.env },
         cwd: folderForOthers(),
       },
       (err, stdout, stderr) => {
@@ -108,6 +113,8 @@ export function cliCallError(bin: string, loginCommand: string, timeoutMs: numbe
       return say(`Not signed in. Run \`${loginCommand}\``);
     case 'timeout':
       return say(`${bin} timed out after ${Math.round(timeoutMs / 1000)} seconds`);
+    case 'versions':
+      return say(`${bin} and MATS do not fit together. Update both.`);
     default: {
       const e = (err ?? {}) as { stdout?: unknown; stderr?: unknown };
       const lines = `${String(e.stdout ?? '')}\n${String(e.stderr ?? '')}`
@@ -279,7 +286,10 @@ const CODEX_CURATED_MODELS: readonly ProviderModelInfo[] = [
   { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra (Codex)', provider: 'codex', category: 'strong' },
 ];
 
-const CODEX_MODEL_CACHE_TTL_MS = 10 * 60_000;
+const CODEX_CACHE_TTL_MS = 10 * 60_000;
+
+/** What gives Codex hands: commands, files, helpers, a browser, the accounts connected to ChatGPT. And what the owner lets run at every start. */
+const CODEX_HANDS = ['shell_tool', 'apps', 'plugins', 'browser_use', 'computer_use', 'multi_agent', 'image_generation', 'view_image', 'hooks'];
 
 function inferCodexCategory(id: string): 'fast' | 'default' | 'strong' {
   if (/luna|mini|nano/i.test(id)) return 'fast';
@@ -302,6 +312,7 @@ export class CodexCliProvider implements LLMProvider {
   private readonly runner: CliExecRunner;
   private readonly semaphore?: AsyncSemaphore;
   private modelCache: { models: ProviderModelInfo[]; ts: number } | null = null;
+  private switches: { args: Promise<string[]>; ts: number } | null = null;
 
   constructor(runner: CliExecRunner = defaultCliExecRunner, semaphore?: AsyncSemaphore) {
     this.runner = runner;
@@ -335,7 +346,7 @@ export class CodexCliProvider implements LLMProvider {
   }
 
   async listModels(): Promise<ProviderModelInfo[]> {
-    if (this.modelCache && Date.now() - this.modelCache.ts < CODEX_MODEL_CACHE_TTL_MS) {
+    if (this.modelCache && Date.now() - this.modelCache.ts < CODEX_CACHE_TTL_MS) {
       return this.modelCache.models;
     }
     try {
@@ -368,6 +379,20 @@ export class CodexCliProvider implements LLMProvider {
     return this.modelCache !== null && !this.modelCache.models.some((m) => m.id === model);
   }
 
+  /** The switches that leave it only its head. Codex itself says which it knows, and which servers its owner has connected. */
+  private withoutHands(): Promise<string[]> {
+    if (this.switches && Date.now() - this.switches.ts < CODEX_CACHE_TTL_MS) return this.switches.args;
+    const ask = async (...args: string[]) => (await this.runner('codex', args, { timeout: CLI_STATUS_TIMEOUT_MS })).stdout;
+    const args = Promise.all([ask('features', 'list'), ask('exec', '--help'), ask('mcp', 'list', '--json')]).then(([features, help, servers]) => [
+      ...CODEX_HANDS.filter((name) => name === 'shell_tool' || new RegExp(`^${name}\\s`, 'm').test(features)).flatMap((name) => ['--disable', name]),
+      ...(help.includes('--no-subagents') ? ['--no-subagents'] : []),
+      ...(JSON.parse(servers) as Array<{ name: string }>).flatMap(({ name }) => ['-c', `mcp_servers.${name}.enabled=false`]),
+    ]);
+    this.switches = { args, ts: Date.now() };
+    args.catch(() => (this.switches = null));
+    return args;
+  }
+
   async chat(request: LLMRequest): Promise<LLMResponse> {
     const startTime = performance.now();
     const model = request.model?.trim() || this.getDefaultModel();
@@ -382,7 +407,7 @@ export class CodexCliProvider implements LLMProvider {
           semaphore: this.semaphore ?? cliSubprocessSemaphore,
           timeoutMs: request.timeoutMs ?? 90_000,
         },
-        (timeout) =>
+        async (timeout) =>
           this.runner(
             'codex',
             [
@@ -395,9 +420,7 @@ export class CodexCliProvider implements LLMProvider {
               'never',
               '-c',
               `model_reasoning_effort="${codexEffort()}"`,
-              // MATS asks for an opinion on what it wrote down. Looking through the user's files is no part of that.
-              '-c',
-              'features.shell_tool=false',
+              ...(await this.withoutHands()),
               '-c',
               'web_search="disabled"',
               '-o',
@@ -515,6 +538,9 @@ export class ClaudeCodeCliProvider implements LLMProvider {
       '--tools',
       '',
       '--strict-mcp-config',
+      // The accounts connected on claude.ai are none of the servers that are left out by the line above.
+      '--disallowedTools',
+      'mcp__*',
       '--model',
       model,
     ];
@@ -530,7 +556,8 @@ export class ClaudeCodeCliProvider implements LLMProvider {
         semaphore: this.semaphore ?? cliSubprocessSemaphore,
         timeoutMs: request.timeoutMs ?? 90_000,
       },
-      (timeout) => this.runner('claude', args, { timeout }),
+      // Its safe mode leaves out what the owner has added to it: their hooks would run at every question.
+      (timeout) => this.runner('claude', args, { timeout, env: { CLAUDE_CODE_SAFE_MODE: '1' } }),
     );
     return {
       ...readClaudeCode(stdout, model),
@@ -552,6 +579,12 @@ const ANTIGRAVITY_CURATED_MODELS: readonly ProviderModelInfo[] = [
 ];
 
 const AGY_MODEL_CACHE_TTL_MS = 10 * 60_000;
+
+/** For this question only, and never saved. A deny beats every allow, and `strict` also refuses what has no rule of its own. */
+const AGY_ONLY_ANSWERS = JSON.stringify({
+  toolPermission: 'strict',
+  permissions: { allow: [], ask: [], deny: ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'download_url(*)', 'mcp(*)'] },
+});
 
 function inferAgyCategory(id: string): 'fast' | 'default' | 'strong' {
   if (id.includes('hydrogen') || id.includes('low')) return 'fast';
@@ -643,7 +676,7 @@ export class AntigravityCliProvider implements LLMProvider {
       (timeout) =>
         this.runner(
           'agy',
-          ['--output-format', 'json', '--disable-slash-commands', '--model', model, '-p', prompt],
+          ['--output-format', 'json', '--disable-slash-commands', '--settings', AGY_ONLY_ANSWERS, '--model', model, '-p', prompt],
           { timeout },
         ),
     );
