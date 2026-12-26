@@ -258,7 +258,7 @@ const TEXT = {
   decisionTitle: ['What the team decided', '團隊的決定'],
   decisionNone: ['No decision yet', '還沒有決定'],
   decisionNoneText: ['After Start, every decision and its reason show here.', '開始之後，每個決定和理由會顯示在這裡。'],
-  decisionFailed: ['A question got no answer in the last look. {why} Open trades keep their stop, and MATS tries again at the next look.', '上一次有問題沒有得到回答。{why}進行中的交易仍有停損，MATS 下次會再試。'],
+  lookFailed: ['A question got no answer in the last look. {why} Open trades keep their stop, and MATS tries again at the next look.', '上一次有問題沒有得到回答。{why}進行中的交易仍有停損，MATS 下次會再試。'],
   notDecided: ['Not decided yet. The team looks at it again soon.', '還沒有決定，團隊很快會再看一次。'],
   nobodyAsked: ['Nothing needs a decision right now, so your AI was not asked. That saves your quota.', '目前沒有需要決定的事，所以沒有問 AI，替你省下額度。'],
   clear_no_reason: ['No agent sees a good enough reason for a trade now.', '目前沒有成員看到足夠的交易理由。'],

@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { pct } from '../format';
-import { howToStart, nameOf } from '../plain';
+import { howToStart, missingAnswer, nameOf, whyNoAnswer } from '../plain';
 import { useI18n, type TextKey } from '../i18n';
 import { useApp, useNow } from '../state';
 import type { LiveData } from '../types';
@@ -105,6 +105,7 @@ export function StatusHero({ onPickMarket }: { onPickMarket: () => void }) {
   const fell = stage === 'paused' && limit?.stop === 'fall';
   // With real money nothing is opened before the two who decide have passed their exam.
   const examining = live?.look.markets.find((m) => m.barriers.buy?.rule === 'exam')?.barriers.buy;
+  const unanswered = stage === 'waiting' && live ? missingAnswer(live.look) : undefined;
 
   const chosenAi = ai?.chosenByUser ? provider : undefined;
   const connectAi = (
@@ -174,6 +175,7 @@ export function StatusHero({ onPickMarket }: { onPickMarket: () => void }) {
       )}
       {stage === 'thinking' && live && <Thinking look={live.look} />}
       {stage === 'waiting' && <Waiting key={live?.nextLookAt ?? 0} />}
+      {unanswered && <p className="note note-warn hero-note">{t('lookFailed', { why: whyNoAnswer(unanswered, t) })}</p>}
       {(stage === 'waiting' || stage === 'thinking') && (limit?.stop === 'daily_loss' || limit?.stop === 'unknown') && (
         <p className="note note-warn hero-note">
           {limit.stop === 'unknown' ? t('limitUnknown') : t('limitDaily', { pct: pct(limit.dailyPct) })}

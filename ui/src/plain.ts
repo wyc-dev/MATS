@@ -3,7 +3,7 @@
 import { nameOf } from '../../src/shared/names.ts';
 import { pctChange } from './format';
 import type { I18n, TextKey } from './i18n';
-import type { Barrier, Decision, Figures, MarketView, Member, ProviderState, ProviderStatus, Role, Rule } from './types';
+import type { Barrier, Decision, Figures, LiveData, MarketView, Member, ProviderState, ProviderStatus, Role, Rule } from './types';
 
 export { closingWords } from '../../src/shared/closings.ts';
 export { nameOf };
@@ -31,6 +31,12 @@ export const isMember = (role: Role): role is Member => role !== 'market_agent' 
 export const hasVoice = (role: Role): boolean => ROLES.indexOf(role) >= 1 && ROLES.indexOf(role) <= 4;
 
 const FAILURES = ['signed_out', 'versions', 'quota', 'timeout', 'offline', 'too_long', 'model', 'unreadable'] as const;
+
+/** What went wrong when the last look ended without a word of the Leader because somebody got no answer. */
+export function missingAnswer({ at, members }: LiveData['look']): string | undefined {
+  const answers = members.filter((m) => m.at >= at);
+  return answers.some((m) => m.member === 'meta_agent' && !m.failure) ? undefined : answers.find((m) => m.failure)?.failure;
+}
 
 /** Why an AI gave no answer. */
 export function whyNoAnswer(failure: string | undefined, t: I18n['t']): string {

@@ -1,7 +1,7 @@
 import { CircleCheck, CircleSlash } from 'lucide-react';
 import { pct, readable, sameMarket } from '../format';
 import { useI18n } from '../i18n';
-import { closedNow, nameOf, outcomeOf, shortOf, tooDear, whyNoAnswer, type Short } from '../plain';
+import { closedNow, nameOf, outcomeOf, shortOf, tooDear, type Short } from '../plain';
 import { useApp, useNow } from '../state';
 import { Badge, Empty, Panel, type Tone } from './ui';
 
@@ -84,9 +84,6 @@ export function DecisionPanel() {
   const now = useNow(10_000);
   const look = live?.look;
   if (!look) return null;
-  const answers = look.members.filter((m) => m.at >= look.at);
-  const decided = answers.some((m) => m.member === 'meta_agent' && !m.failure);
-  const failure = decided ? undefined : answers.find((m) => m.failure)?.failure;
   // A removed market stays here while its trade is open: the team still decides about it.
   const held = positions.map((p) => p.symbol).filter((symbol) => !chosen.some((c) => sameMarket(c, symbol)));
   const waits = (symbol: string) => {
@@ -102,7 +99,6 @@ export function DecisionPanel() {
         <Empty title={t('decisionNone')}>{t('decisionNoneText')}</Empty>
       ) : (
         <>
-          {failure && <p className="note note-warn">{t('decisionFailed', { why: whyNoAnswer(failure, t) })}</p>}
           {look.since === null && look.questions === 0 && <p className="note note-plain">{t('nobodyAsked')}</p>}
           <ul className="verdicts">
             {[...chosen, ...held].filter((symbol) => !together.includes(symbol)).map((symbol) => (
