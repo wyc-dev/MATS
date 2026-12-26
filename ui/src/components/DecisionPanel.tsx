@@ -8,6 +8,23 @@ import { Badge, Empty, Panel, type Tone } from './ui';
 
 const TONES: Record<Decision['action'], Tone> = { buy: 'accent', sell: 'accent', close: 'warn', hold: 'neutral' };
 
+/** The markets of which there is nothing to say but that the team waits: named together, so that the others stand out. */
+function Waiting({ symbols }: { symbols: readonly string[] }) {
+  const { t, lang } = useI18n();
+  return (
+    <li className="verdict">
+      <div className="verdict-head">
+        <h3>{t('marketsWaiting', { n: symbols.length })}</h3>
+        <span className="verdict-marks">
+          <Badge>{t('short_hold')}</Badge>
+        </span>
+      </div>
+      <p className="said">{t('clear_no_reason')}</p>
+      <p className="muted">{symbols.map((s) => nameOf(s, lang)).join(t('andList'))}</p>
+    </li>
+  );
+}
+
 function Verdict({ symbol }: { symbol: string }) {
   const i18n = useI18n();
   const { t, lang, ago } = i18n;
@@ -61,7 +78,8 @@ function Verdict({ symbol }: { symbol: string }) {
 }
 
 export function DecisionPanel() {
-  const { t, ago } = useI18n();
+  const i18n = useI18n();
+  const { t, ago } = i18n;
   const { live, chosen, positions } = useApp();
   const now = useNow(10_000);
   const look = live?.look;
@@ -71,6 +89,13 @@ export function DecisionPanel() {
   const failure = decided ? undefined : answers.find((m) => m.failure)?.failure;
   // A removed market stays here while its trade is open: the team still decides about it.
   const held = positions.map((p) => p.symbol).filter((symbol) => !chosen.some((c) => sameMarket(c, symbol)));
+  const waits = (symbol: string) => {
+    const view = look.markets.find((m) => sameMarket(m.symbol, symbol));
+    const taken = [...positions, ...(live?.ownTrades ?? [])].some((p) => sameMarket(p.symbol, symbol));
+    return view?.decision?.clear === 'no_reason' && !taken && !closedNow(view, i18n);
+  };
+  const waiting = chosen.filter(waits);
+  const together = waiting.length > 1 ? waiting : [];
   return (
     <Panel title={t('decisionTitle')} aside={look.at > 0 && <span className="muted">{ago(look.at, now)}</span>}>
       {look.at === 0 ? (
@@ -80,9 +105,10 @@ export function DecisionPanel() {
           {failure && <p className="note note-warn">{t('decisionFailed', { why: whyNoAnswer(failure, t) })}</p>}
           {look.since === null && look.questions === 0 && <p className="note note-plain">{t('nobodyAsked')}</p>}
           <ul className="verdicts">
-            {[...chosen, ...held].map((symbol) => (
+            {[...chosen, ...held].filter((symbol) => !together.includes(symbol)).map((symbol) => (
               <Verdict key={symbol} symbol={symbol} />
             ))}
+            {together.length > 0 && <Waiting symbols={together} />}
           </ul>
         </>
       )}

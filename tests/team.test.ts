@@ -452,6 +452,21 @@ describe('the scoreboard', () => {
     expect(board.weightOf('news_reporter', 'rising', NOW)).toBeGreaterThan(1.3 * board.weightOf('news_reporter', 'stormy', NOW));
   });
 
+  it('is kept apart for every model: a new one begins without a record, the old one finds its own again', () => {
+    let model = 'old';
+    const board = new Scoreboard(join(folder, 's.json'), () => model);
+    history(board, 'news_reporter', 40, () => -0.01);
+    expect(board.isResting('news_reporter', NOW)).toBe(true);
+    model = 'new';
+    expect(board.recordOf('news_reporter', NOW).judged).toBe(0);
+    expect(board.weightOf('news_reporter', 'rising', NOW)).toBe(1);
+    // The same hours count for the new one as well.
+    history(board, 'news_reporter', 10, () => 0.01);
+    expect(board.recordOf('news_reporter', NOW)).toMatchObject({ judged: 10, right: 10 });
+    model = 'old';
+    expect(board.recordOf('news_reporter', NOW)).toMatchObject({ judged: 40, right: 0 });
+  });
+
   it('takes the veto from a Doubter who refuses trades that would have earned money', () => {
     const board = new Scoreboard(join(folder, 's.json'));
     expect(board.doubter(NOW).binding).toBe(true);

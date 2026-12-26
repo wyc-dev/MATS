@@ -98,6 +98,8 @@ function because(by: Rule | 'doubter' | 'order' | 'paused', why: string, figures
 export function closedNow({ barriers: { buy, sell } }: MarketView, i18n: Pick<I18n, 't' | 'lang'>): string | null {
   if (!buy || !sell) return null;
   const say = (b: Barrier) => because(b.rule, b.why, b.figures, i18n);
+  // The two sides cost a little more or less: the cheaper one says enough.
+  if (buy.rule === 'cost' && sell.rule === 'cost') return say(Number(buy.figures?.['cost']) <= Number(sell.figures?.['cost']) ? buy : sell);
   const [first, second] = [say(buy), say(sell)];
   return first === second ? first : i18n.t('no_both', { buy: first, sell: second });
 }

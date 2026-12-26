@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, listen, TOKEN_NEEDED } from './api';
+import { sameMarket } from './format';
 import { useI18n } from './i18n';
 import { isLost } from './plain';
 import type { AccountView, LiveData, Market, Position, ProvidersReply, ProviderStatus, TradeMode, TradeRecord } from './types';
@@ -34,6 +35,9 @@ interface AppState {
   chosen: string[];
   /** Saves the chosen markets. The screen follows at once and goes back if the server refuses. */
   setChosen: (markets: string[]) => void;
+  /** The market in the chart. */
+  shown: string;
+  show: (symbol: string) => void;
   positions: Position[];
   trades: TradeRecord[];
 
@@ -259,6 +263,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [stamp]);
 
   const [plainWords, setPlainWords] = useState<ReadonlyMap<string, string>>(new Map());
+  const [picked, show] = useState<string | null>(null);
+  const isIn = (list: readonly string[], symbol: string) => list.some((s) => sameMarket(s, symbol));
+  // Until one is picked: the one with an open trade, else the first.
+  const shown = picked && isIn(chosen, picked) ? picked : (chosen.find((s) => isIn(positions.map((p) => p.symbol), s)) ?? chosen[0] ?? 'BTC');
+
   const plain = useCallback((words: string) => plainWords.get(`${lang}|${words}`), [plainWords, lang]);
   const explain = useCallback(
     async (words: string[]) => {
@@ -274,6 +283,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     mode,
     chosen,
     setChosen,
+    shown,
+    show,
     positions,
     trades,
     ai,

@@ -75,6 +75,26 @@ describe('a real order', () => {
     expect(deposit()).toBeLessThanOrEqual(100.01);
   });
 
+  // Otherwise the trade would run with the account's old setting: up to 40x, with the whole account as its deposit.
+  it.each(['Invalid leverage', 'network'])('is not sent when the exchange does not take the leverage (%s)', async (answer) => {
+    const { open } = await desk();
+    hl.refuse = (a) => (a.type === 'updateLeverage' ? answer : null);
+    expect(await open('btc', 50_000)).toMatchObject({ success: false, error: expect.stringContaining('did not accept') });
+    expect(hl.sent.filter((a) => a.type === 'order')).toEqual([]);
+    expect(hl.positions.size).toBe(0);
+  });
+
+  it('is not sent when only half of the balance is known', async () => {
+    const { engine, open } = await desk();
+    hl.silent = (q) => q.type === 'clearinghouseState' && q.dex === 'xyz';
+    await expect(engine.getBalance()).rejects.toThrow();
+    expect((await open('btc', 50_000)).success).toBe(false);
+    expect(hl.positions.size).toBe(0);
+    hl.silent = () => false;
+    engine.clearCaches();
+    expect((await engine.getBalance()).total).toBe(1_000);
+  });
+
   it('shares the limit with another one that is sent at the same moment', async () => {
     const { choices, open } = await desk();
     choices.maxPortionPct = 0.1;

@@ -1,10 +1,10 @@
 import { X } from 'lucide-react';
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { price, sameMarket } from '../format';
 import { useI18n } from '../i18n';
 import { nameOf as fullNameOf } from '../plain';
 import { useApp } from '../state';
-import { Chart } from './Chart';
+import { MarketChart } from './MarketChart';
 import { MarketFinder, MarketName } from './MarketFinder';
 import { Badge, Change, Confirm, Panel } from './ui';
 
@@ -38,12 +38,11 @@ function ChosenRow({ symbol, shown, onShow, onRemove }: { symbol: string; shown:
   );
 }
 
-export function MarketPanel() {
+/** `chart`: on a phone it opens under the market that was tapped. */
+export function MarketPanel({ chart = false }: { chart?: boolean }) {
   const { t, lang } = useI18n();
-  const { chosen, setChosen, positions, market } = useApp();
-  const [picked, setPicked] = useState<string | null>(null);
+  const { chosen, setChosen, shown, show, positions } = useApp();
   const [removing, setRemoving] = useState<string | null>(null);
-  const shown = picked && chosen.some((s) => sameMarket(s, picked)) ? picked : (chosen[0] ?? 'BTC');
 
   const remove = (symbol: string) => setChosen(chosen.filter((s) => !sameMarket(s, symbol)));
   const askRemove = (symbol: string) =>
@@ -57,26 +56,20 @@ export function MarketPanel() {
       ) : (
         <ul className="chosen-list">
           {chosen.map((symbol) => (
-            <ChosenRow
-              key={symbol}
-              symbol={symbol}
-              shown={sameMarket(symbol, shown)}
-              onShow={() => setPicked(symbol)}
-              onRemove={() => askRemove(symbol)}
-            />
+            <Fragment key={symbol}>
+              <ChosenRow symbol={symbol} shown={sameMarket(symbol, shown)} onShow={() => show(symbol)} onRemove={() => askRemove(symbol)} />
+              {chart && sameMarket(symbol, shown) && (
+                <li>
+                  <MarketChart />
+                </li>
+              )}
+            </Fragment>
           ))}
         </ul>
       )}
-      <h3 className="chart-title">{nameOf(shown)}</h3>
-      <Chart
-        symbol={shown}
-        name={nameOf(shown)}
-        last={market(shown)?.price}
-        position={positions.find((p) => sameMarket(p.symbol, shown))}
-      />
       <div className="add-market" id="add-market">
         <h3>{t('marketsAdd')}</h3>
-        <MarketFinder onAdded={setPicked} />
+        <MarketFinder onAdded={show} />
       </div>
       {removing && (
         <Confirm

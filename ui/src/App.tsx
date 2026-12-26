@@ -6,6 +6,7 @@ import { AiDialog } from './components/AiDialog';
 import { DecisionPanel } from './components/DecisionPanel';
 import { Header } from './components/Header';
 import { HistoryPanel } from './components/HistoryPanel';
+import { ChartPanel } from './components/MarketChart';
 import { MarketPanel } from './components/MarketPanel';
 import { MoneyPanel } from './components/MoneyPanel';
 import { OpenTrades } from './components/OpenTrades';
@@ -49,6 +50,7 @@ function Desktop() {
         </div>
         <div className="column">
           <OpenTrades />
+          <ChartPanel />
           <DecisionPanel />
           <TellAI />
           <ResultsPanel />
@@ -70,7 +72,7 @@ function Phone({ tab, onTab }: { tab: Tab; onTab: (tab: Tab) => void }) {
         <MoneyPanel />
         <OpenTrades />
         <RiskPanel />
-        <MarketPanel />
+        <MarketPanel chart />
       </>
     ),
     ai: (

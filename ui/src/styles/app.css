@@ -1179,8 +1179,11 @@ input[type='range']::-moz-range-thumb {
   justify-self: center;
 }
 
-.chart-title {
-  margin-bottom: -0.75rem;
+.chart-now {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  font-weight: 600;
 }
 
 .chart-head {

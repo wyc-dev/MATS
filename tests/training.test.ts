@@ -12,7 +12,8 @@ import { ROLES, editionFor, handbook, readHandbook } from '../src/team/handbook.
 import { instructionsFor } from '../src/team/instructions.ts';
 import { undecided } from '../src/team/rules.ts';
 import { AHEAD } from '../src/team/sheet.ts';
-import { PASS, passed, readNotes, train } from '../src/team/training.ts';
+import { JUDGED_AFTER, Scoreboard } from '../src/team/scoreboard.ts';
+import { PASS, learnFromRecord, passed, readNotes, train } from '../src/team/training.ts';
 import { MEMBERS, type Member } from '../src/team/types.ts';
 import { answerBy, correct, pupil, timid, type Pick } from './pupil.ts';
 
@@ -265,6 +266,32 @@ describe('an agent that trains itself', () => {
     const { training, fit } = school(correct, correct, []);
     await expect(train('meta_agent', { ...training, ask: () => Promise.reject(new Error('signed out')) })).rejects.toThrow('signed out');
     expect(fit.of('meta_agent').exam).toBeNull();
+  });
+
+  describe('that the market has proved wrong for weeks', () => {
+    const { now } = Date;
+    const wrongViews = (count: number) => {
+      const board = new Scoreboard(join(folder, 'record.json'));
+      const calls = Array.from({ length: count }, (_, i) => ({ at: now() - (i + 1) * JUDGED_AFTER, symbol: 'BTC', member: 'news_reporter' as const, view: 'up' as const, condition: 'stormy' as const, price: 100, expected: 0.01, cost: 0.001, strength: 0.9, why: 'a loud headline' }));
+      board.note(calls);
+      board.judge(() => 98);
+      return board;
+    };
+
+    it('reads its mistakes and writes itself new notes', async () => {
+      const { training, asked, fit } = school(correct, correct, ['Say none after a loud headline']);
+      expect(await learnFromRecord('news_reporter', wrongViews(30), training)).toBe(true);
+      expect(asked[0]!.user).toMatch(/when the market was stormy: .*30/);
+      expect(asked[0]!.user).toContain('a loud headline');
+      expect(fit.of('news_reporter')).toMatchObject({ version: 2, notes: ['Say none after a loud headline'] });
+      expect(fit.of('news_reporter').versions.at(-1)!.why).toBe('record');
+    });
+
+    it('but keeps the old ones when the new ones make it worse at its craft', async () => {
+      const { training, fit } = school(correct, timid('news_reporter'), ['LEARNT: always say none']);
+      expect(await learnFromRecord('news_reporter', wrongViews(30), training)).toBe(false);
+      expect(fit.of('news_reporter')).toMatchObject({ version: 1, notes: [] });
+    });
   });
 
   it('reads at most six short notes', () => {
