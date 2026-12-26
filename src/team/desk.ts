@@ -80,6 +80,8 @@ export interface Asked {
 }
 
 const freeSides = ({ buy, sell }: Barriers) => `${buy ? '' : 'buy'}${sell ? '' : 'sell'}`;
+/** A side that could not be opened last time. One that is lost gives nobody anything to decide. */
+const newlyFree = ({ buy, sell }: Barriers, before: string) => (!buy && !before.includes('buy')) || (!sell && !before.includes('sell'));
 
 /** Why the team should be asked about this market again; null when nothing has happened. */
 export function reasonToAsk(sheet: Sheet, last: Asked | undefined, now: number): Reason | null {
@@ -87,7 +89,7 @@ export function reasonToAsk(sheet: Sheet, last: Asked | undefined, now: number):
   if (now - last.at >= RENEWED_AFTER_MS) return 'hour';
   if ((sheet.open?.openedAt ?? null) !== last.trade) return 'trade';
   if (sheet.condition !== last.condition) return 'condition';
-  if (freeSides(sheet.barriers) !== last.free) return 'free';
+  if (newlyFree(sheet.barriers, last.free)) return 'free';
   if (sheet.usualHour && Math.abs(sheet.price / last.price - 1) >= MOVED * sheet.usualHour) return 'moved';
   return sheet.news.filter((h) => h.at !== null && h.at > last.at).length >= NEW_HEADLINES ? 'news' : null;
 }
