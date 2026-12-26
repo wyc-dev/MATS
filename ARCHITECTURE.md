@@ -1,6 +1,6 @@
 # How MATS works
 
-**Version 3.1.0** · [繁體中文](ARCHITECTURE_zh.md) · [What version 3 took out, and why](docs/removed-in-3.0.md) · [The chapters of version 2](docs/history/ARCHITECTURE-v2.md)
+**Version 3.1.1** · [繁體中文](ARCHITECTURE_zh.md) · [What version 3 took out, and why](docs/removed-in-3.0.md) · [The chapters of version 2](docs/history/ARCHITECTURE-v2.md)
 
 MATS is one program on your own computer. Nine agents study the markets you have chosen, decide together, and trade perpetual contracts on [Hyperliquid](https://hyperliquid.xyz), with practice money or with real money. This file describes what the program does today. Every threshold below stands in the source file named beside it; should the two ever differ, the source is right.
 

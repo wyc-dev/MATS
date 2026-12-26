@@ -739,11 +739,11 @@ textarea {
   padding: 1.75rem;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: color-mix(in srgb, var(--surface) 50%, transparent);
+  background: color-mix(in srgb, transparent var(--net-behind), var(--surface));
 }
 
 /* Behind a panel there are no stars, or one of them would pass for the point of a figure. The net of the lens lies
-   between this ground and the panel itself, so it shows through, half as strong. */
+   between this ground and the panel itself, so it shows through, a little weaker. */
 .panel-ground {
   position: absolute;
   z-index: -11;

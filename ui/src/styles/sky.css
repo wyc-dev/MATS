@@ -16,6 +16,8 @@
   --star-strength: 0.95;
   --net: #c4c4c4;
   --net-line: 0.065 0.08 0.16;
+  --net-dot: 0.15 0.26 0.32;
+  --net-behind: 50%;
 }
 
 :root[data-theme='light'] {
@@ -32,6 +34,8 @@
   --star-strength: 0.6;
   --net: #3c3c3c;
   --net-line: 0.055 0.07 0.16;
+  --net-dot: 0.12 0.22 0.3;
+  --net-behind: 72%;
 }
 
 /* A box above the page cuts its own copy of the lens off at its edges. This wrapper must not become a layer of its own
@@ -100,7 +104,7 @@
 
 .dialog .lens-net {
   background: none;
-  opacity: 0.5;
+  opacity: var(--net-behind);
 }
 
 .lens-ink {
