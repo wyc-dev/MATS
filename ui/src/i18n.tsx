@@ -312,7 +312,7 @@ const TEXT = {
   no_order: ['the order did not go through', '下單沒有成功'],
   no_open: ['this market already has an open trade', '這個市場已經有進行中的交易'],
   no_paused: ['you paused MATS or changed its settings before the order was sent', '下單前你按了暫停或改了設定'],
-  no_stop: ['Hyperliquid did not take the stop-loss, so MATS stays out of this market for a day', 'Hyperliquid 沒有接受停損，所以 MATS 一天內不碰這個市場'],
+  no_stop: ['Hyperliquid did not take a stop-loss, so MATS stays out for a day', 'Hyperliquid 沒有接受停損，所以 MATS 一天內不開新倉'],
   no_key: ['Hyperliquid no longer accepts the connection; connect your account again', 'Hyperliquid 不再接受這個連接，請重新連接帳戶'],
 
   // Trades

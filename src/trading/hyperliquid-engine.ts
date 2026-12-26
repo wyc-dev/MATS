@@ -316,10 +316,11 @@ export class HyperliquidEngine {
     }
   }
 
-  /** All waiting orders. Throws when a part of the exchange does not answer: "no stop" must be the truth. */
-  async getOpenOrders(): Promise<OpenOrder[]> {
+  /** What waits on the exchange, in all markets or on the side of it that lists this one. Throws when it does not answer: "no stop" must be the truth. */
+  async getOpenOrders(symbol?: string): Promise<OpenOrder[]> {
     type Raw = Omit<OpenOrder, 'tpsl'> & { cloid?: string | null; isTrigger?: boolean; orderType?: string };
-    const parts = await Promise.all(PARTS.map((dex) => askHyperliquid({ type: 'frontendOpenOrders', user: this.account, ...(dex && { dex }) }) as Promise<Raw[]>));
+    const asked = symbol === undefined ? PARTS : [partOf(symbol)];
+    const parts = await Promise.all(asked.map((dex) => askHyperliquid({ type: 'frontendOpenOrders', user: this.account, ...(dex && { dex }) }) as Promise<Raw[]>));
     return parts.flat().map(({ coin, side, sz, oid, cloid, reduceOnly, limitPx, isTrigger, triggerPx, orderType = '' }) => ({
       coin,
       side,
@@ -501,7 +502,7 @@ export class HyperliquidEngine {
         const size = sizeText(trade.quantity, market.szDecimals);
         const closing = trade.side === 'buy' ? 'A' : 'B';
         // Unknown when Hyperliquid does not answer: then the new order is placed and nothing is taken away.
-        const waiting = (await this.getOpenOrders().catch(() => [])).filter((o) => sameMarket(o.coin, symbol) && o.side === closing && o.triggerPx);
+        const waiting = (await this.getOpenOrders(symbol).catch(() => [])).filter((o) => sameMarket(o.coin, symbol) && o.side === closing && o.triggerPx);
         const replace = async (kind: 'sl' | 'tp', price: number | undefined): Promise<boolean> => {
           if (!price) return true; // nobody asked to change it
           const present = waiting.filter((o) => o.tpsl === kind);
@@ -577,7 +578,7 @@ export class HyperliquidEngine {
   /** Takes back what MATS has waiting in this market; never an order of the user. */
   async cancelOurOrders(symbol: string): Promise<number> {
     const market = await marketOf(symbol);
-    const ours = market ? (await this.getOpenOrders().catch(() => [])).filter((o) => sameMarket(o.coin, symbol) && this.isOurs(o)) : [];
+    const ours = market ? (await this.getOpenOrders(symbol).catch(() => [])).filter((o) => sameMarket(o.coin, symbol) && this.isOurs(o)) : [];
     return market && ours.length > 0 ? this.cancel(market, ours) : 0;
   }
 

@@ -141,6 +141,7 @@ export type Rule =
   | 'exam'
   | 'owner'
   | 'own'
+  | 'stop'
   | 'rest'
   | 'losing'
   | 'same_bet'

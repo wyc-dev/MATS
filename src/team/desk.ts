@@ -59,6 +59,7 @@ export interface Standing {
   /** Forbids every new trade: a loss limit, no money left. */
   nothingNew: Barrier | null;
   ownTrades: readonly string[];
+  withoutStop: readonly string[];
   ownerForbids: (symbol: string, side: Side) => string | null;
   /** The owner's rules as text. */
   rules: string;
@@ -232,8 +233,8 @@ export class Desk {
     const past = standing.past.filter((t) => now - t.closedAt < LOOKED_BACK_MS);
     const measured = listings.map((listing) => this.measure(listing, standing, past, now));
     const open = measured.flatMap((m) => (m.open ? [{ trade: m.open, hours: m.hours }] : []));
-    const { nothingNew, ownTrades, ownerForbids } = standing;
-    const sheets = measured.map((m): Sheet => ({ ...m, barriers: barriersFor(m, { now, open, nothingNew, ownTrades, ownerForbids }) }));
+    const { nothingNew, ownTrades, withoutStop, ownerForbids } = standing;
+    const sheets = measured.map((m): Sheet => ({ ...m, barriers: barriersFor(m, { now, open, nothingNew, ownTrades, withoutStop, ownerForbids }) }));
 
     // Only where a trade is open or could be opened is there anything to decide.
     const inPlay = sheets.filter((s) => s.open || !s.barriers.buy || !s.barriers.sell);

@@ -52,6 +52,7 @@ export type CloseReason =
   | 'consensus'
   | 'manual'
   | 'exchange_closed'
+  | 'no_stop'
   | 'reconciliation'
   | 'consensus_reversal' | 'thesis_invalidation' | 'exit_price_lock' | 'regime_reversal_lock' | 'reversal_point' | 'reversal_point_exit' | 'profit_lock';
 

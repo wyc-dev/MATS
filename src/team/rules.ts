@@ -15,6 +15,7 @@ export type Rule =
   | 'exam'
   | 'owner'
   | 'own'
+  | 'stop'
   | 'rest'
   | 'losing'
   | 'same_bet'
@@ -131,6 +132,8 @@ export interface Around {
   nothingNew: Barrier | null;
   /** Markets in which the owner trades by hand. */
   ownTrades: readonly string[];
+  /** Markets in which the exchange has refused a stop today. */
+  withoutStop: readonly string[];
   /** The owner's rule that forbids this trade; null when none does. */
   ownerForbids: (symbol: string, side: Side) => string | null;
 }
@@ -140,6 +143,7 @@ export function barriersFor(sheet: Measured, around: Around): Barriers {
   const check = (side: Side): Barrier | null => {
     if (around.nothingNew) return around.nothingNew;
     if (around.ownTrades.includes(sheet.symbol)) return { rule: 'own', why: 'the owner has a trade of their own in this market' };
+    if (around.withoutStop.includes(sheet.symbol)) return { rule: 'stop', why: 'the exchange has refused the stop of the last trade here, and MATS stays out for a day' };
     const rule = around.ownerForbids(sheet.symbol, side);
     if (rule) return { rule: 'owner', why: `the owner has a rule against it: ${rule}`, figures: { text: rule } };
     return (

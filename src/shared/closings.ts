@@ -12,6 +12,7 @@ const WORDS = {
   team: ['The AI team chose to close', 'AI 團隊決定平倉'],
   you: ['Closed by hand', '手動平倉'],
   exchange: ['Closed at Hyperliquid', '在 Hyperliquid 平倉'],
+  no_stop: ['Closed at once: Hyperliquid took no stop-loss', 'Hyperliquid 不接受停損，立即平倉'],
   // Words of earlier versions.
   mind: ['The AI team changed its mind', 'AI 團隊改變看法'],
   reason: ['The reason for the trade was gone', '開倉的理由不再成立'],
@@ -21,6 +22,7 @@ const WORDS = {
 
 const KNOWN: ReadonlyArray<readonly [RegExp, keyof typeof WORDS]> = [
   [/^tp_hit$/, 'target'],
+  [/^no_stop$/, 'no_stop'],
   [/^sl_tp$|stop/, 'stop'],
   [/^turned$/, 'turned'],
   [/^spike$/, 'spike'],

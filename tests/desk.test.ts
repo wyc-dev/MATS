@@ -40,7 +40,7 @@ describe('the desk', () => {
     symbol, name: symbol, category: 'crypto', keywords: [], price: 100, priceChangePercent: 0, volume24h: 1e7, funding: 0.00001, premium: 0, openInterest: 1000, spreadPct: 0.0001, feeRate: 0.00045, ...over,
   });
   const standing = (over: Partial<Standing> = {}): Standing => ({
-    chosen: ['BTC', 'ETH'], open: [], past: [], equity: 1000, nothingNew: null, ownTrades: [], ownerForbids: () => null, rules: '', language: 'English', ...over,
+    chosen: ['BTC', 'ETH'], open: [], past: [], equity: 1000, nothingNew: null, ownTrades: [], withoutStop: [], ownerForbids: () => null, rules: '', language: 'English', ...over,
   });
   const trade = (symbol: string, openedAt: number): OpenTrade => ({ symbol, side: 'buy', entry: 100, openedAt, gain: 1, stop: 97, target: 106, thesis: 'the floor held' });
 
@@ -132,6 +132,15 @@ describe('the desk', () => {
     const look = await desk.look(standing({ nothingNew: limit, open: [trade('ETH', NOW - 3 * HOUR)], ownTrades: ['BTC'] }), undefined, NOW + 60_000);
     expect(reasons(look)).toEqual({ ETH: 'first' });
     expect(asked.map((q) => q.member)).toContain('independent_risk_auditor');
+  });
+
+  it('costs no question where the exchange refuses stops, or where the owner trades by hand', async () => {
+    const { asked, open } = room();
+    const desk = open();
+    const look = await desk.look(standing({ withoutStop: ['BTC'], ownTrades: ['ETH'] }), undefined, NOW);
+    expect(look.asked).toEqual([]);
+    expect(asked).toEqual([]);
+    expect(desk.view().markets.map((m) => m.barriers.sell?.rule)).toEqual(['stop', 'own']);
   });
 
   it("the owner's rule forbids before anybody is asked", async () => {

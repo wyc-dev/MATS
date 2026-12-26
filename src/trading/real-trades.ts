@@ -21,7 +21,7 @@ const log = createLogger({ phase: 'real-trades' });
 
 /** A trade that is gone without a word in the account's history is booked after this time. */
 const NO_HISTORY_MS = 3_600_000;
-/** After a refused stop MATS stays out of the market for a day. */
+/** After a refused stop MATS stays out of the market for a day. When a second one does the same, the fault is not the market's: then out of all. */
 const NO_STOP_PAUSE_MS = 24 * 3_600_000;
 /** The stop waits on the exchange. If the trade is still open this long after its price, MATS closes it itself. */
 const BEYOND_MS = 15_000;
@@ -120,6 +120,11 @@ export class RealTrades {
     return this.usersTrades;
   }
 
+  /** Where the exchange has refused a stop within the last day. */
+  marketsWithoutStop(now = Date.now()): string[] {
+    return [...this.noStopUntil].flatMap(([symbol, until]) => (until > now ? [symbol] : []));
+  }
+
   /** The trades of MATS that are open on Hyperliquid now. Throws when it does not answer. */
   async getPositions(): Promise<Position[]> {
     return this.engine ? this.openTrades(this.engine) : [];
@@ -180,7 +185,8 @@ export class RealTrades {
         : no(`[own-trade] ${symbol}: you have a trade of your own here, MATS leaves this market alone`);
     }
     const key = normalizeSymbol(symbol);
-    if ((this.noStopUntil.get(key) ?? 0) > Date.now()) return no(`[no-stop] ${symbol}: the exchange refused the stop-loss of the last trade, so MATS stays out for a day`);
+    const without = this.marketsWithoutStop();
+    if (without.includes(key) || without.length > 1) return no(`[no-stop] ${symbol}: the exchange has refused the stop-loss of ${without.join(', ')}, so MATS stays out for a day`);
     const stop = await this.guard?.check(this.account.walletAddress, balance.total);
     if (stop) return no(`[loss-limit] ${stop}`);
 
@@ -216,7 +222,7 @@ export class RealTrades {
       return { success: true };
     }
     this.noStopUntil.set(key, Date.now() + NO_STOP_PAUSE_MS);
-    await this.bookEnded(engine, trade);
+    await this.bookEnded(engine, trade, 'no_stop');
     return no(`[no-stop] ${symbol}: the exchange refused the stop-loss, so the trade was closed again`);
   }
 
@@ -262,7 +268,7 @@ export class RealTrades {
   }
 
   /** The trade is no longer among the open ones. Without a word in the history it is looked for again for an hour. */
-  private async bookEnded(engine: HyperliquidEngine, trade: Position): Promise<void> {
+  private async bookEnded(engine: HyperliquidEngine, trade: Position, reason?: CloseReason): Promise<void> {
     const closing = await engine.closingOf(trade, trade.openedAt);
     const since = this.goneSince.get(trade.symbol) ?? Date.now();
     if (!closing && Date.now() - since < NO_HISTORY_MS) {
@@ -270,7 +276,7 @@ export class RealTrades {
       log.warn(`${trade.symbol} is no longer open, but the history does not tell how it ended; MATS looks again`);
       return;
     }
-    this.book(trade, closing, (closing && (await engine.whyClosed(closing))) ?? 'exchange_closed');
+    this.book(trade, closing, reason ?? (closing && (await engine.whyClosed(closing))) ?? 'exchange_closed');
   }
 
   // ─── Every round ───
@@ -301,7 +307,7 @@ export class RealTrades {
   /** A trade of MATS that is not in the books: the answer to its order was lost, or this is a new installation. */
   private async found(engine: HyperliquidEngine, { symbol, side, quantity, averageEntryPrice: price, leverage, openedAt }: Position): Promise<Position> {
     const first = firstStops(side, price, await candleCache.getCandles(symbol, '1h', 100));
-    const orders = await engine.getOpenOrders().catch(() => []);
+    const orders = await engine.getOpenOrders(symbol).catch(() => []);
     const placed = (kind: 'sl' | 'tp') => Number(orders.find((o) => normalizeSymbol(o.coin) === normalizeSymbol(symbol) && o.side === (side === 'buy' ? 'A' : 'B') && o.tpsl === kind)?.triggerPx) || undefined;
     log.info(`Found an open trade of MATS on Hyperliquid: ${side} ${quantity} ${symbol} @ ${price}`);
     return this.books.addReal({ symbol, side, quantity, price, leverage, openedAt, stops: { sl: placed('sl') ?? first.sl, tp: placed('tp') ?? first.tp } });

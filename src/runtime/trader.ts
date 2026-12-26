@@ -21,7 +21,7 @@ import { howItEnded } from '../team/assistant.ts';
 import { HOUR } from '../team/conditions.ts';
 import type { Desk, Outcome, Standing } from '../team/desk.ts';
 import { forbiddenByOwner, rulesText, type OwnerRules } from '../team/owner-rules.ts';
-import type { Reviews } from '../team/reviews.ts';
+import { teaches, type Reviews } from '../team/reviews.ts';
 import type { Barrier } from '../team/rules.ts';
 import type { School } from '../team/school.ts';
 import type { OpenTrade, PastTrade } from '../team/sheet.ts';
@@ -78,6 +78,8 @@ export class Trader {
   /** Who is thinking or has already spoken in this look. */
   progress: Partial<Record<Member, 'thinking' | Said>> = {};
   private readonly office: Office;
+  /** The real account has answered in this round. */
+  private accountKnown = false;
   private readonly oneRound = new AsyncMutex();
   private readonly oneCare = new AsyncMutex();
   private timers: NodeJS.Timeout[] = [];
@@ -168,9 +170,11 @@ export class Trader {
   /** What is in the real account, and what it has won or lost. */
   async readAccount(): Promise<void> {
     const { trades, guard } = this.office;
+    this.accountKnown = false;
     try {
       const { total } = await trades.real.getBalance();
       await guard.check(trades.real.getHyperliquidAccount().walletAddress, total);
+      this.accountKnown = true;
     } catch (err) {
       log.warn(`The real account could not be read: ${say(err)}`);
     }
@@ -261,11 +265,12 @@ export class Trader {
     const real = trades.kind === 'real';
     const balance = trades.real.lastBalance;
     const stop = this.lossStop();
-    if (stop === 'unknown' || (real && !balance)) {
+    if (stop === 'unknown' || (real && !(balance && this.accountKnown))) {
       return { rule: 'limit', why: 'Hyperliquid did not say what is in the account and what it has lost', figures: { kind: 'unknown' } };
     }
     if (stop) return { rule: 'limit', why: `the loss limit is reached (${stop})`, figures: { kind: stop } };
     if (real) {
+      if (trades.real.marketsWithoutStop().length > 1) return { rule: 'stop', why: 'the exchange has refused the stops of several markets, and nothing new is opened for a day' };
       const missing = (['meta_agent', 'skeptics'] as const).find((m) => !trusted(desk.fit.of(m).exam));
       if (missing) {
         const { exam } = desk.fit.of(missing);
@@ -306,7 +311,7 @@ export class Trader {
         target: t.takeProfitPrice ?? null,
         thesis: [t.entryThesis, t.wrongIf && `Wrong if: ${t.wrongIf}`].filter(Boolean).join(' '),
       })),
-      past: trades.books.closedTrades(trades.kind).map((t): PastTrade => ({
+      past: trades.books.closedTrades(trades.kind).filter(teaches).map((t): PastTrade => ({
         symbol: named(t.symbol),
         side: t.side,
         openedAt: t.openedAt,
@@ -318,6 +323,7 @@ export class Trader {
       equity: this.equity(),
       nothingNew: this.nothingNew(),
       ownTrades: trades.kind === 'real' ? trades.real.getUsersTrades().map((t) => named(t.symbol)) : [],
+      withoutStop: trades.kind === 'real' ? trades.real.marketsWithoutStop().map(named) : [],
       ownerForbids: (symbol, side) => forbiddenByOwner(owners, symbol, side, now)?.text ?? null,
       rules: rulesText(owners),
       language: PLAIN_LANGUAGES[language],

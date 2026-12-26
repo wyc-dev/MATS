@@ -72,6 +72,7 @@ const ENDINGS: Record<CloseReason, string> = {
   consensus: 'the team',
   manual: 'the owner, by hand',
   exchange_closed: 'the exchange or the owner, outside of MATS',
+  no_stop: 'MATS at once, because the exchange refused its stop',
   reconciliation: 'the exchange or the owner, outside of MATS',
   consensus_reversal: 'the team, which had changed its mind',
   thesis_invalidation: 'MATS, because its reason was gone',

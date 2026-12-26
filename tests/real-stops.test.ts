@@ -49,6 +49,7 @@ describe('the stop of a real trade', () => {
     expect(hl.positions.size).toBe(0);
     expect(held('btc')).toBeUndefined();
     expect(closed()).toHaveLength(1); // its fees were paid
+    expect(closed()[0]!.closeReason).toBe('no_stop');
     expect(orders()).toBe(2);
 
     hl.refuse = () => null;
@@ -57,6 +58,19 @@ describe('the stop of a real trade', () => {
     expect(orders()).toBe(2);
     vi.setSystemTime(Date.now() + 2 * 3_600_000);
     expect(await open('btc', 50_000)).toMatchObject({ success: true });
+  }, 20_000);
+
+  it('refused in two markets: nothing new is opened anywhere, because the fault is not theirs', async () => {
+    hl.refuse = (a) => (a.type === 'order' && a.orders[0]!.t.trigger ? 'Trigger orders are switched off' : null);
+    const { trades, open } = await desk();
+    await open('btc', 50_000);
+    expect(trades.marketsWithoutStop()).toEqual(['btc']);
+    await open('doge', 0.1);
+    const sent = hl.sent.length;
+    expect(await open('eth', 3_000)).toMatchObject({ success: false, error: expect.stringMatching(/^\[no-stop\] eth.*btc, doge/) });
+    expect(hl.sent).toHaveLength(sent);
+    vi.setSystemTime(Date.now() + 25 * 3_600_000);
+    expect(trades.marketsWithoutStop()).toEqual([]);
   }, 20_000);
 
   it('is put back in a market whose price is below one dollar', async () => {
