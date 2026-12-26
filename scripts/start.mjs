@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { becomeClone } from './clone.mjs';
-import { changeUpgrades, git, isClone, isMats, port, ROOT, say, stop } from './common.mjs';
+import { addressOfMats, changeUpgrades, followsMats, git, isMats, port, ROOT, say, stop } from './common.mjs';
 
 const UI = join(ROOT, 'ui');
 const LOG = join(ROOT, 'logs', 'mats.log');
@@ -113,7 +113,7 @@ function logFile() {
 
 /** Says so when a newer MATS is out. Fetching it stays the user's decision: this program can hold a trading key. */
 function lookForUpdate() {
-  if (!isClone()) return;
+  if (!followsMats()) return;
   execFile('git', ['fetch', '--quiet'], { cwd: ROOT, timeout: 30_000 }, (err) => {
     if (!err && Number(git('rev-list', '--count', 'HEAD..@{upstream}')) > 0) say('  A newer MATS is out. To get it: stop MATS, type "npm run update", and start it again.\n');
   });
@@ -204,7 +204,7 @@ install(ROOT, 'MATS');
 install(UI, 'the dashboard');
 
 if (!process.argv.includes('--prepare')) {
-  const address = `http://localhost:${port()}`;
+  const address = addressOfMats();
   if (await isMats(address)) {
     say(`\n  MATS is already running: ${address}\n`);
     openBrowser(address);

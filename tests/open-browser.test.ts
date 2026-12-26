@@ -37,8 +37,11 @@ describe('Browser auto-open helper', () => {
 
     const unref = vi.fn();
     const runner = vi.fn(() => ({ unref })) as unknown as typeof import('node:child_process').execFile;
+    vi.stubEnv('HYPERLIQUID_PRIVATE_KEY', 'this-stays-here');
     expect(openBrowserUrl('http://127.0.0.1:3456', 'darwin', runner)).toBe(true);
-    expect(runner).toHaveBeenCalledWith('open', ['http://127.0.0.1:3456'], { windowsHide: true }, expect.any(Function));
+    vi.unstubAllEnvs();
+    // Nor does the browser get to see a key.
+    expect(runner).toHaveBeenCalledWith('open', ['http://127.0.0.1:3456'], { windowsHide: true, env: expect.not.objectContaining({ HYPERLIQUID_PRIVATE_KEY: expect.anything() as string }) as object }, expect.any(Function));
     expect(unref).toHaveBeenCalledTimes(1);
     expect(openBrowserUrl('javascript:alert(1)', 'darwin', runner)).toBe(false);
   });

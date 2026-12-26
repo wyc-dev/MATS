@@ -1,14 +1,14 @@
 // The daily report: its figures, what it tells to others, and when it is written.
 
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TradeMode } from '../src/config/settings.ts';
 import { linesFor } from '../src/report/chart.ts';
 import { boundsOf, dayOf, daysOf, reportOf } from '../src/report/day.ts';
 import { COLOURS, pageOf, shortened } from '../src/report/page.ts';
-import { findBrowser } from '../src/report/print.ts';
+import { findBrowser, print } from '../src/report/print.ts';
 import { Reports } from '../src/report/reports.ts';
 import { plain, wordsIn } from '../src/report/words.ts';
 import { readWorth } from '../src/trading/real-money-guard.ts';
@@ -202,6 +202,21 @@ describe('the report of the night', () => {
     expect(readFileSync(join(folder, 'MATS-2026-12-25.pdf'), 'utf8')).toBe('mine');
   });
 
+  it('waits after a start until the trades that ended meanwhile are booked', async () => {
+    vi.useFakeTimers({ now: midnight(26) + HOUR });
+    const closed: TradeRecord[] = [];
+    const { made, files } = reports(closed);
+    const trades = vi.spyOn(made, 'catchUp');
+    made.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(trades).not.toHaveBeenCalled();
+    closed.push(...three);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    made.stop();
+    vi.useRealTimers();
+    expect(files()).toEqual(['MATS-2026-12-25.pdf', 'MATS-2026-12-25.png']);
+  });
+
   it('is a page when no browser can print it, and carries the word practice in its name', async () => {
     const { made, files, choices } = reports(three, true, false);
     choices.tradeMode = 'paper';
@@ -224,6 +239,18 @@ describe('the report of the night', () => {
 
 describe('the browser that prints', () => {
   const only = (path: string) => (asked: string) => asked === path;
+  afterEach(() => void vi.unstubAllEnvs());
+
+  it.skipIf(process.platform === 'win32')('works on one report after the other', async () => {
+    const folder = realpathSync(mkdtempSync(join(tmpdir(), 'mats-browser-')));
+    const diary = join(folder, 'diary');
+    // It writes down when it begins and ends, and leaves the file it was asked for.
+    writeFileSync(join(folder, 'browser'), `#!/bin/sh\necho begins >> '${diary}'\nsleep 0.2\nfor a in "$@"; do case "$a" in --print-to-pdf=*) echo paper > "\${a#--print-to-pdf=}";; esac; done\necho ends >> '${diary}'\n`, { mode: 0o755 });
+    vi.stubEnv('MATS_BROWSER', join(folder, 'browser'));
+    const papers = await Promise.all(['a', 'b', 'c'].map((page) => print(page, 'pdf')));
+    expect(papers.map(String)).toEqual(['paper\n', 'paper\n', 'paper\n']);
+    expect(readFileSync(diary, 'utf8')).toBe('begins\nends\n'.repeat(3));
+  });
 
   it('is found where each system keeps it', () => {
     const mac = '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge';

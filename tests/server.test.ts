@@ -1,5 +1,6 @@
 // Who may ask the local server, and how it answers.
 
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -7,7 +8,7 @@ import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveCommandValues } from '../src/config/index.ts';
-import { Document, isLocalHostHeader, isLoopbackHost, isOwnPage, Refusal, resolveStaticFile, Server, verifyBearerToken, type ServerParts } from '../src/server.ts';
+import { addressOf, Document, isLocalHostHeader, isLoopbackHost, isOwnPage, Refusal, resolveStaticFile, Server, verifyBearerToken, type ServerParts } from '../src/server.ts';
 import { portIsFree } from '../src/utils/port.ts';
 
 let open: Server | null = null;
@@ -46,6 +47,11 @@ async function start(host?: string) {
   open = new Server(parts, 0, host);
   return `http://127.0.0.1:${await open.start()}`;
 }
+/** With headers only a browser sets. */
+const ask = (base: string, path: string, headers: Record<string, string>) =>
+  new Promise<http.IncomingMessage>((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port: new URL(base).port, path, headers }, (res) => resolve(res.resume())).on('error', reject);
+  });
 const post = (url: string, body?: unknown, headers: Record<string, string> = {}) =>
   fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, ...(body !== undefined && { body: typeof body === 'string' ? body : JSON.stringify(body) }) });
 
@@ -74,15 +80,8 @@ describe('who is asking', () => {
   it('refuses a web page that points its own name at this computer, and one that presses its buttons', async () => {
     const base = await start();
     const { port } = new URL(base);
-    const ask = (host: string) =>
-      new Promise<number>((resolve, reject) => {
-        http.get({ host: '127.0.0.1', port, path: '/api/status', headers: { Host: host } }, (res) => {
-          res.resume();
-          resolve(res.statusCode ?? 0);
-        }).on('error', reject);
-      });
-    expect(await ask(`evil.example:${port}`)).toBe(403);
-    expect(await ask(`localhost:${port}`)).toBe(200);
+    expect((await ask(base, '/api/status', { Host: `evil.example:${port}` })).statusCode).toBe(403);
+    expect((await ask(base, '/api/status', { Host: `localhost:${port}` })).statusCode).toBe(200);
     const evil = await post(`${base}/api/press`, {}, { Origin: 'https://evil.example' });
     expect(evil.status).toBe(403);
     expect(evil.headers.get('access-control-allow-origin')).toBeNull();
@@ -94,6 +93,39 @@ describe('who is asking', () => {
     expect(own.headers.get('x-frame-options')).toBe('DENY');
     expect(own.headers.get('content-security-policy')).toBe("frame-ancestors 'none'");
     expect(pressed.at(-1)).toEqual({ mine: 1 });
+  });
+
+  it('does nothing for a page that only asks for a picture or opens an address', async () => {
+    const base = await start();
+    const strangers: Array<Record<string, string>> = [{ 'Sec-Fetch-Site': 'cross-site' }, { Origin: 'https://evil.example' }, { Origin: 'null' }];
+    for (const strange of strangers) {
+      expect((await ask(base, '/api/paper', strange)).statusCode).toBe(403);
+      expect((await ask(base, '/api/family/x', strange)).statusCode).toBe(403);
+      // Is MATS up? Whoever asks is told, and a link to the page itself works from everywhere.
+      expect((await ask(base, '/api/health', strange)).statusCode).toBe(200);
+      expect((await ask(base, '/', strange)).statusCode).toBe(200);
+    }
+    // Its own page, an address typed by hand, and the page while it is being worked on.
+    const known: Array<Record<string, string>> = [{ 'Sec-Fetch-Site': 'same-origin' }, { 'Sec-Fetch-Site': 'none' }, { 'Sec-Fetch-Site': 'same-site', Origin: 'http://localhost:5173' }, {}];
+    for (const own of known) {
+      const answer = await ask(base, '/api/paper', own);
+      expect([answer.statusCode, answer.headers['cross-origin-resource-policy']]).toEqual([200, 'same-origin']);
+    }
+  });
+});
+
+describe('the address of the page', () => {
+  it('is the same for the program and for the scripts that start and update it', () => {
+    const settings = join(folder, 'env');
+    const said = (text: string) => {
+      writeFileSync(settings, text);
+      return spawnSync(process.execPath, ['-e', "import('./scripts/common.mjs').then((m) => console.log(m.addressOfMats()))"], { encoding: 'utf8', env: { PATH: process.env['PATH'], MATS_ENV_FILE: settings } }).stdout.trim();
+    };
+    expect(said('')).toBe('http://localhost:3456');
+    // Written the way people write it: with quotes, blanks, and a word beside it.
+    expect(said('API_PORT="4000"\nAPI_HOST = \'0.0.0.0\' # everybody\n')).toBe(addressOf('0.0.0.0', 4000));
+    for (const host of ['127.0.0.1', 'localhost', '::1', '::', '192.168.1.5', 'fd00::5', 'mats.home']) expect(said(`API_HOST=${host}\n`), host).toBe(addressOf(host, 3456));
+    expect([addressOf('::', 1), addressOf('192.168.1.5', 1), addressOf('fd00::5', 1)]).toEqual(['http://localhost:1', 'http://192.168.1.5:1', 'http://[fd00::5]:1']);
   });
 });
 
@@ -120,6 +152,17 @@ describe('the access token', () => {
     await open!.stop();
     const wide = await start('0.0.0.0');
     expect((await fetch(`${wide}/api/status`)).status).toBe(401);
+  });
+
+  it('is also asked for by a name of its own: whoever comes through a proxy may sit anywhere', async () => {
+    vi.stubEnv('CORS_ALLOWED_ORIGINS', 'https://mats.example');
+    const headers = { Host: 'mats.example', Origin: 'https://mats.example' };
+    expect((await ask(await start(), '/api/status', headers)).statusCode).toBe(401);
+    await open!.stop();
+    vi.stubEnv('MATS_API_TOKEN', 'long-random-text');
+    const base = await start();
+    expect((await ask(base, '/api/status', headers)).statusCode).toBe(401);
+    expect((await ask(base, '/api/status', { ...headers, Authorization: 'Bearer long-random-text' })).statusCode).toBe(200);
   });
 });
 

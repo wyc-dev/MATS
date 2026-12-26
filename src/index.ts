@@ -6,7 +6,7 @@ import { getCliLoginManager, initializeLLM } from './llm/index.ts';
 import { keepGoing, rootLogger as log } from './observability/logger.ts';
 import { Mats } from './runtime/mats.ts';
 import { routesOf } from './runtime/routes.ts';
-import { Server } from './server.ts';
+import { addressOf, Server } from './server.ts';
 import { openBrowserUrl, shouldAutoOpenBrowser } from './utils/open-browser.ts';
 import { portIsFree } from './utils/port.ts';
 import { gracefulShutdown, registerShutdownHandler, setupShutdownHandlers } from './utils/shutdown.ts';
@@ -34,7 +34,7 @@ registerShutdownHandler('page', async () => {
 }, 1);
 
 await server.start();
-const address = `http://localhost:${port}`;
+const address = addressOf(host, port);
 log.info(`The dashboard: ${address}`);
 if (shouldAutoOpenBrowser()) openBrowserUrl(address);
 

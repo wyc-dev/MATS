@@ -1,8 +1,9 @@
 // ─── The local server ───
 // Hands out the page and takes its wishes. What may be asked stands in
 // runtime/routes.ts. Who may ask is decided here:
-//   - only this computer, unless the owner opens MATS to others (API_HOST), and then only with the token;
-//   - no other web page: neither by its own address, nor by a name it points at this computer, nor inside a frame.
+//   - only this computer, unless the owner opens MATS to others (API_HOST, or a proxy), and then only with the token;
+//   - no other web page: neither by its own address, nor by a name it points at this computer, nor inside a frame,
+//     nor by asking for a picture.
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -86,6 +87,12 @@ export function isLoopbackHost(host: string): boolean {
 /** `Host: localhost:3456` and the like; a request without the header is not from a browser. */
 export function isLocalHostHeader(header: string | undefined): boolean {
   return !header || isLoopbackHost(header.replace(/:\d+$/, ''));
+}
+
+/** Where a browser on this computer finds it. scripts/common.mjs has to come to the same answer. */
+export function addressOf(host: string, port: number): string {
+  const here = isLoopbackHost(host) || host === '0.0.0.0' || host === '::';
+  return `http://${here ? 'localhost' : host.includes(':') ? `[${host}]` : host}:${port}`;
 }
 
 /** The page that this server itself hands out, whatever address it was opened with. */
@@ -222,24 +229,28 @@ export class Server {
 
   /** Who may ask? Throws when this one may not. */
   private check(req: http.IncomingMessage, res: http.ServerResponse, pathname: string): void {
-    const { origin, host } = req.headers;
+    const { origin, host, 'sec-fetch-site': from } = req.headers;
     // A web page can point its own name at 127.0.0.1 and then read this server as if it were its own.
     if (isLoopbackHost(this.host) && !isLocalHostHeader(host) && !this.isFriendlyHost(host)) throw new Refusal('forbidden', 'Forbidden host', 403);
-    // No other page may show this one inside itself and lay something over its buttons.
+    // No other page may show this one inside itself and lay something over its buttons, nor show what it hands out.
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    const welcome = !origin || this.friends.has(origin) || isOwnPage(origin, host);
+    // Who asks for a picture sends no origin, but the browser says where it comes from.
+    const welcome = origin ? this.friends.has(origin) || isOwnPage(origin, host) : from !== 'cross-site';
     if (origin && welcome) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     }
-    if (!welcome && (req.method === 'OPTIONS' || CHANGING.has(req.method ?? ''))) throw new Refusal('forbidden', 'Forbidden origin', 403);
-    // The live data holds balances and trades: with a token set, or open to other computers, everything asks for it.
-    const secret = pathname.startsWith('/api/') && pathname !== '/api/health' && req.method !== 'OPTIONS';
-    if (secret && (this.token || !isLoopbackHost(this.host)) && !verifyBearerToken(req.headers.authorization, this.token)) {
+    if (!pathname.startsWith('/api/') || pathname === '/api/health') return;
+    // Not only the buttons: a report that is only looked at starts a browser on this computer.
+    if (!welcome) throw new Refusal('forbidden', 'Forbidden origin', 403);
+    // The live data holds balances and trades: with a token set, or when others can reach it, everything asks for it.
+    const others = !isLoopbackHost(this.host) || !isLocalHostHeader(host);
+    if (req.method !== 'OPTIONS' && (this.token || others) && !verifyBearerToken(req.headers.authorization, this.token)) {
       throw new Refusal('token', this.token ? 'Invalid or missing token' : 'MATS_API_TOKEN has to be set before MATS answers other computers', 401);
     }
   }

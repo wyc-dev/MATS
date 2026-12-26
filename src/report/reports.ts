@@ -53,9 +53,9 @@ export class Reports {
     this.printed = printed;
   }
 
+  /** Not at once: trades that ended while MATS was off are booked in its first round. */
   start(): void {
     this.timer = setInterval(() => void this.catchUp(), CHECK_EVERY_MS).unref();
-    void this.catchUp();
   }
 
   stop(): void {

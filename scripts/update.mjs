@@ -5,12 +5,12 @@
 // and `.env`: nothing here touches them. Changes MATS has made to its own program
 // were made for the version before; the new one takes their place.
 
-import { changeUpgrades, git, isClone, isMats, MATS_ITSELF, port, say, stop } from './common.mjs';
+import { addressOfMats, changeUpgrades, followsMats, git, isMats, MATS_ITSELF, say, stop } from './common.mjs';
 
-if (!isClone()) {
-  stop('MATS was downloaded, and there is no git on this computer that could update it.', 'Download it again from https://github.com/wyc-dev/MATS and put it over this folder: your trades and settings stay.');
+if (!followsMats()) {
+  stop('There is no git here that could update MATS.', 'Download it again from https://github.com/wyc-dev/MATS and put it over this folder: your trades and settings stay.');
 }
-if (await isMats(`http://localhost:${port()}`)) stop('MATS is running. Turn it off first (Ctrl+C in its window, or the power button on the page).');
+if (await isMats(addressOfMats())) stop('MATS is running. Turn it off first (Ctrl+C in its window, or the power button on the page).');
 
 say('  Looking for a newer MATS …');
 if (git('fetch', '--quiet') === null) stop('GitHub could not be reached. Try again later.');
@@ -29,7 +29,8 @@ if (authors.every((who) => who === MATS_ITSELF)) {
   const own = authors.length > 0;
   // The way back, should you want it: git reset --hard mats/before-update
   if (own) git('branch', '--force', 'mats/before-update');
-  if (git('reset', '--hard', '--quiet', '@{upstream}') === null) stop('The new version could not be put in place. Nothing has changed.');
+  // Not --hard: that would write over a file of yours that stands where the new version has one of its own.
+  if (git('reset', '--keep', '--quiet', '@{upstream}') === null) stop('The new version could not be put in place, and nothing has changed.', 'Is there a file of yours with the name of a new one? "git reset --keep @{upstream}" says which.');
   if (own) changeUpgrades((step) => step.kind === 'code' && ['trial', 'kept'].includes(step.state) && Object.assign(step, { state: 'back', why: 'update' }));
 } else if (git('merge', '--no-edit', '--quiet', '@{upstream}') === null) {
   git('merge', '--abort');

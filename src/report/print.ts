@@ -9,6 +9,7 @@ import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { envForOthers } from '../config/child-env.ts';
 import { createLogger } from '../observability/logger.ts';
+import { AsyncMutex } from '../utils/concurrency.ts';
 
 const log = createLogger({ phase: 'report' });
 
@@ -33,8 +34,13 @@ export function findBrowser(env: NodeJS.ProcessEnv = process.env, platform = pro
 
 const FLAGS = ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-background-networking', '--disable-sync', '--hide-scrollbars', '--mute-audio'];
 
+/** A browser is heavy: one after the other. */
+const press = new AsyncMutex();
+
 /** All pages as a PDF, or the first page as a picture. Null when no browser could do it. */
-export async function print(html: string, as: 'pdf' | 'png'): Promise<Buffer | null> {
+export const print = (html: string, as: 'pdf' | 'png'): Promise<Buffer | null> => press.runExclusive(() => printNow(html, as));
+
+async function printNow(html: string, as: 'pdf' | 'png'): Promise<Buffer | null> {
   const browser = findBrowser();
   if (!browser) return null;
   const folder = mkdtempSync(join(tmpdir(), 'mats-report-'));

@@ -77,6 +77,8 @@ export class Workshop {
   async obstacle(): Promise<Obstacle | null> {
     // Not one that belongs to a folder above. Asked without git: a Mac that has none would open an installer.
     if (!existsSync(join(this.root, '.git'))) return 'no_git';
+    // Nor the history of something else, into whose folder MATS was put.
+    if (!(await this.git(['ls-files', '--error-unmatch', 'TEAM.md'])).ok) return 'no_git';
     if (!(await this.git(['symbolic-ref', '-q', 'HEAD'])).ok) return 'no_branch';
     if ((await this.told(['status', '--porcelain', '--untracked-files=no'])) !== '') return 'own_changes';
     return process.env['MATS_KEEPER'] === '1' ? null : 'no_keeper';

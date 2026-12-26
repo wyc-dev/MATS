@@ -129,7 +129,7 @@ export const api = {
   account: () => call<{ account: AccountView }>('/account').then((r) => r.account),
   connectAccount: (privateKey: string) => post<{ account: AccountView }>('/account', { privateKey }).then((r) => r.account),
   /** What the wallet has to sign so that MATS may trade for this account. */
-  permission: (address: string, chainId: string) => post<{ typedData: unknown }>('/account/wallet', { address, chainId }).then((r) => r.typedData),
+  permission: (address: string, chainId: string) => post<{ typedData: { primaryType: string } }>('/account/wallet', { address, chainId }).then((r) => r.typedData),
   givePermission: (signature: string) => post<{ account: AccountView }>('/account/wallet/finish', { signature }).then((r) => r.account),
   removeAccount: () => post('/account/remove'),
   setMode: (mode: TradeMode) => post('/trade-mode', { mode }),

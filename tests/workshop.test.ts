@@ -150,6 +150,37 @@ describe('npm run update', () => {
     expect(steps()[0]).toEqual({ id: 1, kind: 'code', state: 'trial', title: 'x' });
   });
 
+  it('writes over no file of the owner that stands where the new version has one', () => {
+    write('docs/new.md', 'theirs\n');
+    commit('a new file');
+    write('docs/new.md', 'mine\n', home);
+    const before = git(['rev-parse', 'HEAD'], home);
+    expect(update()).toMatchObject({ status: 1, stdout: expect.stringContaining('nothing has changed') as string });
+    expect([read('docs/new.md', home), git(['rev-parse', 'HEAD'], home)]).toEqual(['mine\n', before]);
+  });
+
+  it('touches nothing when MATS was only put into the folder of something else', async () => {
+    const other = join(root, '..', 'other');
+    git(['init', '--quiet', '-b', 'theirs', other]);
+    write('project.txt', 'their work\n', other);
+    commit('theirs', other);
+    cpSync(scripts, join(other, 'scripts'), { recursive: true });
+    const done = spawnSync(process.execPath, ['scripts/update.mjs'], { cwd: other, encoding: 'utf8', env: { ...process.env, API_PORT: '9', MATS_ENV_FILE: 'none', MATS_DATA_DIR: '' } });
+    expect(done).toMatchObject({ status: 1, stdout: expect.stringContaining('Download it again') as string });
+    expect(await new Workshop(other, join(other, 'data', 'upgrade')).obstacle()).toBe('no_git');
+  });
+
+  it('finds what MATS has written down, also where the owner has moved it to', async () => {
+    write('settings', "MATS_DATA_DIR='./elsewhere'\n", home);
+    write('elsewhere/evolution/upgrades.json', JSON.stringify({ steps: [{ id: 1, kind: 'code', state: 'kept' }] }), home);
+    await upgrade(new Workshop(home, join(home, 'data', 'upgrade')), 'mine', 'changed\n');
+    news();
+    // Also when it is started from somewhere else.
+    const done = spawnSync(process.execPath, [join(home, 'scripts', 'update.mjs')], { cwd: root, encoding: 'utf8', env: { PATH: process.env['PATH'], HOME: process.env['HOME'], API_PORT: '9', MATS_ENV_FILE: join(home, 'settings') } });
+    expect(done).toMatchObject({ status: 0, stdout: expect.stringContaining('Done') as string });
+    expect(JSON.parse(read('elsewhere/evolution/upgrades.json', home))).toEqual({ steps: [{ id: 1, kind: 'code', state: 'back', why: 'update' }] });
+  });
+
   it('puts the new version in the place of what MATS had changed itself', async () => {
     await upgrade(new Workshop(home, join(home, 'data', 'upgrade')), 'mine', 'changed\n');
     news();

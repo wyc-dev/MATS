@@ -9,6 +9,7 @@ import type { LiveData } from '../src/runtime/live-data.ts';
 import type { TelegramSettings } from '../src/runtime/telegram.ts';
 import { routesOf } from '../src/runtime/routes.ts';
 import type { AccountView } from '../src/trading/account-desk.ts';
+import { AgentApproval } from '../src/trading/hyperliquid-approval.ts';
 import type { TradeRecord } from '../src/trading/types.ts';
 import type * as Page from '../ui/src/types.ts';
 import { playedMats } from './played.ts';
@@ -37,6 +38,11 @@ describe('what the page asks for', () => {
     await mats.stop();
   });
 
+  it('and the wallet is asked for the permission to trade, by the name it has in the program', () => {
+    const { primaryType } = new AgentApproval().begin(`0x${'1'.repeat(40)}`, '0x1')!;
+    expect(read('../ui/src/wallet.ts')).toContain(`const PERMISSION = '${primaryType}';`);
+  });
+
   it('and every refusal has words in both languages', () => {
     const words = read('../ui/src/i18n.tsx');
     const codes = new Set([...read('../src/runtime/routes.ts').matchAll(/new Refusal\('(\w+)'/g)].map(([, code]) => code!));
@@ -46,6 +52,13 @@ describe('what the page asks for', () => {
 
   /** The words of a type that is nothing but a list of words. */
   const list = (file: string, type: string) => [...new RegExp(`^(?:export )?type ${type} =([\\s\\S]*?);`, 'm').exec(read(file))![1]!.matchAll(/'(\w+)'/g)].map(([, word]) => word!);
+
+  it('and every reason why an AI gives no answer', () => {
+    const words = read('../ui/src/i18n.tsx');
+    const reasons = list('../src/llm/provider-health.ts', 'AiFailure');
+    expect(reasons.length).toBeGreaterThan(7);
+    expect(reasons.filter((r) => !words.includes(`  fail_${r}: [`) || !(r === 'other' || read('../ui/src/plain.ts').includes(`'${r}'`)))).toEqual([]);
+  });
 
   it('and everything that can happen to an upgrade has its sentence', () => {
     const words = read('../ui/src/i18n.tsx');
