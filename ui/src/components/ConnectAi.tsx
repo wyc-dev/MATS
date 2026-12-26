@@ -14,6 +14,18 @@ export const WITH_KEY: readonly ProviderId[] = ['openai', 'anthropic', 'gemini']
 /** The programs answer in English sentences; whose account it is says enough. */
 export const accountOf = (provider: ProviderStatus): string | undefined => provider.accountLabel?.match(/[\w.+-]+@[\w-]+(\.[\w-]+)+/)?.[0];
 
+/** An address breaks after its @ when the card is narrow, and anywhere if it has to. */
+export function Account({ address }: { address: string }) {
+  const at = address.indexOf('@') + 1;
+  return (
+    <span className="address">
+      {address.slice(0, at)}
+      <wbr />
+      {address.slice(at)}
+    </span>
+  );
+}
+
 const isActive = (login: LoginState | null) => login?.phase === 'installing' || login?.phase === 'starting' || login?.phase === 'waiting';
 
 /** Starts the AI's own sign-in on the computer that runs MATS (and its installer before, if need be) and follows it to the end. */

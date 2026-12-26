@@ -5,7 +5,7 @@ import { useI18n } from '../i18n';
 import { isLost } from '../plain';
 import { useApp } from '../state';
 import type { ProviderId, ProviderStatus, TestReply } from '../types';
-import { accountOf, LoginTrouble, ModelChoice, SIGN_IN, SigningIn, useLogin, WITH_KEY } from './ConnectAi';
+import { Account, accountOf, LoginTrouble, ModelChoice, SIGN_IN, SigningIn, useLogin, WITH_KEY } from './ConnectAi';
 import { Badge, Button, Dialog, Elapsed, Fold, OutLink, useBusy, type Tone } from './ui';
 
 const toneOf = (p: ProviderStatus): Tone =>
@@ -196,7 +196,11 @@ function Provider({ provider }: { provider: ProviderStatus }) {
           {used && ready && <Badge tone="accent">{t('inUse')}</Badge>}
         </div>
       </div>
-      {ready && account && <p className="muted provider-account">{account}</p>}
+      {ready && account && (
+        <p className="muted provider-account">
+          <Account address={account} />
+        </p>
+      )}
       {provider.state === 'not_installed' && !signIn.active && <p>{t(provider.canInstall ? 'installText' : 'installFirst')}</p>}
       {provider.state === 'offline' && id === 'ollama' && <p>{t('offlineOllama')}</p>}
       {provider.state === 'unknown' && provider.detail && <p className="muted mono">{provider.detail}</p>}

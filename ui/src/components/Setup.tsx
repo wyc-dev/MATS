@@ -7,7 +7,7 @@ import { price, sameMarket, usd } from '../format';
 import { useI18n, type TextKey } from '../i18n';
 import { useApp } from '../state';
 import type { ProviderId, ProviderStatus } from '../types';
-import { accountOf, LoginTrouble, ModelChoice, SIGN_IN, SigningIn, useLogin, WITH_KEY } from './ConnectAi';
+import { Account, accountOf, LoginTrouble, ModelChoice, SIGN_IN, SigningIn, useLogin, WITH_KEY } from './ConnectAi';
 import { HIGH_FEE, MarketFinder, MarketName, MOST } from './MarketFinder';
 import { Button, Change, Dialog } from './ui';
 
@@ -61,6 +61,7 @@ function AiTile({ provider }: { provider: ProviderStatus }) {
   const ready = state === 'ready';
   const used = ready && inUse?.id === id;
   const canSignIn = state === 'signed_out' || (state === 'not_installed' && provider.canInstall);
+  const account = ready ? accountOf(provider) : undefined;
 
   const use = async () => {
     try {
@@ -79,7 +80,7 @@ function AiTile({ provider }: { provider: ProviderStatus }) {
     <>
       <button type="button" className="tile" aria-pressed={used} disabled={busy} onClick={press}>
         <strong>{t(`ai_${id}`)}</strong>
-        <span className="muted">{(ready && accountOf(provider)) || PROGRAM[id] || t(id === 'ollama' ? 'aiHere' : 'keyLabel')}</span>
+        <span className="muted">{account ? <Account address={account} /> : PROGRAM[id] || t(id === 'ollama' ? 'aiHere' : 'keyLabel')}</span>
         <span className={`tile-foot ${ready || canSignIn ? 'tile-go' : 'muted'}`}>
           {t(next)}
           {busy ? <LoaderCircle className="spin" size={16} aria-hidden /> : !used && <ArrowRight size={16} aria-hidden />}

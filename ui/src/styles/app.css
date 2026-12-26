@@ -868,6 +868,7 @@ textarea {
   position: relative;
   display: grid;
   grid-template-rows: auto 1fr auto;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.25rem;
   min-width: 0;
   padding: 0.875rem 1rem;
@@ -888,6 +889,10 @@ textarea {
 .tile .market-name strong {
   font-size: 0.9375rem;
   font-weight: 600;
+}
+
+.address {
+  overflow-wrap: anywhere;
 }
 
 /* The name and its short form run on in one line. */
@@ -1972,7 +1977,6 @@ input[type='range']::-moz-range-thumb {
 
 .provider-account {
   margin-top: -0.5rem;
-  overflow-wrap: anywhere;
 }
 
 .signing {
