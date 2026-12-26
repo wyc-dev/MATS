@@ -43,7 +43,7 @@ function install(folder, what) {
   if (existsSync(mark) && readFileSync(mark, 'utf-8') === wanted) return;
 
   say(`  Installing ${what} … (the first time this takes a minute or two)`);
-  const done = npm('--prefix', folder, 'install', '--no-save', '--no-audit', '--no-fund');
+  const done = npm('--prefix', folder, 'install', '--include=dev', '--no-save', '--no-audit', '--no-fund');
   if (done.status !== 0) {
     say(done.stderr || done.error?.message || '');
     stop(`${what} could not be installed. Is this computer online? Then start MATS again.`);
