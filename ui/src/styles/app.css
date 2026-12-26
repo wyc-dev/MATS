@@ -746,6 +746,28 @@ textarea {
   background: var(--surface);
 }
 
+/* Words that stand on the sky itself: a star between two of them would pass for a comma. A patch of plain sky lies
+   behind each, under the net as well. */
+:is(.hero-words > *, .step-words > *, .step > .field > :first-child, .foot) {
+  position: relative;
+  width: fit-content;
+}
+
+.phases,
+.step-n {
+  position: relative;
+}
+
+:is(.hero-words > *, .step-words > *, .step > .field > :first-child, .foot, .phases, .step-n)::before {
+  position: absolute;
+  z-index: -11;
+  inset: 0;
+  border-radius: 0.25rem;
+  background: var(--background);
+  box-shadow: 0 0 0.375rem 0.25rem var(--background);
+  content: '';
+}
+
 .panel-head {
   display: flex;
   flex-wrap: wrap;
@@ -773,7 +795,8 @@ textarea {
 }
 
 .foot {
-  padding-top: 0.5rem;
+  justify-self: center;
+  margin-top: 0.5rem;
   text-align: center;
 }
 
