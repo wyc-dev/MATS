@@ -514,7 +514,11 @@ textarea {
 }
 
 select {
-  background-color: var(--surface);
+  overflow: hidden;
+  padding-right: 2.25rem;
+  background: var(--surface) var(--chevron) right 0.625rem center / 1rem no-repeat;
+  text-overflow: ellipsis;
+  appearance: none;
 }
 
 textarea {

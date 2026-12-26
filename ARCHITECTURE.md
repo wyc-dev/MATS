@@ -1,6 +1,6 @@
 # How MATS works
 
-**Version 3.0.0** · [繁體中文](ARCHITECTURE_zh.md) · [What version 3 took out, and why](docs/removed-in-3.0.md) · [The chapters of version 2](docs/history/ARCHITECTURE-v2.md)
+**Version 3.1.0** · [繁體中文](ARCHITECTURE_zh.md) · [What version 3 took out, and why](docs/removed-in-3.0.md) · [The chapters of version 2](docs/history/ARCHITECTURE-v2.md)
 
 MATS is one program on your own computer. Nine agents study the markets you have chosen, decide together, and trade perpetual contracts on [Hyperliquid](https://hyperliquid.xyz), with practice money or with real money. This file describes what the program does today. Every threshold below stands in the source file named beside it; should the two ever differ, the source is right.
 
@@ -322,18 +322,21 @@ MATS needs `git` for its own upgrades. A folder downloaded from GitHub becomes a
 
 ## 13. The page and the local server
 
-[`src/server.ts`](src/server.ts), [`src/runtime/routes.ts`](src/runtime/routes.ts), [`ui/`](ui/). React 19 and Vite 6, English and Traditional Chinese, light and dark, phone and desktop.
+[`src/server.ts`](src/server.ts), [`src/runtime/routes.ts`](src/runtime/routes.ts), [`ui/`](ui/). React 19 and Vite 6, ten languages, light and dark, phone and desktop.
 
 - The start has three steps: connect an AI, choose markets, start. Practice money first; real money is a switch for later.
 - Everything the page shows comes in one piece over `/api/events` ([`live-data.ts`](src/runtime/live-data.ts)), so that one message is enough after a break.
 - MATS answers this computer only. No other web page can ask it anything, not by its own address, not by a name it points at this computer, not inside a frame, not by asking for a picture. To reach MATS from elsewhere, set `API_HOST` and `MATS_API_TOKEN`, or, behind a proxy with a name of its own, `CORS_ALLOWED_ORIGINS` and the token. Without the token nothing is answered.
 - Messages to Telegram when a trade is opened or closed, if you want them.
+- **Ten languages** ([`src/words/`](src/words/), [`languages.ts`](src/shared/languages.ts)): English, 繁體中文, 简体中文, 日本語, 한국어, Tiếng Việt, Bahasa Indonesia, ไทย, Español, Português. One file each holds every sentence MATS says: on the page, in the window in which it runs, in the daily report and in messages. The page loads only the language in use. The agents are asked to write in it as well, and to leave every figure as it was. [`tests/words.test.ts`](tests/words.test.ts) finds a sentence that is missing in one language, has lost a figure, or that nothing shows any more. Markets have an English and a Chinese name ([`names.ts`](src/shared/names.ts)).
+- **Black, white and grey**, like mats.trading ([`tokens.css`](ui/src/styles/tokens.css)). A colour says one of three things: up or down, a signal light, or the lens round the mouse.
+- **The sky and the lens** ([`ui/src/sky/`](ui/src/sky/)): stars behind the page, and round the mouse a lens with a net of triangles that slides inside it. One clock moves everything. It stops in a hidden tab and two minutes after the page was last used. A phone shows the stars only; for someone whose computer asks for less motion nothing moves.
 
 ## 14. The daily report
 
 [`src/report/`](src/report/). Any day with a closed trade can be opened as a report from the page and saved as a PDF or a picture. With **Daily report** switched on in the settings, MATS also saves the day before by itself soon after midnight, in `data/reports`.
 
-- One page that says everything on its own, in the shape of a social-media post, and pages behind it with every trade, its reason and its review.
+- One page that says everything on its own, in the shape of a social-media post, and pages behind it with every trade, its reason and its review. In your language, and in the black, white and grey of the page.
 - The result, the line of the day, wins and losses, the best and the worst trade. **After all fees and payments**, as a share of the account when the day began. No amounts of money, so that it can be shown to others. Practice money is marked as such.
 - It is printed by the browser on this computer ([`print.ts`](src/report/print.ts)) and needs nothing from the internet. Without a suitable browser it is saved as a web page.
 
@@ -368,6 +371,7 @@ MATS needs no settings file. [`.env.example`](.env.example) lists what can be se
 | [`src/data/`](src/data/) | markets, prices, news |
 | [`src/llm/`](src/llm/) | the seven ways to an AI |
 | [`src/report/`](src/report/) | the daily report |
+| [`src/words/`](src/words/) | every sentence MATS says, one file for each language |
 | [`src/config/`](src/config/), [`src/utils/`](src/utils/), [`src/shared/`](src/shared/) | settings, small helpers, names |
 | [`ui/`](ui/) | the page |
 | [`scripts/`](scripts/) | `npm start`, `npm run update` |
