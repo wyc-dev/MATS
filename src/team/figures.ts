@@ -40,6 +40,7 @@ type Figure = [Reading, ...Reading[]];
 
 /** MATS writes 1,234.5. Half of the world writes 1.234,5, and so may an AI that answers in its language. */
 function ways(digits: string): Array<[string, ...string[]]> {
+  if (/^[1-9]\d{0,2},\d{3}$/.test(digits)) return [[digits.replace(',', ''), digits.replace(',', '.')]];
   if (/^[1-9]\d{0,2}(,\d{3})+(\.\d+)?$/.test(digits)) return [[digits.replaceAll(',', '')]];
   if (/^[1-9]\d{0,2}((\.\d{3})+,\d+|(\.\d{3}){2,})$/.test(digits)) return [[digits.replaceAll('.', '').replace(',', '.')]];
   if (/^[1-9]\d{0,2}\.\d{3}$/.test(digits)) return [[digits, digits.replace('.', '')]];

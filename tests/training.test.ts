@@ -82,6 +82,8 @@ describe('figures', () => {
       '420 ribu', '50 juta', '1,29 miliar', '4.2 แสน', '50 ล้าน', '1.29 พันล้าน', '420 mil', '1.290 millones', '1,29 mil millones', '50 milhões', '1,29 bilhão',
     ];
     for (const told of ways) expect(realFigures(told, question), told).toEqual({ named: 1, real: 1, invented: [] });
+    expect(realFigures('precio 59,845', 'price 59.845').real).toBe(1);
+    expect(realFigures('precio 59,844', 'price 59.845').real).toBe(0);
   });
 
   it('that stand nowhere in the question are invented', () => {
