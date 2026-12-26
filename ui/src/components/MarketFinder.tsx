@@ -14,7 +14,7 @@ const CATEGORIES = ['crypto', 'stocks', 'indices', 'commodities', 'fx'] as const
 export const MOST = 10;
 const FIRST_ROWS = 6;
 /** Most markets cost 0.045 % an order or far less. At 0.09 % few moves are large enough to pay for a trade. */
-const HIGH_FEE = 0.0005;
+export const HIGH_FEE = 0.0005;
 
 export function MarketName({ symbol }: { symbol: string }) {
   const { lang } = useI18n();

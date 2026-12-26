@@ -105,7 +105,7 @@ The names in small letters are those of version 2; they are kept in the files so
 
 **What an agent is told** ([`instructions.ts`](src/team/instructions.ts)) has four parts: the rules of the desk and who does what, its own craft (both from `TEAM.md`), the notes it has written for itself ([section 9](#9-how-the-team-learns-and-adjusts-itself)), and the form of the answer. The questions are put together in [`questions.ts`](src/team/questions.ts) and nowhere else, so that an exam asks exactly what is asked in earnest.
 
-**What an agent says** is read strictly ([`answers.ts`](src/team/answers.ts)). A market that was not in the question, an unknown word or a missing reason is dropped, never repaired by guessing. The Leader and the Doubter are asked once more when their answer cannot be read: without the first nothing is decided, without the second nothing is opened.
+**What an agent says** is read strictly ([`answers.ts`](src/team/answers.ts)). A market is known by its code, also when an AI copies the whole heading above it. A market that was not in the question, an unknown word or a missing reason is dropped, never repaired by guessing. The Leader and the Doubter are asked once more when their answer cannot be read: without the first nothing is decided, without the second nothing is opened.
 
 **Your own rules.** Write to the Assistant in your own words, for example "never sell gold" or "no trades at the weekend". Up to twelve rules. What a program can check binds everybody before a question is asked ([`owner-rules.ts`](src/team/owner-rules.ts)); the rest stands in front of the Leader and the Doubter, who obey it before everything else.
 
@@ -141,7 +141,7 @@ All of them are arithmetic ([`rules.ts`](src/team/rules.ts)). When a rule forbid
 | `own` | you have a trade of your own in this market |
 | `stop` | Hyperliquid refused a stop here within the last day. After refusals in two markets nothing new is opened anywhere for a day |
 | `data` | there is too little price history to measure the market |
-| `cost` | the probable move is less than three times the cost |
+| `cost` | the probable move is less than three times the cost. Where that is so even at the liveliest hour of the day, the page says that MATS will hardly ever trade there; of 18 markets we measured that is gold alone, whose fees are ten times those of its neighbours |
 | `against` | the market goes the other way: nothing is bought while it is falling, nothing sold while it is rising |
 | `long` | the long way points the other way |
 | `tide` | the price has just gone 1.5 usual hours the other way within four hours |
@@ -149,6 +149,7 @@ All of them are arithmetic ([`rules.ts`](src/team/rules.ts)). When a rule forbid
 | `rest` | the last trade in this direction ended less than an hour ago; six hours after two losses in a row |
 | `losing` | this direction has clearly lost money here in the last 60 days, over at least eight trades |
 | `same_bet` | it moves together with an open trade by 0.5 or more (1 = always the same way at the same time) |
+| `doubted` | the Doubter refused it less than an hour ago and the market is still in the same condition. Asked again and again, any "no" turns into a "yes" one day |
 
 **After the answer**
 
@@ -158,7 +159,7 @@ All of them are arithmetic ([`rules.ts`](src/team/rules.ts)). When a rule forbid
 | `team` | the team does not stand behind it. When the market and the long way both go that way, one reason is enough, as long as the others do not outweigh it. Everywhere else it takes two members with a reason and a weighted opinion of at least 0.12 |
 | `record` | the Leader has clearly been wrong for long; it goes on deciding and being measured, but not with money |
 | `moved` | the price has moved half a usual hour since the question |
-| Doubter | it refuses, or gives no answer to an opening |
+| Doubter | it refuses, or gives no answer to an opening. Silence is no refusal: such a market comes up again at the next look |
 
 These rules, and what `TEAM.md` says about price and volume, are not taken from a textbook. They were held against thirteen months of prices in 18 markets first, and several well-known ones went out: staying away after a strong run, betting on the way back from the edge of a range, doing nothing when there is little volume ([docs/track-record.md](docs/track-record.md#the-rules-for-opening-compared)).
 

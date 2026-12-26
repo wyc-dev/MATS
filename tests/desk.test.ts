@@ -46,7 +46,7 @@ describe('the desk', () => {
 
   /** A desk whose prices, news and AI are played. */
   function room() {
-    const state = { now: NOW, price: { BTC: 100, ETH: 100 } as Record<string, number>, news: [] as Headline[], silent: false, view: 'none', running: [] as string[] };
+    const state = { now: NOW, price: { BTC: 100, ETH: 100 } as Record<string, number>, news: [] as Headline[], silent: false, view: 'none', wish: 'wait', doubter: 'passes' as 'passes' | 'refuses' | 'silent', running: [] as string[] };
     const asked: Question[] = [];
     const market4 = (symbol: string) => market(symbol, { price: state.price[symbol] ?? 100 });
     const all = () => ['BTC', 'ETH', 'SOL'].map(market4);
@@ -65,14 +65,14 @@ describe('the desk', () => {
     };
     const answer = async (question: Question) => {
       asked.push(question);
-      if (state.silent) throw new Error('timed out');
+      if (state.silent || (question.member === 'skeptics' && state.doubter === 'silent')) throw new Error('timed out');
       const symbols = [...question.user.matchAll(/^#+ ([A-Z:]+)/gm)].map((m) => m[1]!);
       const names = [...new Set(symbols.filter((s) => ['BTC', 'ETH', 'SOL'].includes(s)))];
       const line = (m: string) =>
         question.member === 'skeptics'
-          ? { market: m, refuse: false, why: 'sound' }
+          ? { market: m, refuse: state.doubter === 'refuses', why: 'the edge is near' }
           : question.member === 'meta_agent' || question.member === 'independent_risk_auditor'
-            ? { market: m, action: state.running.includes(m) ? 'keep' : 'wait', strength: 0.3, why: 'nothing to do', wrongIf: 'x' }
+            ? { market: m, action: state.running.includes(m) ? 'keep' : state.wish, strength: 0.3, why: 'nothing to do', wrongIf: 'x' }
             : { market: m, view: state.view, strength: 0.4, why: 'what the figures say', wrongIf: 'x' };
       return { text: JSON.stringify({ markets: names.map(line) }), model: 'played', latencyMs: 5 };
     };
@@ -184,6 +184,36 @@ describe('the desk', () => {
     // A market that was given up and comes back is new.
     await again.look(standing({ chosen: ['BTC'] }), undefined, state.now + 60_000);
     expect(reasons(await again.look(standing(), undefined, state.now + 120_000))).toEqual({ ETH: 'first' });
+  });
+
+  it('takes a no of the Doubter for an hour, also after a restart and when the owner wants another look', async () => {
+    const { state, asked, open } = room();
+    Object.assign(state, { view: 'up', wish: 'buy', doubter: 'refuses' });
+    const first = await open().look(standing({ chosen: ['BTC'] }), undefined, NOW);
+    expect(first.decisions[0]).toMatchObject({ action: 'buy', stopped: { by: 'doubter', why: 'the edge is near' } });
+
+    asked.length = 0;
+    state.doubter = 'passes';
+    state.now = NOW + 40 * 60_000;
+    const desk = open();
+    expect((await desk.look(standing({ chosen: ['BTC'], wanted: true }), undefined, state.now)).decisions.filter((d) => d.action === 'buy')).toEqual([]);
+    expect(desk.view().markets[0]!.barriers.buy).toMatchObject({ rule: 'doubted', figures: { minutes: 20 } });
+    expect(asked.map((q) => q.member)).not.toContain('meta_agent');
+
+    state.now = NOW + HOUR;
+    expect((await desk.look(standing({ chosen: ['BTC'] }), undefined, state.now)).decisions[0]).toMatchObject({ action: 'buy', stopped: null });
+  });
+
+  it('asks again at the next look when the Doubter has not answered: silence is no refusal', async () => {
+    const { state, open } = room();
+    Object.assign(state, { view: 'up', wish: 'buy', doubter: 'silent' });
+    const desk = open();
+    expect((await desk.look(standing({ chosen: ['BTC'] }), undefined, NOW)).decisions[0]).toMatchObject({ stopped: { by: 'silence' } });
+    state.doubter = 'passes';
+    state.now = NOW + 5 * 60_000;
+    const next = await desk.look(standing({ chosen: ['BTC'] }), undefined, state.now);
+    expect(reasons(next)).toEqual({ BTC: 'first' });
+    expect(next.decisions[0]).toMatchObject({ action: 'buy', stopped: null });
   });
 
   it('holds the views of four hours ago against the price while it waits', async () => {

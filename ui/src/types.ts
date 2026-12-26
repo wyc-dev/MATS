@@ -145,6 +145,7 @@ export type Rule =
   | 'rest'
   | 'losing'
   | 'same_bet'
+  | 'doubted'
   | 'data'
   | 'cost'
   | 'against'
@@ -170,7 +171,8 @@ export interface Decision {
   strength: number;
   why: string;
   wrongIf: string;
-  stopped: { by: Rule | 'doubter'; why: string; figures?: Figures } | null;
+  /** `silence`: the Doubter was asked and has not answered. */
+  stopped: { by: Rule | 'doubter' | 'silence'; why: string; figures?: Figures } | null;
   /** Clear without a question to the Leader: nobody has a good enough reason, or the reason of the open trade stands. */
   clear?: 'no_reason' | 'stands';
   at: number;

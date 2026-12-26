@@ -28,6 +28,8 @@ const strengthOf = (x: unknown) => {
   return Number.isFinite(n) ? Math.max(0, Math.min(1, n > 1 ? n / 100 : n)) : 0;
 };
 const bare = (symbol: string) => symbol.slice(symbol.indexOf(':') + 1).toLowerCase();
+/** Above every market stands "MU (Micron, stock)", and now and then an AI writes down all of it. */
+const codeIn = (said: string) => /[a-z0-9:]+/.exec(said)?.[0] ?? '';
 
 /** The entries of an answer by the market they are about; null when there is no answer in it. */
 function entries(answer: string, symbols: readonly string[]): Map<string, Record<string, unknown>> | null {
@@ -36,7 +38,7 @@ function entries(answer: string, symbols: readonly string[]): Map<string, Record
   const found = new Map<string, Record<string, unknown>>();
   for (const entry of list) {
     if (entry === null || typeof entry !== 'object') continue;
-    const said = words((entry as Record<string, unknown>)['market']).toLowerCase();
+    const said = codeIn(words((entry as Record<string, unknown>)['market']).toLowerCase());
     const symbol = symbols.find((s) => s.toLowerCase() === said) ?? symbols.find((s) => bare(s) === bare(said));
     if (symbol && !found.has(symbol)) found.set(symbol, entry as Record<string, unknown>);
   }

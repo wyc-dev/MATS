@@ -19,7 +19,7 @@ import { HOUR, usualHour, type LongWay } from './conditions.ts';
 import { Fit } from './fit.ts';
 import { FlowRecord } from './flow.ts';
 import { MarketHistory, type AskHyperliquid } from './history.ts';
-import { barriersFor, sameBet, young, type Barrier, type Barriers, type Rule } from './rules.ts';
+import { barriersFor, sameBet, young, type Barrier, type Barriers, type Refusal, type Rule } from './rules.ts';
 import { Scoreboard } from './scoreboard.ts';
 import { measure, readBook, type Measured, type OpenTrade, type PastTrade, type Sheet } from './sheet.ts';
 import { Team, type Answer, type Decision, type Line, type LookResult, type Progress, type Question, type Said } from './team.ts';
@@ -136,9 +136,10 @@ interface SavedLook {
   /** Markets the team was asked about in the last look, and why. */
   reasons: DeskLook['asked'];
   asked: Record<string, Asked>;
+  refusals: Record<string, Refusal>;
 }
 
-const NOTHING_YET: SavedLook = { at: 0, durationMs: 0, questions: 0, markets: [], members: [], reasons: [], asked: {} };
+const NOTHING_YET: SavedLook = { at: 0, durationMs: 0, questions: 0, markets: [], members: [], reasons: [], asked: {}, refusals: {} };
 
 export class Desk {
   readonly scoreboard: Scoreboard;
@@ -168,8 +169,8 @@ export class Desk {
   }
 
   /** What the page shows of the last looks. */
-  view(): Omit<SavedLook, 'asked'> {
-    const { asked: _, ...view } = this.last;
+  view(): Omit<SavedLook, 'asked' | 'refusals'> {
+    const { asked: _asked, refusals: _refusals, ...view } = this.last;
     return view;
   }
 
@@ -238,7 +239,7 @@ export class Desk {
     const measured = listings.map((listing) => this.measure(listing, standing, past, now));
     const open = measured.flatMap((m) => (m.open ? [{ trade: m.open, hours: m.hours }] : []));
     const { nothingNew, ownTrades, withoutStop, ownerForbids } = standing;
-    const sheets = measured.map((m): Sheet => ({ ...m, barriers: barriersFor(m, { now, open, nothingNew, ownTrades, withoutStop, ownerForbids }) }));
+    const sheets = measured.map((m): Sheet => ({ ...m, barriers: barriersFor(m, { now, open, nothingNew, ownTrades, withoutStop, refusals: this.last.refusals, ownerForbids }) }));
 
     // Only here is there anything to decide: a trade could be opened, or one is open and no longer young.
     const inPlay = sheets.filter((s) => (s.open ? !young(s, now) : !s.barriers.buy || !s.barriers.sell));
@@ -306,9 +307,14 @@ export class Desk {
   private remember(sheets: readonly Sheet[], { decisions, said, at: now, asked: reasons, questions, durationMs }: DeskLook): void {
     const before = this.last;
     const asked = { ...before.asked };
+    const refusals = { ...before.refusals };
     const markets = sheets.map((s): MarketView => {
       const decision = decisions.find((d) => d.symbol === s.symbol);
-      if (decision) asked[s.symbol] = { at: now, price: s.price, condition: s.condition, trade: s.open?.openedAt ?? null, free: freeSides(s.barriers) };
+      // Without the Doubter's answer the question is not settled: the market comes up again at the next look.
+      if (decision && decision.stopped?.by !== 'silence') {
+        asked[s.symbol] = { at: now, price: s.price, condition: s.condition, trade: s.open?.openedAt ?? null, free: freeSides(s.barriers) };
+      }
+      if (decision?.stopped?.by === 'doubter' && (decision.action === 'buy' || decision.action === 'sell')) refusals[s.symbol] = { side: decision.action, at: now, condition: s.condition };
       const known = before.markets.find((m) => m.symbol === s.symbol)?.decision ?? null;
       return { symbol: s.symbol, condition: s.condition, lasting: s.lasting, long: s.long, at: now, barriers: s.barriers, decision: decision ? { ...decision, at: now } : known };
     });
@@ -322,7 +328,7 @@ export class Desk {
     });
     // A market nobody trades any more is asked about anew when it comes back.
     for (const symbol of Object.keys(asked)) if (!inPlay(symbol)) delete asked[symbol];
-    this.last = { at: now, durationMs, questions, markets, members, reasons, asked };
+    this.last = { at: now, durationMs, questions, markets, members, reasons, asked, refusals };
     this.save();
   }
 }

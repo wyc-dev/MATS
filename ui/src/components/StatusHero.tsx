@@ -60,11 +60,12 @@ function Thinking({ look }: { look: LiveData['look'] }) {
 
 function Waiting() {
   const { t, span, ago, why } = useI18n();
-  const { live, notify } = useApp();
+  const { live, notify, positions } = useApp();
   const [asked, setAsked] = useState(false);
   const now = useNow();
   const left = (live?.nextLookAt ?? 0) - now;
-  const { at: last = 0, questions = 0 } = live?.look ?? {};
+  const { at: last = 0, questions = 0, markets = [] } = live?.look ?? {};
+  const nothingFits = positions.length === 0 && markets.length > 0 && markets.every(({ barriers: { buy, sell } }) => buy && sell);
   const lookNow = () => {
     setAsked(true);
     api.lookNow().catch((err: unknown) => {
@@ -76,7 +77,7 @@ function Waiting() {
     <>
       <div className="hero-words">
         <h1>{left > 500 ? t('waitingTitle', { time: span(left) }) : t('waitingSoon')}</h1>
-        <p>{last === 0 ? t('waitingFirst') : t(questions > 0 ? 'waitingText' : 'waitingQuiet', { ago: ago(last, now), n: questions })}</p>
+        <p>{last === 0 ? t('waitingFirst') : t(questions > 0 ? 'waitingText' : nothingFits ? 'waitingClosed' : 'waitingQuiet', { ago: ago(last, now), n: questions })}</p>
       </div>
       <Button busy={asked} onClick={lookNow}>
         {t('lookNow')}

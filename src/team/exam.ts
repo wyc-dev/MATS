@@ -70,7 +70,7 @@ function contradicted(hours: readonly Bar[], wish: Condition | undefined): boole
   return Boolean(odds?.clear && odds.mean > 0 === (wish === 'falling'));
 }
 
-const NOTHING_IN_THE_WAY: Omit<Around, 'now'> = { open: [], nothingNew: null, ownTrades: [], withoutStop: [], ownerForbids: () => null };
+const NOTHING_IN_THE_WAY: Omit<Around, 'now'> = { open: [], nothingNew: null, ownTrades: [], withoutStop: [], refusals: {}, ownerForbids: () => null };
 
 class Maker {
   readonly now: number;

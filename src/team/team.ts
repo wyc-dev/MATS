@@ -63,8 +63,8 @@ export interface Decision {
   wrongIf: string;
   /** From -1, everybody expects a fall, to +1, everybody expects a rise. */
   team: number;
-  /** The leader wanted to act, but may not. */
-  stopped: { by: Rule | 'doubter'; why: string; figures?: Barrier['figures'] } | null;
+  /** The leader wanted to act, but may not. `silence`: the Doubter was asked and has not answered. */
+  stopped: { by: Rule | 'doubter' | 'silence'; why: string; figures?: Barrier['figures'] } | null;
   /** Nobody had to be asked: no member has a good enough reason to trade here, or the reason of the open trade stands. */
   clear?: 'no_reason' | 'stands';
 }
@@ -334,7 +334,7 @@ export class Team {
     for (const plan of planned) {
       const check = checks?.find((c) => c.symbol === plan.symbol);
       // Without an answer a trade may still be closed, but none may be opened.
-      if (!check && plan.action !== 'close') plan.stopped = { by: 'doubter', why: 'the Doubter gave no answer, and nothing is opened unexamined' };
+      if (!check && plan.action !== 'close') plan.stopped = { by: 'silence', why: 'the Doubter gave no answer, and nothing is opened unexamined' };
       else if (check?.refuse && binding) plan.stopped = { by: 'doubter', why: check.why };
     }
     this.scoreboard.note(

@@ -5,7 +5,7 @@ All notable changes to MATS are documented in this. See [ARCHITECTURE.md](ARCHIT
 ## v3.0.0 (2026-12-26): nine agents whose work counts, and a desk that improves itself
 
 **The team**
-- Rebuilt. We followed every answer of version 2 to the place where it was used: of 29 questions a look, one decided. Now there are seven at most, each agent has figures nobody else has, the Leader reads every word of all of them, and the Doubter can really stop a trade. What went, and why: [docs/removed-in-3.0.md](docs/removed-in-3.0.md).
+- Rebuilt. We followed every answer of version 2 to the place where it was used: of 29 questions a look, one decided. Now there are seven at most, each agent has figures nobody else has, the Leader reads every word of all of them, and the Doubter can really stop a trade: its no holds for an hour. What went, and why: [docs/removed-in-3.0.md](docs/removed-in-3.0.md).
 - All nine read the same page, [TEAM.md](TEAM.md): who does what, who gets whose work, and the craft of each. Change a line there and the team works by it.
 - Your AI is asked only when something has happened, only the agents whose figures say something, and only where the answer can change something. In a quiet hour it is not asked at all.
 - Nothing is bought in a falling market or sold in a rising one, and nothing goes against the last 30 and 90 days. A trade is only made when the probable move is at least three times its cost. How these rules did on past prices: [docs/track-record.md](docs/track-record.md).
@@ -20,6 +20,7 @@ All notable changes to MATS are documented in this. See [ARCHITECTURE.md](ARCHIT
 **The page**
 - One way to start: connect an AI, choose the markets, press Start. Nothing begins by itself before you have pressed it. "Slow and steady" is gone. If you used it, choose your markets and press Start again; an open trade stays with its stop.
 - Nine cards show what each agent said, how often it was right, its exam and its notes.
+- The page says beforehand what to expect: how many trades a week one market brings and how many ten bring, and which market has fees too high for its moves. That is gold.
 - **Daily report**, off until you switch it on: every day as a PDF made to be shared, after all fees, in percent only. Any day can also be opened as a report by hand.
 
 **Trades**

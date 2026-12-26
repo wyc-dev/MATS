@@ -54,7 +54,7 @@ const signedPercent = (x: unknown) => pctChange(100 * Number(x), 1);
 const percent = (x: unknown) => `${(100 * Math.abs(Number(x))).toFixed(Math.abs(Number(x)) < 0.0995 ? 2 : 1)}%`;
 
 /** Why a trade was not made or cannot be made. `why`: the server's own words, needed for the Doubter and for an order. */
-function because(by: Rule | 'doubter' | 'order' | 'paused', why: string, figures: Figures | undefined, { t, lang }: Pick<I18n, 't' | 'lang'>): string {
+function because(by: Rule | 'doubter' | 'silence' | 'order' | 'paused', why: string, figures: Figures | undefined, { t, lang }: Pick<I18n, 't' | 'lang'>): string {
   const f = figures ?? {};
   switch (by) {
     case 'limit':
@@ -77,6 +77,8 @@ function because(by: Rule | 'doubter' | 'order' | 'paused', why: string, figures
       return t('no_same', { market: nameOf(String(f['market'] ?? ''), lang) });
     case 'cost':
       return t('no_cost', { move: percent(f['move']), cost: percent(f['cost']) });
+    case 'doubted':
+      return t('no_doubted', { minutes: String(f['minutes'] ?? '') });
     case 'long':
       return t('no_long', { month: signedPercent(f['month']), quarter: signedPercent(f['quarter']) });
     case 'odds':
@@ -86,7 +88,7 @@ function because(by: Rule | 'doubter' | 'order' | 'paused', why: string, figures
     case 'moved':
       return t('no_moved', { move: percent(f['move']) });
     case 'doubter':
-      return why.startsWith('the Doubter gave no answer') ? t('no_doubter_silent') : t('no_doubter', { why });
+      return t('no_doubter', { why });
     case 'order':
       return t(ORDER_REFUSED.find(([pattern]) => pattern.test(why))?.[1] ?? 'no_order');
     default:
@@ -94,14 +96,23 @@ function because(by: Rule | 'doubter' | 'order' | 'paused', why: string, figures
   }
 }
 
-/** Why nothing can be opened in this market now; null when something can. Both reasons when they differ. */
-export function closedNow({ barriers: { buy, sell } }: MarketView, i18n: Pick<I18n, 't' | 'lang'>): string | null {
+/** Fees so high that a trade pays at no hour of the day, whichever way it goes. */
+export const tooDear = ({ barriers: { buy, sell } }: MarketView): boolean => [buy, sell].every((b) => b?.rule === 'cost' && b.figures?.['kind'] === 'always');
+
+/** Why nothing can be opened in this market now, both reasons when they differ; null when something can. */
+export function closedNow(view: MarketView, i18n: Pick<I18n, 't' | 'lang'>): string | null {
+  const { buy, sell } = view.barriers;
   if (!buy || !sell) return null;
+  const { t } = i18n;
   const say = (b: Barrier) => because(b.rule, b.why, b.figures, i18n);
-  // The two sides cost a little more or less: the cheaper one says enough.
-  if (buy.rule === 'cost' && sell.rule === 'cost') return say(Number(buy.figures?.['cost']) <= Number(sell.figures?.['cost']) ? buy : sell);
+  if (buy.rule === 'cost' && sell.rule === 'cost') {
+    // The two sides cost a little more or less: the cheaper one says enough.
+    const cheaper = Number(buy.figures?.['cost']) <= Number(sell.figures?.['cost']) ? buy : sell;
+    const { cost, liveliest } = cheaper.figures ?? {};
+    return tooDear(view) ? t('closedAlways', { cost: percent(cost), move: percent(liveliest) }) : t('closedNow', { why: say(cheaper) });
+  }
   const [first, second] = [say(buy), say(sell)];
-  return first === second ? first : i18n.t('no_both', { buy: first, sell: second });
+  return t('closedNow', { why: first === second ? first : t('no_both', { buy: first, sell: second }) });
 }
 
 /** What came of a decision to act; null when there was nothing to do. */

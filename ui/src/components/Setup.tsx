@@ -8,7 +8,7 @@ import { useI18n, type TextKey } from '../i18n';
 import { useApp } from '../state';
 import type { ProviderId, ProviderStatus } from '../types';
 import { accountOf, LoginTrouble, ModelChoice, SIGN_IN, SigningIn, useLogin, WITH_KEY } from './ConnectAi';
-import { MarketFinder, MarketName, MOST } from './MarketFinder';
+import { HIGH_FEE, MarketFinder, MarketName, MOST } from './MarketFinder';
 import { Button, Change, Dialog } from './ui';
 
 /**
@@ -142,6 +142,7 @@ function MarketTile({ symbol }: { symbol: string }) {
   return (
     <button type="button" className="tile" aria-pressed={has} onClick={press}>
       <MarketName symbol={symbol} />
+      {now?.feeRate !== undefined && now.feeRate > HIGH_FEE && <span className="muted">{t('feesHigh', { money: usd(now.feeRate * 2 * 100) })}</span>}
       <span className="tile-foot">
         <span className="figure">{now ? price(now.price) : '—'}</span>
         {now && <Change value={now.priceChangePercent} unit="pct" />}
@@ -163,7 +164,7 @@ function MarketStep({ state }: { state: StepState }) {
       n={2}
       state={state}
       title={t('stepMarket')}
-      text={t(chosen.length > 0 ? 'stepMarketDone' : 'stepMarketText', { n: chosen.length })}
+      text={t(chosen.length === 0 ? 'stepMarketText' : chosen.length < MOST ? 'stepMarketMore' : 'stepMarketDone', { n: chosen.length })}
       action={
         <Button small onClick={() => setMore(true)}>
           {t('moreMarkets')}

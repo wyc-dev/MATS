@@ -75,22 +75,30 @@ export function hoursOfCondition(hours: readonly Candle[]): number {
 
 const middle = (values: readonly number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]!;
 
+/** Half of the moves that began at the same time of the day as hour `at` were smaller than this. */
+function usualMove(hours: readonly Candle[], ahead: number, at: number): number | null {
+  const sizes = hours.flatMap((h, i) => {
+    const later = hours[i + ahead];
+    return later && (hours[at]!.t - h.t) % (DAY_HOURS * HOUR) === 0 ? [Math.abs(later.c / h.c - 1)] : [];
+  });
+  return sizes.length < 10 ? null : middle(sizes);
+}
+
 /**
  * How far the price will probably move in the next `ahead` hours, up or down, as a fraction: the usual move at this
  * time of the day, larger when the last hours were lively. The size of a move can be foretold, its direction hardly:
  * over 60 days in twelve markets this forecast and the real size agreed with a rank correlation of 0.35, a constant with 0.
  */
 export function expectedMove(hours: readonly Candle[], ahead: number): number | null {
-  const now = hours.at(-1);
   const usual = usualHour(hours);
-  if (!now || usual === null) return null;
-  const sizes = hours.flatMap((h, i) => {
-    const later = hours[i + ahead];
-    return later && (now.t - h.t) % (DAY_HOURS * HOUR) === 0 ? [Math.abs(later.c / h.c - 1)] : [];
-  });
-  if (sizes.length < 10) return null;
-  return middle(sizes) * Math.sqrt(mean(hours.slice(-LIVELY_HOURS).map(range)) / usual);
+  const move = usualMove(hours, ahead, hours.length - 1);
+  if (usual === null || move === null) return null;
+  return move * Math.sqrt(mean(hours.slice(-LIVELY_HOURS).map(range)) / usual);
 }
+
+/** The usual move at the liveliest time of the day; 0 when nothing is known. */
+export const liveliestMove = (hours: readonly Candle[], ahead: number): number =>
+  Math.max(0, ...hours.slice(-DAY_HOURS).map((_, i) => usualMove(hours, ahead, hours.length - 1 - i) ?? 0));
 
 /** Hours of one condition and what followed them. */
 export interface Odds {

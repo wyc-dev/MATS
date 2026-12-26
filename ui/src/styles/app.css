@@ -1135,6 +1135,14 @@ input[type='range']::-moz-range-thumb {
   font-weight: 600;
 }
 
+.too-dear {
+  display: block;
+  margin-top: 0.125rem;
+  color: var(--warning);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+
 .market-price {
   display: grid;
   justify-items: end;

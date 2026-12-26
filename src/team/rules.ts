@@ -4,9 +4,9 @@
 // question. The second half binds the leader afterwards. However good the story
 // sounds, a trade that breaks one of them is not made.
 
-import { HOUR } from './conditions.ts';
+import { HOUR, liveliestMove } from './conditions.ts';
 import { AHEAD, SAME_BET, togetherness, type Measured, type OpenTrade, type PastTrade, type Sheet } from './sheet.ts';
-import type { Analyst, Opinion, Side } from './types.ts';
+import type { Analyst, Condition, Opinion, Side } from './types.ts';
 
 export type Rule =
   | 'limit'
@@ -19,6 +19,7 @@ export type Rule =
   | 'rest'
   | 'losing'
   | 'same_bet'
+  | 'doubted'
   | 'data'
   | 'cost'
   | 'against'
@@ -48,6 +49,7 @@ const TIDE_HOURS = 4;
 const REST_AFTER_GAIN = HOUR;
 const REST_AFTER_LOSS = HOUR;
 const REST_AFTER_TWO_LOSSES = 6 * HOUR;
+const REFUSAL_HOLDS = HOUR;
 const LOOKED_BACK = 60 * 24 * HOUR;
 const LEAST_TRADES = 8;
 
@@ -102,6 +104,20 @@ export function sameBet(sheet: Pick<Measured, 'symbol' | 'hours'>, side: Side, o
   return null;
 }
 
+/** What the Doubter has refused in a market, and the condition the market was in. */
+export interface Refusal {
+  side: Side;
+  at: number;
+  condition: Condition | null;
+}
+
+/** Asked again and again, any "no" turns into a "yes" one day. So it holds, unless the market has changed. */
+function doubted(refusal: Refusal | undefined, { condition }: Pick<Measured, 'condition'>, side: Side, now: number): Barrier | null {
+  if (refusal?.side !== side || refusal.condition !== condition || now - refusal.at >= REFUSAL_HOLDS) return null;
+  const minutes = Math.ceil((refusal.at + REFUSAL_HOLDS - now) / 60_000);
+  return { rule: 'doubted', why: `the Doubter has just refused it, and that holds for ${minutes} more minutes or until the market changes`, figures: { minutes } };
+}
+
 const along = (side: Side) => (side === 'buy' ? 1 : -1);
 
 /** What was measured in the market itself. */
@@ -110,10 +126,12 @@ function market(sheet: Measured, side: Side): Barrier | null {
   if (expected === null || condition === null || usual === null) return { rule: 'data', why: 'there is too little price history to measure this market' };
   const cost = sheet.cost + sheet.holding[side];
   if (expected < LEAST_MOVE_FOR_COST * cost) {
+    const liveliest = liveliestMove(hours, AHEAD);
     return {
       rule: 'cost',
       why: `the price will probably move ${pct(expected)} in ${AHEAD} hours, less than ${LEAST_MOVE_FOR_COST} times the ${pct(cost)} a trade costs`,
-      figures: { move: expected, cost },
+      // Some markets are too dear at every hour of the day. Whoever has chosen one must be told, or waits for ever.
+      figures: { move: expected, cost, liveliest, kind: liveliest < LEAST_MOVE_FOR_COST * cost ? 'always' : 'now' },
     };
   }
   const way = along(side);
@@ -146,6 +164,8 @@ export interface Around {
   ownTrades: readonly string[];
   /** Markets in which the exchange has refused a stop today. */
   withoutStop: readonly string[];
+  /** The last refusal of the Doubter in each market. */
+  refusals: Readonly<Record<string, Refusal>>;
   /** The owner's rule that forbids this trade; null when none does. */
   ownerForbids: (symbol: string, side: Side) => string | null;
 }
@@ -162,7 +182,8 @@ export function barriersFor(sheet: Measured, around: Around): Barriers {
       market(sheet, side) ??
       resting(sheet.past, side, around.now) ??
       losing(sheet.past, side, around.now) ??
-      sameBet(sheet, side, around.open)
+      sameBet(sheet, side, around.open) ??
+      doubted(around.refusals[sheet.symbol], sheet, side, around.now)
     );
   };
   return { buy: check('buy'), sell: check('sell') };

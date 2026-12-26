@@ -1,7 +1,7 @@
 import { CircleCheck, CircleSlash } from 'lucide-react';
 import { pct, readable, sameMarket } from '../format';
 import { useI18n } from '../i18n';
-import { closedNow, nameOf, outcomeOf, shortOf, whyNoAnswer, type Short } from '../plain';
+import { closedNow, nameOf, outcomeOf, shortOf, tooDear, whyNoAnswer, type Short } from '../plain';
 import { useApp, useNow } from '../state';
 import { Badge, Empty, Panel, type Tone } from './ui';
 
@@ -69,7 +69,7 @@ function Verdict({ symbol }: { symbol: string }) {
       {own ? (
         <p className="muted">{t('ownHere')}</p>
       ) : closed ? (
-        <p className="muted">{t('closedNow', { why: closed })}</p>
+        <p className={view && tooDear(view) ? 'note note-warn' : 'muted'}>{closed}</p>
       ) : (
         view && !decision && <p className="muted">{t('notDecided')}</p>
       )}

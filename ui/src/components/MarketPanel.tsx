@@ -2,7 +2,7 @@ import { X } from 'lucide-react';
 import { Fragment, useState } from 'react';
 import { price, sameMarket } from '../format';
 import { useI18n } from '../i18n';
-import { nameOf as fullNameOf, shortOf } from '../plain';
+import { nameOf as fullNameOf, shortOf, tooDear } from '../plain';
 import { useApp } from '../state';
 import { MarketChart } from './MarketChart';
 import { MarketFinder, MarketName } from './MarketFinder';
@@ -18,7 +18,10 @@ function ChosenRow({ symbol, shown, onShow, onRemove }: { symbol: string; shown:
   return (
     <li className={shown ? 'chosen chosen-shown' : 'chosen'}>
       <button type="button" className="chosen-show" aria-pressed={shown} aria-label={t('showChart', { name })} onClick={onShow}>
-        <MarketName symbol={symbol} />
+        <span className="market-what">
+          <MarketName symbol={symbol} />
+          {!holds && seen && tooDear(seen) && <span className="too-dear">{t('tooDear')}</span>}
+        </span>
         <span className="market-price">
           <span className="figure">{now ? price(now.price) : '—'}</span>
           {now && <Change value={now.priceChangePercent} unit="pct" />}
@@ -38,16 +41,20 @@ function ChosenRow({ symbol, shown, onShow, onRemove }: { symbol: string; shown:
   );
 }
 
+/** Below this many markets the page says how seldom a trade comes. */
+const FEW = 5;
+
 /** `chart`: on a phone it opens under the market that was tapped. */
 export function MarketPanel({ chart = false }: { chart?: boolean }) {
   const { t, lang } = useI18n();
-  const { chosen, setChosen, shown, show, positions } = useApp();
+  const { chosen, setChosen, shown, show, positions, live } = useApp();
   const [removing, setRemoving] = useState<string | null>(null);
 
   const remove = (symbol: string) => setChosen(chosen.filter((s) => !sameMarket(s, symbol)));
   const askRemove = (symbol: string) =>
     positions.some((p) => sameMarket(p.symbol, symbol)) ? setRemoving(symbol) : remove(symbol);
   const nameOf = (symbol: string) => fullNameOf(symbol, lang);
+  const inUse = chosen.filter((symbol) => !live?.look.markets.some((m) => sameMarket(m.symbol, symbol) && tooDear(m))).length;
 
   return (
     <Panel title={t('marketsTitle')} aside={<Badge>{t('marketsCount', { n: chosen.length })}</Badge>}>
@@ -67,6 +74,7 @@ export function MarketPanel({ chart = false }: { chart?: boolean }) {
           ))}
         </ul>
       )}
+      {inUse > 0 && inUse < FEW && <p className="note note-plain">{t('marketsFew')}</p>}
       <div className="add-market" id="add-market">
         <h3>{t('marketsAdd')}</h3>
         <MarketFinder onAdded={show} />
