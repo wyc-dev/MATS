@@ -1,8 +1,9 @@
 import { TrendingDown, TrendingUp } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../api';
-import { fullName, pctChange, price, ticker, usd, usdChange } from '../format';
+import { pctChange, price, readable, usd, usdChange } from '../format';
 import { useI18n } from '../i18n';
+import { nameOf } from '../plain';
 import { useApp, useNow } from '../state';
 import type { Position } from '../types';
 import { AiWords, Badge, Button, Change, Confirm, Empty, ExplainButton, Fold, Panel, Term } from './ui';
@@ -48,12 +49,13 @@ function Trade({ position, onClose }: { position: Position; onClose: () => void 
   const now = useNow(10_000);
   const { stopLossPrice: stop, takeProfitPrice: target } = position;
   const why = position.entryThesis?.trim();
+  const keep = position.holdReason?.trim();
   const deposit = (position.quantity * position.averageEntryPrice) / (position.leverage || 1);
   return (
     <li className="trade">
       <div className="trade-head">
         <div>
-          <h3>{fullName(position.symbol, lang) ?? ticker(position.symbol)}</h3>
+          <h3>{nameOf(position.symbol, lang)}</h3>
           <SideBadge side={position.side} explained />
         </div>
         <div className="trade-result">
@@ -88,7 +90,14 @@ function Trade({ position, onClose }: { position: Position; onClose: () => void 
       {why && (
         <Fold title={t('whyOpened')}>
           <AiWords words={why} />
-          <ExplainButton words={[why]} />
+          {position.wrongIf && <p className="muted">{t('wrongIf', { what: readable(position.wrongIf) })}</p>}
+          {keep && keep !== why && (
+            <div>
+              <h4>{t('whyKept')}</h4>
+              <AiWords words={keep} />
+            </div>
+          )}
+          <ExplainButton words={[why, keep].filter((w) => w !== undefined)} />
         </Fold>
       )}
       <div className="row">
@@ -110,8 +119,8 @@ export function OpenTrades() {
   const [closing, setClosing] = useState<string | 'all' | null>(null);
   const total = positions.reduce((sum, p) => sum + p.unrealizedPnl, 0);
   const one = positions.find((p) => p.symbol === closing);
-  const name = one ? (fullName(one.symbol, lang) ?? ticker(one.symbol)) : '';
-  const own = live?.ownTrades?.map((p) => fullName(p.symbol, lang) ?? ticker(p.symbol)) ?? [];
+  const name = one ? nameOf(one.symbol, lang) : '';
+  const own = live?.ownTrades.map((p) => nameOf(p.symbol, lang)) ?? [];
 
   return (
     <Panel

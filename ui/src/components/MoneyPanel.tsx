@@ -10,13 +10,12 @@ export function MoneyPanel() {
   const { t } = useI18n();
   const { live, mode, account, open, positions, trades } = useApp();
   const [switchTo, setSwitchTo] = useState<TradeMode | null>(null);
-  const status = live?.status;
-  const equity = status?.equity ?? null;
-  const free = status?.balance ?? null;
+  const equity = live?.money.equity ?? null;
+  const free = live?.money.balance ?? null;
   const real = mode === 'real';
 
   // Hyperliquid tells the balance but not the result, so a real result is added up from the trades.
-  const began = live?.portfolio?.initialBalance;
+  const began = live?.money.start;
   const result = real
     ? trades.reduce((sum, trade) => sum + trade.pnl, 0) + positions.reduce((sum, p) => sum + p.unrealizedPnl, 0)
     : equity !== null && began

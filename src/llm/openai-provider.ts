@@ -16,7 +16,7 @@ import type {
 const DEFAULT_MODEL = 'gpt-6-luna';
 
 /** Shown until a key gives us the live list. */
-export const OPENAI_CURATED_MODELS: readonly ProviderModelInfo[] = [
+const OPENAI_CURATED_MODELS: readonly ProviderModelInfo[] = [
   { id: 'gpt-6-luna', label: 'GPT-6 Luna', provider: 'openai', category: 'fast' },
   { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', provider: 'openai', category: 'default' },
   { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra', provider: 'openai', category: 'strong' },
@@ -209,7 +209,6 @@ export class OpenAIProvider implements LLMProvider {
       const data = (await res.json()) as {
         model?: string;
         choices?: Array<{ message?: { content?: string | null } }>;
-        usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
       };
       const content = data.choices?.[0]?.message?.content ?? '';
       return {
@@ -217,13 +216,6 @@ export class OpenAIProvider implements LLMProvider {
         model: data.model ?? model,
         provider: 'openai',
         latencyMs: Math.round(performance.now() - startTime),
-        usage: data.usage
-          ? {
-              promptTokens: data.usage.prompt_tokens ?? 0,
-              completionTokens: data.usage.completion_tokens ?? 0,
-              totalTokens: data.usage.total_tokens ?? 0,
-            }
-          : undefined,
       };
     } finally {
       clearTimeout(timer);

@@ -67,8 +67,8 @@ function Control({ label, value, min, max, step, show, help, save }: ControlProp
 export function Controls({ equity }: { equity: number }) {
   const { t } = useI18n();
   const { live } = useApp();
-  const config = live?.marketAgent?.config;
-  if (!config) return null;
+  if (!live) return null;
+  const config = live.settings;
   const sizePct = Math.round(config.positionSizePct * 100);
   const limitPct = Math.round(config.maxPortionPct * 100);
   const sizeOf = (percent: number) => Math.max(MIN_ORDER, (equity * percent) / 100);
@@ -82,7 +82,7 @@ export function Controls({ equity }: { equity: number }) {
         step={1}
         show={(n) => t('controlPeriodValue', { n })}
         help={() => t('controlPeriodHelp')}
-        save={api.setPeriod}
+        save={(cyclePeriodMinutes) => api.set({ cyclePeriodMinutes })}
       />
       <Control
         label={t('controlSize')}
@@ -92,7 +92,7 @@ export function Controls({ equity }: { equity: number }) {
         step={1}
         show={(n) => roundUsd(sizeOf(n))}
         help={(n) => t((equity * n) / 100 < MIN_ORDER ? 'controlSizeMin' : 'controlSizeHelp', { pct: `${n}%` })}
-        save={(n) => api.setSize(n / 100)}
+        save={(n) => api.set({ positionSizePct: n / 100 })}
       />
       <Control
         label={<Term word="controlLeverage" />}
@@ -102,7 +102,7 @@ export function Controls({ equity }: { equity: number }) {
         step={1}
         show={(n) => `${n}×`}
         help={(n) => t('controlLeverageHelp', { money: roundUsd(sizeOf(sizePct) / n) })}
-        save={api.setLeverage}
+        save={(leverage) => api.set({ leverage })}
       />
       <Control
         label={t('controlLimit')}
@@ -112,7 +112,7 @@ export function Controls({ equity }: { equity: number }) {
         step={5}
         show={(n) => roundUsd((equity * n) / 100)}
         help={(n) => t('controlLimitHelp', { pct: pct(n / 100) })}
-        save={(n) => api.setLimit(n / 100)}
+        save={(n) => api.set({ maxPortionPct: n / 100 })}
       />
     </div>
   );

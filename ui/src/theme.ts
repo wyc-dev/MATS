@@ -2,7 +2,7 @@
 
 import { useSyncExternalStore } from 'react';
 
-export type Theme = 'dark' | 'light';
+type Theme = 'dark' | 'light';
 
 const listeners = new Set<() => void>();
 const read = (): Theme => (document.documentElement.dataset['theme'] === 'light' ? 'light' : 'dark');

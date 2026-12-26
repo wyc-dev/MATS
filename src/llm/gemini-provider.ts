@@ -18,7 +18,7 @@ const DEFAULT_MODEL = 'gemini-3.8-flash';
 const MODEL_CACHE_TTL_MS = 10 * 60_000;
 
 /** Shown until a key gives us the live list. */
-export const GEMINI_CURATED_MODELS: readonly ProviderModelInfo[] = [
+const GEMINI_CURATED_MODELS: readonly ProviderModelInfo[] = [
   { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', provider: 'gemini', category: 'default' },
   { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', provider: 'gemini', category: 'fast' },
   { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon', provider: 'gemini', category: 'strong' },
@@ -186,7 +186,7 @@ export class GeminiProvider implements LLMProvider {
 
       const data = (await res.json()) as {
         candidates?: Array<{ finishReason?: string; content?: { parts?: Array<{ text?: string }> } }>;
-        usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number };
+        modelVersion?: string;
       };
       const content = (data.candidates?.[0]?.content?.parts ?? [])
         .map((p) => (typeof p.text === 'string' ? p.text : ''))
@@ -197,16 +197,9 @@ export class GeminiProvider implements LLMProvider {
       }
       return {
         content,
-        model,
+        model: data.modelVersion ?? model,
         provider: 'gemini',
         latencyMs: Math.round(performance.now() - startTime),
-        usage: data.usageMetadata
-          ? {
-              promptTokens: data.usageMetadata.promptTokenCount ?? 0,
-              completionTokens: data.usageMetadata.candidatesTokenCount ?? 0,
-              totalTokens: data.usageMetadata.totalTokenCount ?? 0,
-            }
-          : undefined,
       };
     } finally {
       clearTimeout(timer);

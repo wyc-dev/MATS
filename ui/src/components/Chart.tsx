@@ -7,7 +7,7 @@ import { useI18n, type TextKey } from '../i18n';
 import type { Candle, Position } from '../types';
 import { Button, Segmented } from './ui';
 
-const INTERVALS = ['5m', '1h', '4h', '1d', '1w'] as const;
+const INTERVALS = ['5m', '1h', '4h', '1d'] as const;
 type Interval = (typeof INTERVALS)[number];
 
 const HEIGHT = 300;
@@ -111,7 +111,7 @@ export function Chart({ symbol, name, last, position }: ChartProps) {
   const [axisTime, fullTime] = useMemo(() => {
     const day: Intl.DateTimeFormatOptions = { month: 'numeric', day: 'numeric' };
     const clock: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit', hour12: false };
-    const long = interval === '1d' || interval === '1w';
+    const long = interval === '1d';
     return [
       new Intl.DateTimeFormat(locale, long ? { year: '2-digit', month: 'numeric', day: 'numeric' } : interval === '5m' ? clock : { ...day, ...clock }),
       new Intl.DateTimeFormat(locale, long ? { year: 'numeric', month: 'short', day: 'numeric' } : { ...day, ...clock }),
@@ -184,7 +184,7 @@ export function Chart({ symbol, name, last, position }: ChartProps) {
             {ticks(bottom, top).map((value) => (
               <g key={value}>
                 <line className="grid" x1={0} x2={plotWidth} y1={y(value)} y2={y(value)} />
-                {Math.abs(y(value) - y(end.close)) > 14 && (
+                {Math.abs(y(value) - y(end.close)) > 18 && (
                   <text className="axis" x={plotWidth + 8} y={y(value)} dy="0.35em">
                     {price(value)}
                   </text>

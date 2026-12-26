@@ -1,4 +1,4 @@
-import { Bot, ChartCandlestick, ReceiptText, TrendingUp, X, type LucideIcon } from 'lucide-react';
+import { Bot, ChartCandlestick, ReceiptText, X, type LucideIcon } from 'lucide-react';
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { AccountDialog } from './components/AccountDialog';
 import { AdvancedPanel } from './components/AdvancedPanel';
@@ -6,24 +6,25 @@ import { AiDialog } from './components/AiDialog';
 import { DecisionPanel } from './components/DecisionPanel';
 import { Header } from './components/Header';
 import { HistoryPanel } from './components/HistoryPanel';
+import { ChartPanel } from './components/MarketChart';
 import { MarketPanel } from './components/MarketPanel';
 import { MoneyPanel } from './components/MoneyPanel';
 import { OpenTrades } from './components/OpenTrades';
+import { ReportsPanel } from './components/ReportsPanel';
 import { ResultsPanel } from './components/ResultsPanel';
+import { RiskPanel } from './components/RiskPanel';
 import { OffDialog, SettingsDialog, TokenDialog } from './components/SettingsDialog';
 import { StatusHero } from './components/StatusHero';
 import { TeamPanel } from './components/TeamPanel';
 import { TellAI } from './components/TellAI';
-import { TrendPanel } from './components/TrendPanel';
-import { WayPanel } from './components/WayPanel';
 import { useI18n, type TextKey } from './i18n';
 import { useApp } from './state';
 
 type Tab = 'trade' | 'ai' | 'results';
 
-const tabsOf = (slow: boolean): ReadonlyArray<{ tab: Tab; text: TextKey; icon: LucideIcon }> => [
+const TABS: ReadonlyArray<{ tab: Tab; text: TextKey; icon: LucideIcon }> = [
   { tab: 'trade', text: 'tabTrade', icon: ChartCandlestick },
-  slow ? { tab: 'ai', text: 'tabTrend', icon: TrendingUp } : { tab: 'ai', text: 'tabAi', icon: Bot },
+  { tab: 'ai', text: 'tabAi', icon: Bot },
   { tab: 'results', text: 'tabResults', icon: ReceiptText },
 ];
 
@@ -37,42 +38,44 @@ const useWide = () =>
     () => wide.matches,
   );
 
-/** Two columns, as before: left what you set, right what comes of it. */
-function Desktop({ slow }: { slow: boolean }) {
+/** Left what you set, right what comes of it; below, over the whole width, the nine who do it. */
+function Desktop() {
   return (
-    <div className="columns">
-      <div className="column">
-        <MoneyPanel />
-        <WayPanel />
-        <MarketPanel />
-        {!slow && <TellAI />}
+    <>
+      <div className="columns">
+        <div className="column">
+          <MoneyPanel />
+          <RiskPanel />
+          <MarketPanel />
+        </div>
+        <div className="column">
+          <OpenTrades />
+          <ChartPanel />
+          <DecisionPanel />
+          <TellAI />
+          <ResultsPanel />
+          <ReportsPanel />
+          <HistoryPanel />
+        </div>
       </div>
-      <div className="column">
-        <OpenTrades />
-        {slow ? <TrendPanel /> : <DecisionPanel />}
-        {!slow && <TeamPanel />}
-        <ResultsPanel />
-        <HistoryPanel />
-        <AdvancedPanel />
-      </div>
-    </div>
+      <TeamPanel />
+      <AdvancedPanel />
+    </>
   );
 }
 
-function Phone({ slow, tab, onTab }: { slow: boolean; tab: Tab; onTab: (tab: Tab) => void }) {
+function Phone({ tab, onTab }: { tab: Tab; onTab: (tab: Tab) => void }) {
   const { t } = useI18n();
   const pages: Record<Tab, ReactNode> = {
     trade: (
       <>
         <MoneyPanel />
         <OpenTrades />
-        <WayPanel />
-        <MarketPanel />
+        <RiskPanel />
+        <MarketPanel chart />
       </>
     ),
-    ai: slow ? (
-      <TrendPanel />
-    ) : (
+    ai: (
       <>
         <DecisionPanel />
         <TellAI />
@@ -82,22 +85,22 @@ function Phone({ slow, tab, onTab }: { slow: boolean; tab: Tab; onTab: (tab: Tab
     results: (
       <>
         <ResultsPanel />
+        <ReportsPanel />
         <HistoryPanel />
         <AdvancedPanel />
       </>
     ),
   };
-  const tabs = tabsOf(slow);
   return (
     <>
-      {tabs.map(({ tab: id }) => (
+      {TABS.map(({ tab: id }) => (
         // Hidden, not removed: what someone typed stays.
         <div key={id} className="column" hidden={id !== tab}>
           {pages[id]}
         </div>
       ))}
       <nav className="tabbar">
-        {tabs.map(({ tab: id, text, icon: Icon }) => (
+        {TABS.map(({ tab: id, text, icon: Icon }) => (
           <button key={id} type="button" aria-current={id === tab ? 'page' : undefined} onClick={() => onTab(id)}>
             <Icon size={20} aria-hidden />
             {t(text)}
@@ -127,11 +130,10 @@ function Notices() {
 
 export function App() {
   const { t } = useI18n();
-  const { dialog, stage, way, live } = useApp();
+  const { dialog, stage, live, positions } = useApp();
   const isWide = useWide();
   const [tab, setTab] = useState<Tab>('trade');
   const [scrollToMarkets, setScrollToMarkets] = useState(false);
-  const [browsing, setBrowsing] = useState(false);
   const setup = stage === 'setup';
 
   // The market list may first have to become visible, so the page scrolls after the change.
@@ -145,7 +147,6 @@ export function App() {
   }, [scrollToMarkets]);
 
   const pickMarket = () => {
-    setBrowsing(true);
     setTab('trade');
     setScrollToMarkets(true);
   };
@@ -159,9 +160,9 @@ export function App() {
       <Header />
       <main className={`page ${setup ? 'page-setup' : ''} ${stage === 'offline' && live ? 'page-stale' : ''}`}>
         <StatusHero onPickMarket={pickMarket} />
-        {/* Before the first start there is one thing to do, so nothing else is on the page. */}
-        {live && setup && browsing && <MarketPanel />}
-        {live && !setup && (isWide ? <Desktop slow={way === 'trend'} /> : <Phone slow={way === 'trend'} tab={tab} onTab={goTo} />)}
+        {/* Before the first start there is one thing to do. Only money that is already at work shows below it. */}
+        {setup && positions.length > 0 && <OpenTrades />}
+        {live && !setup && (isWide ? <Desktop /> : <Phone tab={tab} onTab={goTo} />)}
         <footer className="foot muted">{t('footer')}</footer>
       </main>
       {dialog === 'ai' && <AiDialog />}

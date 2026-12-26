@@ -3,7 +3,12 @@
 
 import winston from 'winston';
 import { config } from '../config/index.ts';
-import type { LogContext } from '../types/index.ts';
+
+/** Which part of MATS writes, and about which market. */
+interface LogContext {
+  phase: string;
+  symbol?: string;
+}
 
 const { combine, timestamp, printf, colorize, errors, json } = winston.format;
 
@@ -15,7 +20,7 @@ const devFormat = combine(
   printf(({ timestamp, level, message, context, stack, ...rest }) => {
     const ctx = context as LogContext | undefined;
     const ctxStr = ctx
-      ? ` [${[ctx.agent, ctx.phase, ctx.symbol].filter(Boolean).join('|')}]`
+      ? ` [${[ctx.phase, ctx.symbol].filter(Boolean).join('|')}]`
       : '';
     const restStr = Object.keys(rest).length ? ` ${JSON.stringify(rest)}` : '';
     return `${timestamp} ${level}${ctxStr} ${message}${restStr}`;
@@ -29,6 +34,14 @@ const prodFormat = combine(
   json()
 );
 
+let running = false;
+/**
+ * From now on an unexpected error is written down and MATS goes on: open trades
+ * need it. Before that, an error ends the program, so that `npm start` can start
+ * it again and take back an upgrade that is the cause.
+ */
+export const keepGoing = () => void (running = true);
+
 const logger = winston.createLogger({
   level: config.system.logLevel,
   format: config.system.isProduction ? prodFormat : devFormat,
@@ -38,7 +51,7 @@ const logger = winston.createLogger({
       handleRejections: true,
     }),
   ],
-  exitOnError: false,
+  exitOnError: () => !running,
 });
 
 // File transport in production

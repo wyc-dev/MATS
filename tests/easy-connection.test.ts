@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { Settings } from '../src/config/settings.ts';
 import { AccountDesk } from '../src/trading/account-desk.ts';
 import { addressOfPrivateKey } from '../src/trading/hyperliquid-account.ts';
 import { readRealResult, RealMoneyGuard, type RealResult } from '../src/trading/real-money-guard.ts';
@@ -23,15 +24,15 @@ function hyperliquid(accounts: string[]) {
     sent.push(body);
     const answer = (value: unknown) => new Response(JSON.stringify(value));
     if (String(url).endsWith('/exchange')) {
-      const end = Number(/valid_until (\d+)$/.exec(body.action.agentName)?.[1]);
-      agents.set(body.action.agentAddress, { account: signer, validUntil: end });
+      const end = Number(/valid_until (\d+)$/.exec(body['action'].agentName)?.[1]);
+      agents.set(body['action'].agentAddress, { account: signer, validUntil: end });
       return answer({ status: 'ok', response: { type: 'default' } });
     }
-    if (body.type === 'userRole') {
-      const agent = agents.get(body.user);
-      return answer(agent ? { role: 'agent', data: { user: agent.account } } : { role: accounts.includes(body.user) ? 'user' : 'missing' });
+    if (body['type'] === 'userRole') {
+      const agent = agents.get(body['user']);
+      return answer(agent ? { role: 'agent', data: { user: agent.account } } : { role: accounts.includes(body['user']) ? 'user' : 'missing' });
     }
-    if (body.type === 'extraAgents') return answer([...agents].filter(([, a]) => a.account === body.user).map(([address, a]) => ({ name: 'MATS', address, validUntil: a.validUntil })));
+    if (body['type'] === 'extraAgents') return answer([...agents].filter(([, a]) => a.account === body['user']).map(([address, a]) => ({ name: 'MATS', address, validUntil: a.validUntil })));
     return answer({});
   }) as typeof fetch;
   return {
@@ -54,9 +55,10 @@ function desk(accounts = [ACCOUNT], account = { walletAddress: '', privateKey: '
     setHyperliquidAccount: (walletAddress: string, privateKey: string) => (account = { walletAddress, privateKey }),
     getTradeMode: () => mode,
     hasRealTrades: () => trades,
-    getEngineForExchange: () => ({ getBalance: async () => ({ total: 123 }) }),
+    engine: { getBalance: async () => ({ total: 123 }) },
+    lastBalance: null,
   };
-  const view = new AccountDesk(manager as never, () => null, exchange.fetchImpl, (values) => Object.assign(saved, values), async () => undefined);
+  const view = new AccountDesk(manager, exchange.fetchImpl, (values) => Object.assign(saved, values), async () => undefined);
   return { ...exchange, desk: view, saved, setMode: (m: 'paper' | 'real') => (mode = m), setTrades: (open: boolean) => (trades = open) };
 }
 
@@ -66,18 +68,18 @@ describe('connecting Hyperliquid with one signature', () => {
     const offer = await t.desk.beginWallet(ACCOUNT, '0xa4b1');
     if (!offer.success) throw new Error('no offer');
     expect(offer.typedData.domain).toMatchObject({ name: 'HyperliquidSignTransaction', chainId: 42161 });
-    expect(offer.typedData.message.agentName).toMatch(/^MATS valid_until \d{13}$/);
+    expect(offer.typedData.message['agentName']).toMatch(/^MATS valid_until \d{13}$/);
     expect(t.saved).toEqual({});
     const done = await t.desk.finishWallet(SIGNATURE);
     expect(done).toMatchObject({ success: true, account: { state: 'ready', address: ACCOUNT, isApiWallet: true, equity: 123 } });
     if (!done.success) throw new Error('not connected');
     expect(done.account.validUntil! - Date.now()).toBeGreaterThan(178 * 86_400_000);
-    expect(t.saved.HYPERLIQUID_WALLET_ADDRESS).toBe(ACCOUNT);
-    expect(addressOfPrivateKey(t.saved.HYPERLIQUID_PRIVATE_KEY!)).toBe(offer.typedData.message.agentAddress);
+    expect(t.saved['HYPERLIQUID_WALLET_ADDRESS']).toBe(ACCOUNT);
+    expect(addressOfPrivateKey(t.saved['HYPERLIQUID_PRIVATE_KEY']!)).toBe(offer.typedData.message['agentAddress']);
     // The key itself is never sent anywhere, and the page never sees it.
-    const key = t.saved.HYPERLIQUID_PRIVATE_KEY!.slice(2);
+    const key = t.saved['HYPERLIQUID_PRIVATE_KEY']!.slice(2);
     expect(JSON.stringify([t.sent, offer, done])).not.toContain(key);
-    expect(t.sent.find((b) => b.action)!.signature).toEqual({ r: `0x${'11'.repeat(32)}`, s: `0x${'22'.repeat(32)}`, v: 27 });
+    expect(t.sent.find((b) => b['action'])!['signature']).toEqual({ r: `0x${'11'.repeat(32)}`, s: `0x${'22'.repeat(32)}`, v: 27 });
   });
 
   it('says what is wrong: no deposit yet, no answer, no offer, not an address', async () => {
@@ -139,7 +141,7 @@ describe('connecting Hyperliquid with one signature', () => {
     expect(await t.desk.finishWallet(SIGNATURE)).toMatchObject({ success: false, code: 'other_account' });
     t.signWith(ACCOUNT);
     await t.desk.beginWallet(ACCOUNT, '0x1');
-    t.setDown((body) => body.type === 'userRole');
+    t.setDown((body) => body['type'] === 'userRole');
     expect(await t.desk.finishWallet(SIGNATURE)).toMatchObject({ success: false, code: 'unreachable' });
     expect(t.saved).toEqual(before);
     expect(t.desk.get()).toMatchObject({ state: 'ready', address: ACCOUNT });
@@ -152,10 +154,10 @@ describe('connecting Hyperliquid with one signature', () => {
     t.setMode('real');
     expect(await t.desk.beginWallet(OTHER, '0x1')).toMatchObject({ code: 'real_mode' });
     expect(await t.desk.remove()).toMatchObject({ code: 'real_mode' });
-    const before = t.saved.HYPERLIQUID_PRIVATE_KEY;
+    const before = t.saved['HYPERLIQUID_PRIVATE_KEY'];
     expect(await t.desk.beginWallet(ACCOUNT, '0x1')).toMatchObject({ success: true });
     expect(await t.desk.finishWallet(SIGNATURE)).toMatchObject({ success: true });
-    expect(t.saved.HYPERLIQUID_PRIVATE_KEY).not.toBe(before);
+    expect(t.saved['HYPERLIQUID_PRIVATE_KEY']).not.toBe(before);
     t.setMode('paper');
     // A real trade that is still open would lose the one who looks after it.
     t.setTrades(true);
@@ -236,29 +238,44 @@ describe('the loss limit for real money', () => {
   });
 });
 
-describe('how MATS trades', () => {
-  it('remembers the way and the level, and forgets the level when an amount is set by hand', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'way-'));
-    vi.stubEnv('MATS_DATA_DIR', dir);
-    const fresh = async () => {
-      vi.resetModules();
-      const { MarketAgent } = await import('../src/market-agent/index.ts');
-      return new MarketAgent();
-    };
-    try {
-      const first = await fresh();
-      expect(first.getConfig()).toMatchObject({ risk: 'balanced', leverage: 3 });
-      first.setWay('trend');
-      first.setRisk('calm');
-      const second = await fresh();
-      expect(second.getWay()).toBe('trend');
-      expect(second.getConfig()).toMatchObject({ risk: 'calm', positionSizePct: 0.05, leverage: 2, maxPortionPct: 0.2 });
-      expect(second.getTrendBoldness()).toBe(0.5);
-      second.setLeverage(4);
-      expect((await fresh()).getConfig()).toMatchObject({ risk: undefined, leverage: 4, positionSizePct: 0.05 });
-    } finally {
-      vi.unstubAllEnvs();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+describe('how careful MATS is', () => {
+  it('remembers the level, and forgets it when an amount is set by hand', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'risk-')), 'choices.json');
+    const first = new Settings(file);
+    expect(first.get()).toMatchObject({ risk: 'balanced', leverage: 3, tradeMode: 'paper', dailyReport: false, autoUpgrade: false });
+    first.setRisk('calm');
+    const second = new Settings(file);
+    expect(second.get()).toMatchObject({ risk: 'calm', positionSizePct: 0.1, leverage: 2, maxPortionPct: 0.2 });
+    second.setLeverage(4);
+    const third = new Settings(file).get();
+    expect(third).toMatchObject({ leverage: 4, positionSizePct: 0.1 });
+    expect(third.risk).toBeUndefined();
+  });
+
+  it('never makes the trades of an owner larger because an update gives a level other amounts', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'risk-')), 'choices.json');
+    // "Balanced" as it was in version 2.1.
+    const before = { tradeMode: 'real', risk: 'balanced', positionSizePct: 0.1, leverage: 3, maxPortionPct: 0.3 };
+    fs.writeFileSync(file, JSON.stringify(before));
+    const settings = new Settings(file);
+    expect(settings.get()).toMatchObject({ positionSizePct: 0.1, leverage: 3, maxPortionPct: 0.3 });
+    expect(settings.get().risk).toBeUndefined();
+    settings.setRisk('balanced');
+    expect(new Settings(file).get()).toMatchObject({ risk: 'balanced', positionSizePct: 0.2 });
+  });
+
+  it('makes something usable of whatever an older version has left behind', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'risk-')), 'choices.json');
+    fs.writeFileSync(file, JSON.stringify({ tradeMode: 'other', tradingMarkets: ['BTC', 'BTC', 7, ''], leverage: 99, cyclePeriodMinutes: null, positionSizePct: 'x', exchange: 'hyperliquid' }));
+    expect(new Settings(file).get()).toEqual({
+      tradeMode: 'paper', tradingMarkets: ['BTC'], positionSizePct: 0.2, maxPortionPct: 0.3, leverage: 10, cyclePeriodMinutes: 5, language: 'en', dailyReport: false, autoUpgrade: false,
+    });
+    fs.writeFileSync(file, 'broken');
+    expect(new Settings(file).get().risk).toBe('balanced');
+    // One trade is never larger than everything together.
+    const settings = new Settings(file);
+    settings.setMaxPortion(0.2);
+    settings.setSize(0.5);
+    expect(settings.get()).toMatchObject({ maxPortionPct: 0.2, positionSizePct: 0.2 });
   });
 });

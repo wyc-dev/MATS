@@ -17,6 +17,7 @@ COPY --from=build /app/package.json /app/tsconfig.json ./
 COPY --from=build /app/node_modules node_modules
 COPY --from=build /app/src src
 COPY --from=build /app/ui/dist ui/dist
+COPY --from=build /app/TEAM.md ./
 EXPOSE 3456
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s \
   CMD node -e "fetch('http://localhost:3456/api/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"

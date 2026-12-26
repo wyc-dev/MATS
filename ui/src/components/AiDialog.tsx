@@ -1,103 +1,15 @@
 import { ExternalLink } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { api, ApiError } from '../api';
 import { useI18n } from '../i18n';
 import { isLost } from '../plain';
 import { useApp } from '../state';
-import type { LoginState, ModelInfo, ProviderId, ProviderStatus, TestReply } from '../types';
+import type { ProviderId, ProviderStatus, TestReply } from '../types';
+import { Account, accountOf, LoginTrouble, ModelChoice, SIGN_IN, SigningIn, useLogin, WITH_KEY } from './ConnectAi';
 import { Badge, Button, Dialog, Elapsed, Fold, OutLink, useBusy, type Tone } from './ui';
-
-const SIGN_IN: readonly ProviderId[] = ['antigravity', 'codex', 'claude-code', 'ollama'];
-const WITH_KEY: readonly ProviderId[] = ['openai', 'anthropic', 'gemini'];
 
 const toneOf = (p: ProviderStatus): Tone =>
   p.state === 'ready' ? 'good' : p.state === 'key_rejected' || p.state === 'no_model' ? 'bad' : p.state === 'unknown' ? 'warn' : 'neutral';
-
-const isActive = (login: LoginState | null) => login?.phase === 'installing' || login?.phase === 'starting' || login?.phase === 'waiting';
-
-/** Starts the AI's own sign-in on the computer that runs MATS (and its installer before, if need be) and follows it to the end. */
-function useLogin(id: ProviderId, onDone: () => void) {
-  const { why } = useI18n();
-  const [login, setLogin] = useState<LoginState | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [cancelled, setCancelled] = useState(false);
-  const done = useRef(onDone);
-  done.current = onDone;
-  const active = isActive(login);
-
-  // A sign-in that was started before this window opened goes on here.
-  useEffect(() => {
-    void api.login(id).then((l) => isActive(l) && setLogin(l), () => undefined);
-  }, [id]);
-
-  useEffect(() => {
-    if (!active) return;
-    const timer = window.setInterval(() => {
-      void api.login(id).then((next) => {
-        setLogin(next);
-        if (next?.phase === 'done') done.current();
-      }, () => undefined);
-    }, 2_000);
-    return () => window.clearInterval(timer);
-  }, [id, active]);
-
-  const start = useCallback(() => {
-    setError(null);
-    setCancelled(false);
-    api.startLogin(id).then(setLogin, (err: unknown) => setError(why(err)));
-  }, [id, why]);
-  const cancel = useCallback(() => {
-    setLogin(null);
-    setCancelled(true);
-    api.cancelLogin(id).catch(() => undefined);
-  }, [id]);
-  return { login, active, error, cancelled, start, cancel };
-}
-
-function SigningIn({ id, login, onCancel }: { id: ProviderId; login: LoginState; onCancel: () => void }) {
-  const { t, why } = useI18n();
-  const { notify } = useApp();
-  const [code, setCode] = useState('');
-  const send = (e: FormEvent) => {
-    e.preventDefault();
-    api.sendLoginCode(id, code.trim()).then(
-      () => setCode(''),
-      (err: unknown) => notify(why(err), true),
-    );
-  };
-  const installing = login.phase === 'installing';
-  return (
-    <div className="signing">
-      <p>{t(installing ? 'installingText' : 'loginOpened')}</p>
-      {login.url && (
-        <p>
-          <OutLink href={login.url}>
-            {t('loginLink')} <ExternalLink size={14} aria-hidden />
-          </OutLink>
-        </p>
-      )}
-      {login.acceptsCode && !installing && (
-        <form className="field-row" onSubmit={send}>
-          <label className="field">
-            <span>{t('loginCode')}</span>
-            <input value={code} autoComplete="off" spellCheck={false} onChange={(e) => setCode(e.target.value)} />
-          </label>
-          <Button type="submit" disabled={!code.trim()}>
-            {t('tellSend')}
-          </Button>
-        </form>
-      )}
-      <div className="row">
-        <span className="muted">
-          <Elapsed since={login.startedAt}>{(time) => t(installing ? 'installing' : 'loginWaiting', { time })}</Elapsed>
-        </span>
-        <Button small kind="quiet" onClick={onCancel}>
-          {t('cancel')}
-        </Button>
-      </div>
-    </div>
-  );
-}
 
 function KeyForm({ provider, onSaved }: { provider: ProviderStatus; onSaved: (now: ProviderStatus, removed: boolean) => void }) {
   const { t, why } = useI18n();
@@ -158,37 +70,6 @@ function KeyForm({ provider, onSaved }: { provider: ProviderStatus; onSaved: (no
   );
 }
 
-function ModelChoice({ id }: { id: ProviderId }) {
-  const { t, why } = useI18n();
-  const { ai, provider, refreshAi, notify } = useApp();
-  const [models, setModels] = useState<ModelInfo[] | null>(null);
-  useEffect(() => {
-    void api.models(id).then(setModels, () => setModels([]));
-  }, [id]);
-  const now = ai?.defaultProvider === id ? ai.defaultModel : (provider?.defaultModel ?? '');
-  const choose = (model: string) =>
-    api.chooseProvider(id, model).then(
-      () => void refreshAi().then(() => notify(t('saved'))),
-      (err: unknown) => notify(why(err), true),
-    );
-  const speed = (m: ModelInfo) => (m.category === 'fast' ? ` · ${t('modelFast')}` : m.category === 'strong' ? ` · ${t('modelStrong')}` : '');
-  return (
-    <label className="field">
-      <span>{t('model')}</span>
-      <select value={now} disabled={!models} onChange={(e) => void choose(e.target.value)}>
-        {!models?.some((m) => m.id === now) && <option value={now}>{now}</option>}
-        {models?.map((m) => (
-          <option key={m.id} value={m.id}>
-            {m.label}
-            {speed(m)}
-          </option>
-        ))}
-      </select>
-      <span className="muted">{t('modelNote')}</span>
-    </label>
-  );
-}
-
 function Provider({ provider }: { provider: ProviderStatus }) {
   const { t, span, why } = useI18n();
   const { ai, provider: inUse, refreshAi, notify } = useApp();
@@ -200,8 +81,7 @@ function Provider({ provider }: { provider: ProviderStatus }) {
   const name = t(`ai_${id}`);
   const ready = provider.state === 'ready';
   const used = Boolean(ai?.chosenByUser) && ai?.defaultProvider === id;
-  // The programs answer in English sentences; whose account it is says enough.
-  const account = provider.accountLabel?.match(/[\w.+-]+@[\w-]+(\.[\w-]+)+/)?.[0];
+  const account = accountOf(provider);
 
   const use = async () => {
     try {
@@ -316,28 +196,20 @@ function Provider({ provider }: { provider: ProviderStatus }) {
           {used && ready && <Badge tone="accent">{t('inUse')}</Badge>}
         </div>
       </div>
-      {ready && account && <p className="muted provider-account">{account}</p>}
+      {ready && account && (
+        <p className="muted provider-account">
+          <Account address={account} />
+        </p>
+      )}
       {provider.state === 'not_installed' && !signIn.active && <p>{t(provider.canInstall ? 'installText' : 'installFirst')}</p>}
       {provider.state === 'offline' && id === 'ollama' && <p>{t('offlineOllama')}</p>}
       {provider.state === 'unknown' && provider.detail && <p className="muted mono">{provider.detail}</p>}
 
       {signIn.login && signIn.active && <SigningIn id={id} login={signIn.login} onCancel={signIn.cancel} />}
-      {!ready && (signIn.error || signIn.login?.phase === 'failed' || signIn.login?.phase === 'timed_out') && (
-        <p className="note note-bad" role="alert">
-          {signIn.login?.step === 'install' ? (
-            <>
-              {t('installFailed')} {provider.helpUrl && <OutLink href={provider.helpUrl}>{t('install')}</OutLink>}
-            </>
-          ) : (
-            t(signIn.login?.phase === 'timed_out' ? 'loginTimeout' : 'loginFailed')
-          )}
-          {(signIn.error ?? signIn.login?.message) && <span className="mono">{signIn.error ?? signIn.login?.message}</span>}
-        </p>
-      )}
-
+      {!ready && <LoginTrouble provider={provider} signIn={signIn} />}
       {!ready && signIn.cancelled && <p className="muted" role="status">{t('loginCancelled')}</p>}
 
-      {used && (ready || provider.state === 'no_model') && <ModelChoice id={id} />}
+      {used && (ready || provider.state === 'no_model') && <ModelChoice id={id} note={t('modelNote')} />}
       {provider.authKind === 'api_key' && (keyOpen || provider.maskedHint) && <KeyForm provider={provider} onSaved={(now, removed) => void keySaved(now, removed)} />}
 
       {testing !== null && (

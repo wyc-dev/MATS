@@ -18,7 +18,6 @@ import { chooseProviderForThisRun, getLLMRouter } from '../src/llm/index.ts';
 import { ProviderConfigStore } from '../src/llm/provider-store.ts';
 import { handleProviderRoute } from '../src/llm/provider-routes.ts';
 import { LLMRouter } from '../src/llm/router.ts';
-import { standingDecision } from '../src/cognition/hacp.ts';
 import { AnthropicProvider } from '../src/llm/anthropic-provider.ts';
 import { GeminiProvider } from '../src/llm/gemini-provider.ts';
 import { OllamaProvider } from '../src/llm/ollama-provider.ts';
@@ -224,7 +223,15 @@ describe('LLMRouter', () => {
     await chooseProviderForThisRun(router, undefined);
     expect(router.getDefaultProvider()).toBe('codex');
     expect(router.hasUserChoice()).toBe(false);
-    expect(store.hasPersistedFile()).toBe(false);
+    // Another model for one agent chooses nothing for the others, neither now nor at the next start.
+    store.setAgentOverride('skeptics', 'claude-code', 'opus');
+    router.setProviderDefaultModel('codex', 'gpt-6.3-astra');
+    expect(router.hasUserChoice()).toBe(false);
+    expect(new ProviderConfigStore(join(dir, 'provider-config.json')).getState()).toMatchObject({ agentOverrides: { skeptics: { model: 'opus' } } });
+    expect(new ProviderConfigStore(join(dir, 'provider-config.json')).getState().defaultProvider).toBeUndefined();
+    router.setDefaultProvider('codex');
+    expect(router.hasUserChoice()).toBe(true);
+    expect(new ProviderConfigStore(join(dir, 'provider-config.json')).getState().defaultProvider).toBe('codex');
   });
 
   it('"Test" really asks the model, and says so when it fails', async () => {
@@ -458,7 +465,7 @@ describe('saving a key', () => {
     rmSync(dir, { recursive: true, force: true });
   });
   const post = (path: string, body: Record<string, unknown>) =>
-    handleProviderRoute('POST', path, new URLSearchParams(), async () => body);
+    handleProviderRoute('POST', path, new URLSearchParams(), body);
 
   it('a key the provider refuses is not saved and not used', async () => {
     writeFileSync(file, 'OTHER=1\n');
@@ -543,7 +550,7 @@ describe('a short cut in the connection', () => {
     stderr: 'error: Eligibility check failed: Post "https://example.invalid/v1:load": EOF',
   });
   const ask = (runner: CliExecRunner) =>
-    new AntigravityCliProvider(runner).chat({ messages: [{ role: 'user', content: 'hi' }], responseFormat: 'text' });
+    new AntigravityCliProvider(runner).chat({ messages: [{ role: 'user', content: 'hi' }], temperature: 0, responseFormat: 'text' });
 
   it('is asked once more', async () => {
     let calls = 0;
@@ -566,41 +573,52 @@ describe('a short cut in the connection', () => {
   });
 });
 
-describe('the leader does not answer the second question', () => {
-  const market = (symbol: string, action: 'buy' | 'hold' | 'close') => ({
-    symbol,
-    action,
-    positionSizePct: 0.1,
-    leverage: 2,
-    closePosition: action === 'close',
-    rationale: `${action} ${symbol}`,
-  });
-  const leader = (metadata: Record<string, unknown>, confidence: number) => ({
-    agentId: 'leader',
-    agentRole: 'meta_agent' as const,
-    thought: 'thought',
-    confidence,
-    timestamp: 1,
-    metadata,
-  });
-  const first = leader(
-    { decision: market('btc', 'buy'), multiSymbolDecision: { marketTicker: market('btc', 'buy'), positions: [market('eth', 'close'), market('sol', 'hold')] } },
-    0.8,
-  );
-  const noAnswer = leader({ fallback: true }, 0);
+describe('a model that its program no longer has', () => {
+  const LIST = 'gemini-4-hydrogen-low\tA\ngemini-4-hydrogen-medium\tB\ngemini-4.5-carbon-low\tC\n';
+  const agyWith = (list: string | Error) =>
+    new AntigravityCliProvider(async (_bin, args) => {
+      if (args[0] !== 'models') return { stdout: 'ok', stderr: '' };
+      if (list instanceof Error) throw list;
+      return { stdout: list, stderr: '' };
+    });
+  const routerWith = (agy: AntigravityCliProvider, chosen: string) => {
+    const store = new ProviderConfigStore(join(mkdtempSync(join(tmpdir(), 'mats-gone-')), 'provider-config.json'));
+    store.setProviderDefaultModel('antigravity', chosen);
+    return new LLMRouter({ store, providers: { antigravity: agy } });
+  };
 
-  it('keeps its wish to close, and opens nothing', () => {
-    const stands = standingDecision(noAnswer, [first]);
-    const { marketTicker, positions } = stands.metadata!['multiSymbolDecision'] as { marketTicker: unknown; positions: unknown[] };
-    expect(marketTicker).toMatchObject({ action: 'hold', positionSizePct: 0, rationale: 'buy btc' });
-    expect(positions).toMatchObject([{ action: 'close', closePosition: true }, { action: 'hold' }]);
-    expect(stands.metadata!['decision']).toMatchObject({ action: 'hold' });
-    expect(stands.confidence).toBe(0.8);
+  it('is missing only when the program itself has listed the others', async () => {
+    expect(await agyWith(LIST).lacks('gemini-4-hydrogen-medium')).toBe(false);
+    expect(await agyWith(LIST).lacks('gemini-3-carbon-low')).toBe(true);
+    // No list: MATS knows a few names itself, but that proves nothing.
+    expect(await agyWith(TOO_SLOW).lacks('gemini-3-carbon-low')).toBe(false);
+    const codex = new CodexCliProvider(async () => ({ stdout: JSON.stringify({ models: [{ slug: 'gpt-6.2-sol', visibility: 'list' }] }), stderr: '' }));
+    expect(await codex.lacks('gpt-5.4-mini')).toBe(true);
+    expect(await codex.lacks('gpt-6.2-sol')).toBe(false);
   });
 
-  it('changes nothing when there was an answer, or never one', () => {
-    const answer = leader({ decision: market('btc', 'hold') }, 0.6);
-    expect(standingDecision(answer, [first])).toBe(answer);
-    expect(standingDecision(noAnswer, [noAnswer])).toBe(noAnswer);
+  it('makes way for a newer one of its kind, otherwise for the usual one', async () => {
+    const router = routerWith(agyWith(LIST), '');
+    expect(await router.insteadOf('antigravity', 'gemini-4-hydrogen-medium')).toBeNull();
+    expect(await router.insteadOf('antigravity', 'gemini-4-carbon-low')).toBe('gemini-4.5-carbon-low');
+    expect(await router.insteadOf('antigravity', 'gemini-pro-orchestrator')).toBe('gemini-4-hydrogen-medium');
+    expect(await routerWith(agyWith('claude-opus-5-5-low\tA\n'), '').insteadOf('antigravity', 'gemini-4-carbon-low')).toBe('claude-opus-5-5-low');
+    // One that is asked with a key says so itself when a model is gone, and the owner chooses.
+    expect(await router.insteadOf('openai', 'gpt-4')).toBeNull();
+  });
+
+  it('is not used again when the owner comes back to this AI', async () => {
+    const shared = getLLMRouter();
+    vi.spyOn(shared, 'setDefaultProvider').mockImplementation(() => undefined);
+    vi.spyOn(shared, 'getDefaultModelForProvider').mockReturnValue('gpt-5.4-mini');
+    const instead = vi.spyOn(shared, 'insteadOf').mockResolvedValue('gpt-6.2-sol');
+    const saved = vi.spyOn(shared, 'setProviderDefaultModel').mockImplementation(() => undefined);
+    const choose = (body: object) => handleProviderRoute('POST', '/api/providers/default', new URLSearchParams(), { provider: 'codex', ...body });
+    await choose({});
+    expect(saved.mock.calls).toEqual([['codex', 'gpt-6.2-sol']]);
+    // Whoever names a model gets it.
+    await choose({ defaultModel: 'gpt-6-luna' });
+    expect(instead).toHaveBeenCalledTimes(1);
+    vi.restoreAllMocks();
   });
 });

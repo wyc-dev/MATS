@@ -6,7 +6,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-/** Every key, token and account of the user that MATS knows. A test compares this list with the source code. */
+/**
+ * Every key, token and account of the user that MATS knows. A test compares this list with the source code.
+ * Some names belong to earlier versions: they may still stand in the owner's `.env`.
+ */
 export const PRIVATE_SETTINGS: readonly string[] = [
   'HYPERLIQUID_PRIVATE_KEY',
   'HYPERLIQUID_WALLET_ADDRESS',

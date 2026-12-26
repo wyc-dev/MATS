@@ -6,11 +6,11 @@ import { useTheme } from '../theme';
 import { Badge, Button, IconButton } from './ui';
 
 /** Start or Pause. One button, always in the same place. */
-export function MainButton() {
+function MainButton() {
   const { t } = useI18n();
-  const { live, stage, way, starting, start, pause, provider, open } = useApp();
+  const { live, stage, starting, start, pause, provider, open } = useApp();
   if (!live?.everStarted || stage === 'offline' || stage === 'loading') return null;
-  if (!live.systemPaused) {
+  if (!live.paused) {
     return (
       <Button icon={Pause} busy={starting} onClick={pause}>
         {t('pause')}
@@ -18,7 +18,7 @@ export function MainButton() {
     );
   }
   return (
-    <Button kind="primary" icon={Play} busy={starting} onClick={way === 'ai' && isLost(provider) ? () => open('ai') : start}>
+    <Button kind="primary" icon={Play} busy={starting} onClick={isLost(provider) ? () => open('ai') : start}>
       {t('start')}
     </Button>
   );
@@ -26,10 +26,9 @@ export function MainButton() {
 
 function AiChip() {
   const { t } = useI18n();
-  const { ai, provider, way, live, open } = useApp();
-  // Before the first question is answered nobody has asked for an AI yet.
-  const undecided = !live?.marketAgent?.config?.way && !live?.everStarted;
-  if (way !== 'ai' || undecided || !ai || !provider) return null;
+  const { ai, provider, stage, open } = useApp();
+  // On the first screen the AI is the first step.
+  if (stage === 'setup' || !ai || !provider) return null;
   const ready = provider.state === 'ready';
   // Without a choice there is no "your AI" whose state could be told.
   const nobody = !ai.chosenByUser && isLost(provider);

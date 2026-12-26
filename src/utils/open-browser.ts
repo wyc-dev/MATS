@@ -3,8 +3,9 @@
 // Silently skipped in test/CI/headless environments or when opted out.
 
 import { execFile } from 'node:child_process';
+import { envForOthers } from '../config/child-env.ts';
 
-export interface BrowserOpenCommand {
+interface BrowserOpenCommand {
   file: string;
   args: string[];
 }
@@ -66,7 +67,7 @@ export function openBrowserUrl(
   const cmd = getBrowserOpenCommand(url, platform);
   if (!cmd) return false;
   try {
-    const child = runner(cmd.file, cmd.args, { windowsHide: true }, () => {});
+    const child = runner(cmd.file, cmd.args, { windowsHide: true, env: envForOthers() }, () => {});
     child?.unref?.();
     return true;
   } catch {

@@ -1,7 +1,12 @@
-// Turns the server's internal words into the plain ones on the screen.
+// Turns the server's words into sentences on the screen.
 
+import { nameOf } from '../../src/shared/names.ts';
+import { pctChange } from './format';
 import type { I18n, TextKey } from './i18n';
-import type { AgentThought, AuditEntry, Position, ProviderState, ProviderStatus, TradeMode, TradeRecord } from './types';
+import type { Barrier, Decision, Figures, LiveData, MarketView, Member, ProviderState, ProviderStatus, Role, Rule } from './types';
+
+export { closingWords } from '../../src/shared/closings.ts';
+export { nameOf };
 
 /** A file to double-click on a Mac or on Windows, a command elsewhere. */
 export function howToStart(t: I18n['t']): string {
@@ -9,132 +14,142 @@ export function howToStart(t: I18n['t']): string {
   return file ? t('startByFile', { file }) : t('startByCommand');
 }
 
-export type Action = 'buy' | 'sell' | 'hold' | 'close';
-
-export function toAction(action: string | undefined): Action {
-  return action === 'buy' || action === 'sell' || action === 'close' ? action : 'hold';
-}
-
-/** The team in the order it speaks. The leader comes first on the screen, because the leader decides. */
-export const TEAM = [
-  'meta_agent',
+/** The nine in the order in which the work goes through their hands. */
+export const ROLES: readonly Role[] = [
+  'market_agent',
   'fractal_momentum_sentinel',
   'onchain_whisperer',
   'rbc_sentiment_analyst',
   'news_reporter',
-  'skeptics',
   'independent_risk_auditor',
-] as const;
+  'meta_agent',
+  'skeptics',
+  'terminal_agent',
+];
+export const isMember = (role: Role): role is Member => role !== 'market_agent' && role !== 'terminal_agent';
+/** Their voices are weighed; the others decide or check. */
+export const hasVoice = (role: Role): boolean => ROLES.indexOf(role) >= 1 && ROLES.indexOf(role) <= 4;
 
-export type TeamRole = (typeof TEAM)[number];
+const FAILURES = ['signed_out', 'versions', 'quota', 'timeout', 'offline', 'too_long', 'model', 'unreadable'] as const;
 
-const FAILURES = ['signed_out', 'quota', 'timeout', 'offline', 'too_long', 'model', 'unreadable'] as const;
+/** What went wrong when the last look ended without a word of the Leader because somebody got no answer. */
+export function missingAnswer({ at, members }: LiveData['look']): string | undefined {
+  const answers = members.filter((m) => m.at >= at);
+  return answers.some((m) => m.member === 'meta_agent' && !m.failure) ? undefined : answers.find((m) => m.failure)?.failure;
+}
 
 /** Why an AI gave no answer. */
-export function whyNoAnswer(thought: AgentThought | undefined, t: I18n['t']): string {
-  const known = FAILURES.find((f) => f === thought?.metadata?.failure);
-  return known ? t(`fail_${known}`) : (thought?.metadata?.digestedReason ?? '');
+export function whyNoAnswer(failure: string | undefined, t: I18n['t']): string {
+  return t(`fail_${FAILURES.find((f) => f === failure) ?? 'other'}`);
 }
 
-const CLOSE_REASONS: Array<[RegExp, TextKey]> = [
-  [/^tp_hit$/, 'cr_target'],
-  [/^sl_tp$|stop/, 'cr_stop'],
-  [/^consensus_reversal$/, 'cr_mind'],
-  [/^consensus$/, 'cr_team'],
-  [/^manual$/, 'cr_you'],
-  [/reconciliation|exchange_closed/, 'cr_exchange'],
-  [/thesis/, 'cr_reason'],
-  [/^trend_turned$/, 'cr_trend'],
-  [/reversal/, 'cr_turn'],
-  [/lock/, 'cr_lock'],
+// ─── Why not ───
+
+const ORDER_REFUSED: Array<[RegExp, TextKey]> = [
+  [/paused/i, 'no_paused'],
+  [/already has a trade|existing position/i, 'no_open'],
+  [/^\[own-trade\]/, 'no_own'],
+  [/^\[no-stop\]/, 'no_stop'],
+  [/^\[loss-limit\]/, 'no_limit'],
+  [/cumulative margin/i, 'no_most'],
+  [/insufficient|minimum value/i, 'no_funds'],
+  [/does not exist/i, 'no_key'],
 ];
 
-export function closeReason({ closeReason: reason, pnl }: Pick<TradeRecord, 'closeReason' | 'pnl'>): TextKey {
-  const key = CLOSE_REASONS.find(([pattern]) => reason && pattern.test(reason))?.[1] ?? 'cr_unknown';
-  // Older records have one word for the stop and the target. With a loss it can only be the stop.
-  return key === 'cr_stop' && pnl > 0 ? 'cr_stop_or_target' : key;
+const signedPercent = (x: unknown) => pctChange(100 * Number(x), 1);
+const percent = (x: unknown) => `${(100 * Math.abs(Number(x))).toFixed(Math.abs(Number(x)) < 0.0995 ? 2 : 1)}%`;
+
+/** Why a trade was not made or cannot be made. `why`: the server's own words, needed for the Doubter and for an order. */
+function because(by: Rule | 'doubter' | 'silence' | 'order' | 'paused', why: string, figures: Figures | undefined, { t, lang }: Pick<I18n, 't' | 'lang'>): string {
+  const f = figures ?? {};
+  switch (by) {
+    case 'limit':
+      return t(f['kind'] === 'unknown' ? 'no_unknown' : 'no_limit');
+    case 'money':
+      return t('no_funds');
+    case 'room':
+      return t('no_most');
+    case 'exam':
+      return t('no_exam', { who: t(`role_${f['member'] === 'skeptics' ? 'skeptics' : 'meta_agent'}`) });
+    case 'owner':
+      return f['text'] ? t('no_rule', { rule: String(f['text']) }) : t('no_rules');
+    case 'own':
+      return t('no_own');
+    case 'rest':
+      return t(f['kind'] === 'gain' ? 'no_rest_gain' : f['kind'] === 'two_losses' ? 'no_rest_two' : 'no_rest_loss', { hours: String(f['hours'] ?? 1) });
+    case 'losing':
+      return t('no_losing', { won: String(f['won'] ?? 0), n: String(f['trades'] ?? 0) });
+    case 'same_bet':
+      return t('no_same', { market: nameOf(String(f['market'] ?? ''), lang) });
+    case 'cost':
+      return t('no_cost', { move: percent(f['move']), cost: percent(f['cost']) });
+    case 'doubted':
+      return t('no_doubted', { minutes: String(f['minutes'] ?? '') });
+    case 'long':
+      return t('no_long', { month: signedPercent(f['month']), quarter: signedPercent(f['quarter']) });
+    case 'odds':
+      return t('no_odds', { n: String(f['cases'] ?? '') });
+    case 'tide':
+      return t('no_tide', { move: percent(f['move']) });
+    case 'moved':
+      return t('no_moved', { move: percent(f['move']) });
+    case 'doubter':
+      return t('no_doubter', { why });
+    case 'order':
+      return t(ORDER_REFUSED.find(([pattern]) => pattern.test(why))?.[1] ?? 'no_order');
+    default:
+      return t(`no_${by}`);
+  }
 }
 
-/**
- * MATS writes some notes itself, always in the same form. They are put into the
- * reader's language here; only what an AI wrote needs an AI to explain it.
- */
-export function ownNote(words: string, { t, list }: Pick<I18n, 't' | 'list'>): string | undefined {
-  if (words.startsWith('Slow trend:')) {
-    // "Slow trend: month up, quarter down, year unknown."
-    const answers = [...words.matchAll(/\b(month|quarter|year) (up|down)\b/g)].map(([, span, way]) =>
-      t(way === 'up' ? 'trendHigher' : 'trendLower', { then: t(`trend_${span as 'month' | 'quarter' | 'year'}`) }),
-    );
-    return answers.length ? t('trendWhy', { parts: list(answers) }) : t('trendTurned');
+/** Fees so high that a trade pays at no hour of the day, whichever way it goes. */
+export const tooDear = ({ barriers: { buy, sell } }: MarketView): boolean => [buy, sell].every((b) => b?.rule === 'cost' && b.figures?.['kind'] === 'always');
+
+/** Why nothing can be opened in this market now, both reasons when they differ; null when something can. */
+export function closedNow(view: MarketView, i18n: Pick<I18n, 't' | 'lang'>): string | null {
+  const { buy, sell } = view.barriers;
+  if (!buy || !sell) return null;
+  const { t } = i18n;
+  const say = (b: Barrier) => because(b.rule, b.why, b.figures, i18n);
+  if (buy.rule === 'cost' && sell.rule === 'cost') {
+    // The two sides cost a little more or less: the cheaper one says enough.
+    const cheaper = Number(buy.figures?.['cost']) <= Number(sell.figures?.['cost']) ? buy : sell;
+    const { cost, liveliest } = cheaper.figures ?? {};
+    return tooDear(view) ? t('closedAlways', { cost: percent(cost), move: percent(liveliest) }) : t('closedNow', { why: say(cheaper) });
   }
-  const most = /^Majority: ([A-Z]+) \(/.exec(words)?.[1];
-  if (most) return t('noteMajority', { action: t(`short_${toAction(most.toLowerCase())}`) });
-  const checked = /^Reviewed (\d+) agents .*No logical inconsistencies detected\.$/s.exec(words)?.[1];
-  if (checked) return t('noteChecked', { n: checked });
-  if (words === 'No argument provided.') return t('noteNothing');
-  return undefined;
+  const [first, second] = [say(buy), say(sell)];
+  return t('closedNow', { why: first === second ? first : t('no_both', { buy: first, sell: second }) });
 }
+
+/** What came of a decision to act; null when there was nothing to do. */
+export function outcomeOf({ action, stopped, outcome }: Decision, i18n: Pick<I18n, 't' | 'lang'>): { done: boolean; text: string } | null {
+  if (action === 'hold') return null;
+  const closing = action === 'close';
+  if (outcome?.done) return { done: true, text: i18n.t(closing ? 'didClose' : 'traded') };
+  const why = stopped ? because(stopped.by, stopped.why, stopped.figures, i18n) : outcome ? because(outcome.by, outcome.detail, outcome.figures, i18n) : null;
+  return why ? { done: false, text: i18n.t(closing ? 'notClosed' : 'notTraded', { why }) } : null;
+}
+
+export type Short = Decision['action'] | 'keep' | 'not';
+
+/** The same in one word: what is wanted, or that nothing came of it. */
+export function shortOf({ action, stopped, outcome }: Decision, holds: boolean): Short {
+  const refused = Boolean(stopped) || outcome?.done === false;
+  if (action === 'hold' || (action === 'close' && refused)) return holds ? 'keep' : 'hold';
+  return refused ? 'not' : action;
+}
+
+// ─── Past trades ───
 
 /** Only these closings have a reason that an AI wrote; for the others the badge says it all. */
 export const closedByWords = (reason: string | null | undefined): boolean => reason === 'consensus' || reason === 'thesis_invalidation';
 
-/** The server fills a missing reason with a note to itself; there is nothing in it for the reader. */
+/** Earlier versions filled a missing reason with a note to themselves; there is nothing in it for the reader. */
 export const saysSomething = (words: string | undefined): words is string => Boolean(words?.trim()) && !/restored thesis fallback/.test(words ?? '');
 
-const BLOCKED_BY: Array<[RegExp, TextKey]> = [
-  [/^vol-gate/, 'gate_data'],
-  [/direction-restrict/, 'gate_direction'],
-  [/terminal-agent/, 'gate_yourwords'],
-  [/loss-streak|macro|mae-pattern/, 'gate_losses'],
-  [/throttle|reentry|reopen|churn/, 'gate_toosoon'],
-  [/premature|p9-|flip-profit|close-validation|trend-hold|giveback/, 'gate_keep'],
-  [/trend|four-window|direction-flip|momentum/, 'gate_trend'],
-  [/sl-volatility|regime-sl/, 'gate_stop'],
-  [/(^|-)ev(-|$)|equilibrium|expectancy|olr|fp-|convexity/, 'gate_odds'],
-  [/entry-gate|conviction|trust|consensus|pwin/, 'gate_unsure'],
-];
+// ─── The AI in use ───
 
-const ORDER_REFUSED: Array<[RegExp, TextKey]> = [
-  [/paused/i, 'gate_paused'],
-  [/existing position remains/, 'gate_open'],
-  [/^\[own-trade\]/, 'gate_own'],
-  [/^\[no-stop\]/, 'gate_nostop'],
-  [/^\[loss-limit\]|daily loss limit|trading halted/i, 'gate_limit'],
-  [/^tail-watchdog/, 'gate_losses'],
-  [/^\[reentry-cooldown\]/, 'gate_toosoon'],
-  [/^SL too tight/, 'gate_stop'],
-  [/cumulative margin|^correlation-budget|^atomic-reserve/i, 'gate_most'],
-  [/insufficient|minimum value/i, 'gate_money'],
-  [/does not exist/i, 'gate_key'],
-];
-
-/** Why Hyperliquid, or MATS itself, did not take an order. */
-export const orderRefused = (reason: string): TextKey => ORDER_REFUSED.find(([pattern]) => pattern.test(reason))?.[1] ?? 'gate_order';
-
-/** Why the AI's wish to trade was not carried out, and the server's own words for it. */
-export function blockedBy(entry: AuditEntry): { key: TextKey; detail: string } | null {
-  if (entry.executed) return null;
-  const gate = entry.gates.find((g) => !g.passed);
-  if (!gate) return { key: 'gate_other', detail: '' };
-  const detail = `${gate.gate}: ${gate.reason}`;
-  if (gate.gate === 'execution') return { key: orderRefused(gate.reason), detail };
-  if (/^(mom24-guard|chase-tail):/.test(gate.reason)) return { key: 'gate_norise', detail };
-  return { key: BLOCKED_BY.find(([pattern]) => pattern.test(gate.gate))?.[1] ?? 'gate_other', detail };
-}
-
-/** Practice and real trades arrive mixed. */
-export function ofMode<T extends Pick<TradeRecord | Position, 'agentId'>>(items: readonly T[], mode: TradeMode): T[] {
-  return items.filter((item) => (item.agentId === 'hyperliquid-real') === (mode === 'real'));
-}
-
-const LOST: ReadonlySet<ProviderState> = new Set<ProviderState>([
-  'signed_out',
-  'not_installed',
-  'no_key',
-  'key_rejected',
-  'no_model',
-  'offline',
-]);
+const LOST: ReadonlySet<ProviderState> = new Set<ProviderState>(['signed_out', 'not_installed', 'no_key', 'key_rejected', 'no_model', 'offline']);
 
 /** Certainly unusable. A check that is still running or got no answer is not. */
 export const isLost = (provider: ProviderStatus | undefined): boolean => provider !== undefined && LOST.has(provider.state);

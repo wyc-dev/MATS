@@ -3,15 +3,15 @@
 // `data/evolution/provider-config.json`. API keys are NEVER written here.
 
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { dataPath } from '../config/data-dir.ts';
 import { envFilePath, saveEnvValues } from '../config/env-file.ts';
 import { atomicWriteFileSafe } from '../utils/concurrency.ts';
 import { ALL_PROVIDER_TYPES, type LLMProviderType } from './provider.ts';
-import { resolveActiveOllamaModel } from './ollama-provider.ts';
+import { activeOllamaModel } from './ollama-provider.ts';
 
-export interface PersistedProviderConfig {
-  defaultProvider: LLMProviderType;
+interface PersistedProviderConfig {
+  /** Missing until the owner has chosen an AI. */
+  defaultProvider?: LLMProviderType;
   providerDefaultModels: Partial<Record<LLMProviderType, string>>;
   agentOverrides: Record<string, { provider: LLMProviderType; model: string }>;
   ollamaBaseUrl?: string;
@@ -20,7 +20,7 @@ export interface PersistedProviderConfig {
 
 const DEFAULT_CONFIG_PATH = dataPath('evolution', 'provider-config.json');
 
-export const ALLOWED_PROVIDER_API_KEYS: readonly string[] = [
+const ALLOWED_PROVIDER_API_KEYS: readonly string[] = [
   'OPENAI_API_KEY',
   'ANTHROPIC_API_KEY',
   'GEMINI_API_KEY',
@@ -74,11 +74,7 @@ export class ProviderConfigStore {
 
   constructor(filePath: string = DEFAULT_CONFIG_PATH) {
     this.filePath = filePath;
-    this.state = {
-      defaultProvider: 'ollama',
-      providerDefaultModels: {},
-      agentOverrides: {},
-    };
+    this.state = { providerDefaultModels: {}, agentOverrides: {} };
   }
 
   private ensureLoaded(): void {
@@ -87,12 +83,12 @@ export class ProviderConfigStore {
     try {
       if (!existsSync(this.filePath)) return;
       const parsed = JSON.parse(readFileSync(this.filePath, 'utf-8')) as Partial<PersistedProviderConfig>;
-      const defaultProvider = isValidProviderType(parsed.defaultProvider) ? parsed.defaultProvider : 'ollama';
+      const defaultProvider = isValidProviderType(parsed.defaultProvider) ? parsed.defaultProvider : undefined;
       const providerDefaultModels: Partial<Record<LLMProviderType, string>> = {};
       if (parsed.providerDefaultModels && typeof parsed.providerDefaultModels === 'object') {
         for (const [k, v] of Object.entries(parsed.providerDefaultModels)) {
           if (isValidProviderType(k) && typeof v === 'string' && v.trim().length > 0) {
-            providerDefaultModels[k] = k === 'ollama' ? resolveActiveOllamaModel(v).model : v.trim();
+            providerDefaultModels[k] = k === 'ollama' ? activeOllamaModel(v) : v.trim();
           }
         }
       }
@@ -110,7 +106,7 @@ export class ProviderConfigStore {
             const ovModel = (entry as { model: string }).model.trim();
             agentOverrides[role] = {
               provider: ovProvider,
-              model: ovProvider === 'ollama' ? resolveActiveOllamaModel(ovModel).model : ovModel,
+              model: ovProvider === 'ollama' ? activeOllamaModel(ovModel) : ovModel,
             };
           }
         }
@@ -131,7 +127,7 @@ export class ProviderConfigStore {
     try {
       // Strip any accidental secret fields by copying only the known non-secret schema
       const safe: PersistedProviderConfig = {
-        defaultProvider: this.state.defaultProvider,
+        ...(this.state.defaultProvider ? { defaultProvider: this.state.defaultProvider } : {}),
         providerDefaultModels: { ...this.state.providerDefaultModels },
         agentOverrides: { ...this.state.agentOverrides },
         ...(this.state.ollamaBaseUrl ? { ollamaBaseUrl: this.state.ollamaBaseUrl } : {}),
@@ -141,10 +137,6 @@ export class ProviderConfigStore {
     } catch {
       // Non-fatal in read-only test contexts
     }
-  }
-
-  hasPersistedFile(): boolean {
-    return existsSync(this.filePath);
   }
 
   getState(): PersistedProviderConfig {

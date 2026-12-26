@@ -212,32 +212,6 @@ export class AsyncSemaphore {
   }
 }
 
-// ─── SingleFlight ───
-// Deduplicates concurrent in-flight async calls sharing the same key.
-
-export class SingleFlight<V> {
-  private readonly inflight = new Map<string, Promise<V>>();
-
-  inFlightCount(): number {
-    return this.inflight.size;
-  }
-
-  do(key: string, fn: () => Promise<V>): Promise<V> {
-    const existing = this.inflight.get(key);
-    if (existing) return existing;
-
-    const promise = Promise.resolve()
-      .then(fn)
-      .finally(() => {
-        if (this.inflight.get(key) === promise) {
-          this.inflight.delete(key);
-        }
-      });
-    this.inflight.set(key, promise);
-    return promise;
-  }
-}
-
 // ─── atomicWriteFileSafe ───
 // Writes via a strictly unique same-directory temp file (pid + timestamp +
 // monotonic sequence counter) followed by atomic renameSync. Eliminates
@@ -247,7 +221,7 @@ let atomicWriteSeq = 0;
 
 export function atomicWriteFileSafe(
   filePath: string,
-  data: string,
+  data: string | Uint8Array,
   options?: { mode?: number },
 ): void {
   const dir = path.dirname(filePath);

@@ -50,6 +50,9 @@ export function useWallets(): Wallet[] | null {
 
 export type WalletStep = 'open' | 'sign' | 'send';
 
+/** The only thing a wallet is ever asked to sign here. It lets a key trade; no money can leave with it. */
+const PERMISSION = 'HyperliquidTransaction:ApproveAgent';
+
 /** Address, permission, signature. The key that may trade is made and kept by the MATS server. */
 export async function connectWallet({ provider }: Wallet, onStep: (step: WalletStep) => void): Promise<AccountView> {
   onStep('open');
@@ -57,6 +60,7 @@ export async function connectWallet({ provider }: Wallet, onStep: (step: WalletS
   const chain = await provider.request({ method: 'eth_chainId' });
   const chainId = typeof chain === 'number' ? `0x${chain.toString(16)}` : String(chain);
   const typedData = await api.permission(address ?? '', chainId);
+  if (typedData.primaryType !== PERMISSION) throw new Error('This is not the permission to trade');
   onStep('sign');
   const signature = await provider.request({ method: 'eth_signTypedData_v4', params: [address, JSON.stringify(typedData)] });
   onStep('send');

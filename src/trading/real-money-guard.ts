@@ -9,6 +9,7 @@
 
 import fs from 'node:fs';
 import { atomicWriteFileSafe } from '../utils/concurrency.ts';
+import { hlRateLimitedFetch } from '../utils/hl-global-limiter.ts';
 
 const INFO_URL = 'https://api.hyperliquid.xyz/info';
 
@@ -21,7 +22,7 @@ export interface RealResult {
 
 export type RealStop = 'daily_loss' | 'fall' | 'unknown';
 
-export interface RealMoneyView {
+interface RealMoneyView {
   day: number | null;
   /** Won or lost since real trading was switched on (or started again). */
   since: number | null;
@@ -35,22 +36,43 @@ interface Mark {
   best: number;
 }
 
-export async function readRealResult(account: string, fetchImpl: typeof fetch = fetch): Promise<RealResult | null> {
+type Points = Array<[number, string]>;
+type AskFetch = (url: string, options: RequestInit) => Promise<Response>;
+
+/** 'day', 'week', 'month' and 'allTime', each with what the account was worth and what it had won or lost. */
+async function readPortfolio(account: string, ask: AskFetch): Promise<Map<string, { accountValueHistory?: Points; pnlHistory?: Points }> | null> {
   try {
-    const res = await fetchImpl(INFO_URL, {
+    const res = await ask(INFO_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ type: 'portfolio', user: account }),
-      signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) return null;
-    const windows = new Map((await res.json()) as Array<[string, { pnlHistory?: Array<[number, string]> }]>);
-    const last = (name: string): number => Number(windows.get(name)?.pnlHistory?.at(-1)?.[1] ?? NaN);
-    const result = { day: last('day'), total: last('allTime') };
-    return Number.isFinite(result.day) && Number.isFinite(result.total) ? result : null;
+    return new Map((await res.json()) as Array<[string, { accountValueHistory?: Points; pnlHistory?: Points }]>);
   } catch {
     return null;
   }
+}
+
+export async function readRealResult(account: string, ask: AskFetch = hlRateLimitedFetch): Promise<RealResult | null> {
+  const windows = await readPortfolio(account, ask);
+  const last = (name: string): number => Number(windows?.get(name)?.pnlHistory?.at(-1)?.[1] ?? NaN);
+  const result = { day: last('day'), total: last('allTime') };
+  return Number.isFinite(result.day) && Number.isFinite(result.total) ? result : null;
+}
+
+/** What the account was worth at a moment, for the daily report; null before its first money. */
+export async function readWorth(account: string, ask: AskFetch = hlRateLimitedFetch): Promise<((at: number) => number | null) | null> {
+  const windows = await readPortfolio(account, ask);
+  // The short windows are the finest: together they answer for every moment as exactly as Hyperliquid can.
+  const points = [...(windows?.values() ?? [])]
+    .flatMap((w) => w.accountValueHistory ?? [])
+    .map(([at, value]) => ({ at, value: Number(value) }))
+    .filter(({ at, value }) => at > 0 && value > 0)
+    .toSorted((a, b) => a.at - b.at);
+  if (points.length === 0) return null;
+  // An account that was empty at midnight counts from its first money of the day.
+  return (at) => (points.findLast((p) => p.at <= at) ?? points[0]!).value;
 }
 
 export class RealMoneyGuard {

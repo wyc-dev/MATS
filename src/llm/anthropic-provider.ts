@@ -21,7 +21,7 @@ const DEFAULT_MODEL = 'claude-sonnet-5-6';
 const MODEL_CACHE_TTL_MS = 10 * 60_000;
 
 /** Shown until a key gives us the live list. */
-export const ANTHROPIC_CURATED_MODELS: readonly ProviderModelInfo[] = [
+const ANTHROPIC_CURATED_MODELS: readonly ProviderModelInfo[] = [
   { id: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6', provider: 'anthropic', category: 'default' },
   { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', provider: 'anthropic', category: 'fast' },
   { id: 'claude-opus-5-6', label: 'Claude Opus 5.6', provider: 'anthropic', category: 'strong' },
@@ -32,7 +32,7 @@ export const ANTHROPIC_CURATED_MODELS: readonly ProviderModelInfo[] = [
  * Claude 4.7 and later think before they answer and refuse `temperature`.
  * Up to 4.6 a request without `thinking` runs without it.
  */
-export function claudeThinksByDefault(model: string): boolean {
+function claudeThinksByDefault(model: string): boolean {
   const match = /^claude-(?:opus|sonnet|haiku|fable|mythos)-(\d{1,2})(?:-(\d{1,2}))?(?:-|$)/i.exec(model);
   if (!match) return false;
   const major = Number(match[1]);
@@ -184,7 +184,6 @@ export class AnthropicProvider implements LLMProvider {
         model?: string;
         stop_reason?: string;
         content?: Array<{ type?: string; text?: string }>;
-        usage?: { input_tokens?: number; output_tokens?: number };
       };
       const content = (data.content ?? [])
         .filter((b) => b.type === 'text' && typeof b.text === 'string')
@@ -196,16 +195,11 @@ export class AnthropicProvider implements LLMProvider {
       if (!content && data.stop_reason === 'max_tokens') {
         throw new Error('Claude ran out of room before it could answer');
       }
-      const promptTokens = data.usage?.input_tokens ?? 0;
-      const completionTokens = data.usage?.output_tokens ?? 0;
       return {
         content,
         model: data.model ?? model,
         provider: 'anthropic',
         latencyMs: Math.round(performance.now() - startTime),
-        usage: data.usage
-          ? { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens }
-          : undefined,
       };
     } finally {
       clearTimeout(timer);

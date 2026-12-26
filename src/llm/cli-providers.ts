@@ -5,12 +5,17 @@
 //   - Antigravity CLI  (`agy login --status`, `agy models`, `agy -p`)
 //
 // Zero credential scraping, zero shell interpolation.
+//
+// All three can do far more than answer: run commands, read files, use the accounts and servers their owner has
+// connected. MATS asks for an opinion on what it wrote down, and part of that are headlines strangers have written. So
+// every question is asked without all of it, whatever the owner has allowed the program for other work; a program
+// that does not know how to leave it out is not asked at all.
 
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { v4 as uuidv4 } from 'uuid';
 import { envForOthers, folderForOthers } from '../config/child-env.ts';
 import { config } from '../config/index.ts';
 import { AsyncSemaphore } from '../utils/concurrency.ts';
@@ -26,16 +31,16 @@ import type {
   ProviderStatus,
 } from './provider.ts';
 
-export type CliExecResult = { stdout: string; stderr: string };
+type CliExecResult = { stdout: string; stderr: string };
 export type CliExecRunner = (
   bin: string,
   args: string[],
-  options: { timeout: number; stdin?: string },
+  options: { timeout: number; stdin?: string; env?: Record<string, string> },
 ) => Promise<CliExecResult>;
 
 const DEFAULT_MAX_BUFFER = 16 * 1024 * 1024;
 
-export function resolveCliMaxConcurrency(): number {
+function resolveCliMaxConcurrency(): number {
   const raw = Number(process.env['MATS_CLI_MAX_CONCURRENCY']);
   if (Number.isFinite(raw) && raw >= 1) {
     return Math.min(8, Math.floor(raw));
@@ -43,15 +48,7 @@ export function resolveCliMaxConcurrency(): number {
   return 3;
 }
 
-let cliSubprocessSemaphore = new AsyncSemaphore(resolveCliMaxConcurrency());
-
-export function getCliConcurrencyStats(): { maxConcurrency: number; active: number; queued: number } {
-  return cliSubprocessSemaphore.stats();
-}
-
-export function setCliMaxConcurrencyForTests(limit: number): void {
-  cliSubprocessSemaphore = new AsyncSemaphore(limit);
-}
+const cliSubprocessSemaphore = new AsyncSemaphore(resolveCliMaxConcurrency());
 
 export const defaultCliExecRunner: CliExecRunner = (bin, args, options) =>
   new Promise<CliExecResult>((resolve, reject) => {
@@ -63,7 +60,7 @@ export const defaultCliExecRunner: CliExecRunner = (bin, args, options) =>
         timeout: options.timeout,
         maxBuffer: DEFAULT_MAX_BUFFER,
         encoding: 'utf-8',
-        env: envForOthers(),
+        env: { ...envForOthers(), ...options.env },
         cwd: folderForOthers(),
       },
       (err, stdout, stderr) => {
@@ -81,7 +78,7 @@ export const defaultCliExecRunner: CliExecRunner = (bin, args, options) =>
     }
   });
 
-export function formatMessagesForCli(
+function formatMessagesForCli(
   messages: readonly LLMMessage[],
   responseFormat: 'json' | 'text',
   options?: { includeSystem?: boolean },
@@ -116,6 +113,8 @@ export function cliCallError(bin: string, loginCommand: string, timeoutMs: numbe
       return say(`Not signed in. Run \`${loginCommand}\``);
     case 'timeout':
       return say(`${bin} timed out after ${Math.round(timeoutMs / 1000)} seconds`);
+    case 'versions':
+      return say(`${bin} and MATS do not fit together. Update both.`);
     default: {
       const e = (err ?? {}) as { stdout?: unknown; stderr?: unknown };
       const lines = `${String(e.stdout ?? '')}\n${String(e.stderr ?? '')}`
@@ -168,6 +167,28 @@ function extractTextFromJsonEnvelope(raw: string): string {
     // Non-JSON raw output
   }
   return trimmed;
+}
+
+/**
+ * What Claude Code says beside its answer: whether it is one at all (a used-up limit comes in the same place), and
+ * which model has given it. "sonnet" is another model after every release.
+ */
+function readClaudeCode(raw: string, asked: string): { content: string; model: string } {
+  interface Result {
+    is_error?: boolean;
+    result?: string;
+    errors?: string[];
+    modelUsage?: Record<string, { outputTokens?: number }>;
+  }
+  let said: Result;
+  try {
+    said = JSON.parse(raw) as Result;
+  } catch {
+    return { content: extractTextFromJsonEnvelope(raw), model: asked };
+  }
+  if (said.is_error) throw new Error(`claude: ${(said.result || said.errors?.join(' ') || 'ended with an error').slice(0, 300)}`);
+  const [most] = Object.entries(said.modelUsage ?? {}).sort(([, a], [, b]) => (b.outputTokens ?? 0) - (a.outputTokens ?? 0));
+  return { content: extractTextFromJsonEnvelope(raw), model: most?.[0] ?? asked };
 }
 
 interface CliStatusSpec {
@@ -259,13 +280,16 @@ const firstLine = (text: string): string | null =>
 // ─── OpenAI Codex CLI ───
 
 /** Used only when the installed CLI cannot list its own models. */
-export const CODEX_CURATED_MODELS: readonly ProviderModelInfo[] = [
+const CODEX_CURATED_MODELS: readonly ProviderModelInfo[] = [
   { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol (Codex)', provider: 'codex', category: 'default' },
   { id: 'gpt-6-luna', label: 'GPT-6 Luna (Codex)', provider: 'codex', category: 'fast' },
   { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra (Codex)', provider: 'codex', category: 'strong' },
 ];
 
-const CODEX_MODEL_CACHE_TTL_MS = 10 * 60_000;
+const CODEX_CACHE_TTL_MS = 10 * 60_000;
+
+/** What gives Codex hands: commands, files, helpers, a browser, the accounts connected to ChatGPT. And what the owner lets run at every start. */
+const CODEX_HANDS = ['shell_tool', 'apps', 'plugins', 'browser_use', 'computer_use', 'multi_agent', 'image_generation', 'view_image', 'hooks'];
 
 function inferCodexCategory(id: string): 'fast' | 'default' | 'strong' {
   if (/luna|mini|nano/i.test(id)) return 'fast';
@@ -288,6 +312,7 @@ export class CodexCliProvider implements LLMProvider {
   private readonly runner: CliExecRunner;
   private readonly semaphore?: AsyncSemaphore;
   private modelCache: { models: ProviderModelInfo[]; ts: number } | null = null;
+  private switches: { args: Promise<string[]>; ts: number } | null = null;
 
   constructor(runner: CliExecRunner = defaultCliExecRunner, semaphore?: AsyncSemaphore) {
     this.runner = runner;
@@ -321,7 +346,7 @@ export class CodexCliProvider implements LLMProvider {
   }
 
   async listModels(): Promise<ProviderModelInfo[]> {
-    if (this.modelCache && Date.now() - this.modelCache.ts < CODEX_MODEL_CACHE_TTL_MS) {
+    if (this.modelCache && Date.now() - this.modelCache.ts < CODEX_CACHE_TTL_MS) {
       return this.modelCache.models;
     }
     try {
@@ -349,10 +374,29 @@ export class CodexCliProvider implements LLMProvider {
     return [...CODEX_CURATED_MODELS];
   }
 
+  async lacks(model: string): Promise<boolean> {
+    await this.listModels();
+    return this.modelCache !== null && !this.modelCache.models.some((m) => m.id === model);
+  }
+
+  /** The switches that leave it only its head. Codex itself says which it knows, and which servers its owner has connected. */
+  private withoutHands(): Promise<string[]> {
+    if (this.switches && Date.now() - this.switches.ts < CODEX_CACHE_TTL_MS) return this.switches.args;
+    const ask = async (...args: string[]) => (await this.runner('codex', args, { timeout: CLI_STATUS_TIMEOUT_MS })).stdout;
+    const args = Promise.all([ask('features', 'list'), ask('exec', '--help'), ask('mcp', 'list', '--json')]).then(([features, help, servers]) => [
+      ...CODEX_HANDS.filter((name) => name === 'shell_tool' || new RegExp(`^${name}\\s`, 'm').test(features)).flatMap((name) => ['--disable', name]),
+      ...(help.includes('--no-subagents') ? ['--no-subagents'] : []),
+      ...(JSON.parse(servers) as Array<{ name: string }>).flatMap(({ name }) => ['-c', `mcp_servers.${name}.enabled=false`]),
+    ]);
+    this.switches = { args, ts: Date.now() };
+    args.catch(() => (this.switches = null));
+    return args;
+  }
+
   async chat(request: LLMRequest): Promise<LLMResponse> {
     const startTime = performance.now();
     const model = request.model?.trim() || this.getDefaultModel();
-    const outFile = join(tmpdir(), `mats-codex-${uuidv4()}.txt`);
+    const outFile = join(tmpdir(), `mats-codex-${randomUUID()}.txt`);
     const prompt = formatMessagesForCli(request.messages, request.responseFormat ?? 'json');
 
     try {
@@ -363,7 +407,7 @@ export class CodexCliProvider implements LLMProvider {
           semaphore: this.semaphore ?? cliSubprocessSemaphore,
           timeoutMs: request.timeoutMs ?? 90_000,
         },
-        (timeout) =>
+        async (timeout) =>
           this.runner(
             'codex',
             [
@@ -376,9 +420,7 @@ export class CodexCliProvider implements LLMProvider {
               'never',
               '-c',
               `model_reasoning_effort="${codexEffort()}"`,
-              // MATS asks for an opinion on what it wrote down. Looking through the user's files is no part of that.
-              '-c',
-              'features.shell_tool=false',
+              ...(await this.withoutHands()),
               '-c',
               'web_search="disabled"',
               '-o',
@@ -416,7 +458,7 @@ export class CodexCliProvider implements LLMProvider {
 
 // ─── Claude Code CLI ───
 
-export const CLAUDE_CODE_CURATED_MODELS: readonly ProviderModelInfo[] = [
+const CLAUDE_CODE_CURATED_MODELS: readonly ProviderModelInfo[] = [
   { id: 'sonnet', label: 'Claude Sonnet (newest)', provider: 'claude-code', category: 'default' },
   { id: 'opus', label: 'Claude Opus (newest)', provider: 'claude-code', category: 'strong' },
   { id: 'haiku', label: 'Claude Haiku (newest)', provider: 'claude-code', category: 'fast' },
@@ -496,6 +538,9 @@ export class ClaudeCodeCliProvider implements LLMProvider {
       '--tools',
       '',
       '--strict-mcp-config',
+      // The accounts connected on claude.ai are none of the servers that are left out by the line above.
+      '--disallowedTools',
+      'mcp__*',
       '--model',
       model,
     ];
@@ -511,11 +556,11 @@ export class ClaudeCodeCliProvider implements LLMProvider {
         semaphore: this.semaphore ?? cliSubprocessSemaphore,
         timeoutMs: request.timeoutMs ?? 90_000,
       },
-      (timeout) => this.runner('claude', args, { timeout }),
+      // Its safe mode leaves out what the owner has added to it: their hooks would run at every question.
+      (timeout) => this.runner('claude', args, { timeout, env: { CLAUDE_CODE_SAFE_MODE: '1' } }),
     );
     return {
-      content: extractTextFromJsonEnvelope(stdout),
-      model,
+      ...readClaudeCode(stdout, model),
       provider: 'claude-code',
       latencyMs: Math.round(performance.now() - startTime),
     };
@@ -524,7 +569,7 @@ export class ClaudeCodeCliProvider implements LLMProvider {
 
 // ─── Antigravity CLI (`agy`) ───
 
-export const ANTIGRAVITY_CURATED_MODELS: readonly ProviderModelInfo[] = [
+const ANTIGRAVITY_CURATED_MODELS: readonly ProviderModelInfo[] = [
   { id: 'gemini-4-neon-xhigh', label: 'Gemini Neon (XHigh)', provider: 'antigravity', category: 'strong' },
   { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)', provider: 'antigravity', category: 'strong' },
   { id: 'gemini-4-carbon-high', label: 'Gemini Carbon (High)', provider: 'antigravity', category: 'strong' },
@@ -534,6 +579,12 @@ export const ANTIGRAVITY_CURATED_MODELS: readonly ProviderModelInfo[] = [
 ];
 
 const AGY_MODEL_CACHE_TTL_MS = 10 * 60_000;
+
+/** For this question only, and never saved. A deny beats every allow, and `strict` also refuses what has no rule of its own. */
+const AGY_ONLY_ANSWERS = JSON.stringify({
+  toolPermission: 'strict',
+  permissions: { allow: [], ask: [], deny: ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'download_url(*)', 'mcp(*)'] },
+});
 
 function inferAgyCategory(id: string): 'fast' | 'default' | 'strong' {
   if (id.includes('hydrogen') || id.includes('low')) return 'fast';
@@ -590,18 +641,10 @@ export class AntigravityCliProvider implements LLMProvider {
     try {
       const { stdout } = await this.runner('agy', ['models'], { timeout: CLI_STATUS_TIMEOUT_MS });
       const parsed: ProviderModelInfo[] = [];
-      for (const rawLine of stdout.split('\n')) {
-        const line = rawLine.trim();
-        if (!line || line.startsWith('Fetching')) continue;
-        const [id, label] = line.split('\t');
-        if (id && label) {
-          parsed.push({
-            id: id.trim(),
-            label: label.trim(),
-            provider: 'antigravity',
-            category: inferAgyCategory(id.trim()),
-          });
-        }
+      for (const line of stdout.split('\n')) {
+        const [id = '', label] = line.split('\t').map((s) => s.trim());
+        // Everything else it prints is a sentence.
+        if (/^[a-z\d]+(?:[-.:][a-z\d]+)+$/i.test(id)) parsed.push({ id, label: label || id, provider: 'antigravity', category: inferAgyCategory(id) });
       }
       if (parsed.length > 0) {
         this.modelCache = { models: parsed, ts: Date.now() };
@@ -611,6 +654,11 @@ export class AntigravityCliProvider implements LLMProvider {
       // Fallback to curated Antigravity catalog
     }
     return [...ANTIGRAVITY_CURATED_MODELS];
+  }
+
+  async lacks(model: string): Promise<boolean> {
+    await this.listModels();
+    return this.modelCache !== null && !this.modelCache.models.some((m) => m.id === model);
   }
 
   async chat(request: LLMRequest): Promise<LLMResponse> {
@@ -628,7 +676,7 @@ export class AntigravityCliProvider implements LLMProvider {
       (timeout) =>
         this.runner(
           'agy',
-          ['--output-format', 'json', '--disable-slash-commands', '--model', model, '-p', prompt],
+          ['--output-format', 'json', '--disable-slash-commands', '--settings', AGY_ONLY_ANSWERS, '--model', model, '-p', prompt],
           { timeout },
         ),
     );

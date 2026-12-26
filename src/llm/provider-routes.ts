@@ -2,18 +2,13 @@
 // Everything the "Connect an AI" window needs. The rule behind all of it:
 // the screen may only say what was checked.
 
-import {
-  getCliLoginManager,
-  getLLMRouter,
-  isValidProviderType,
-  saveProviderApiKey,
-  type LLMProviderType,
-} from './index.ts';
 import { canInstall } from './cli-install.ts';
 import { CliLoginManager } from './cli-login.ts';
-import type { ProviderStatus } from './provider.ts';
+import { getCliLoginManager, getLLMRouter } from './index.ts';
+import { isValidProviderType, saveProviderApiKey } from './provider-store.ts';
+import type { LLMProviderType, ProviderStatus } from './provider.ts';
 
-export interface JsonReply {
+interface JsonReply {
   status: number;
   body: Record<string, unknown>;
 }
@@ -39,7 +34,6 @@ function overview(providers: ProviderStatus[]): Record<string, unknown> {
     defaultModel: router.getDefaultModelForProvider(defaultProvider),
     chosenByUser: router.hasUserChoice(),
     providers: providers.map((p) => ({ ...p, canInstall: canInstall(p.id) })),
-    telemetry: router.getTelemetry(),
   };
 }
 
@@ -54,8 +48,8 @@ export async function handleProviderRoute(
   method: string,
   pathname: string,
   query: URLSearchParams,
-  readBody: () => Promise<Record<string, unknown> | null>,
-): Promise<JsonReply | 'answered' | null> {
+  body: Record<string, unknown>,
+): Promise<JsonReply | null> {
   if (pathname !== '/api/providers' && !pathname.startsWith('/api/providers/')) return null;
   const router = getLLMRouter();
   const action = pathname.slice('/api/providers'.length);
@@ -72,8 +66,6 @@ export async function handleProviderRoute(
   }
   if (method !== 'POST') return refuse(405, 'bad_method', 'Use GET or POST');
 
-  const body = await readBody();
-  if (body === null) return 'answered';
   const id = body['provider'];
   if (!isValidProviderType(id)) return refuse(400, 'bad_provider', 'Invalid provider ID');
 
@@ -82,6 +74,11 @@ export async function handleProviderRoute(
       const model = textField(body, 'defaultModel');
       if (model === null) return refuse(400, 'bad_model', 'Invalid defaultModel');
       router.setDefaultProvider(id, model);
+      if (!model) {
+        // The model used last time may be gone since then.
+        const instead = await router.insteadOf(id, router.getDefaultModelForProvider(id));
+        if (instead) router.setProviderDefaultModel(id, instead);
+      }
       return ok({ defaultProvider: id, defaultModel: router.getDefaultModelForProvider(id) });
     }
 

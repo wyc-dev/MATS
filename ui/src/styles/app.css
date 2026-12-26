@@ -294,6 +294,15 @@ svg {
   text-underline-offset: 3px;
 }
 
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: start;
+  text-decoration: underline;
+}
+
 .link svg,
 .muted > svg {
   vertical-align: -2px;
@@ -515,6 +524,10 @@ textarea {
   font-size: 0.875rem;
 }
 
+.note-plain {
+  background: var(--raised);
+}
+
 .note-good {
   background: var(--accent-soft);
 }
@@ -645,14 +658,14 @@ textarea {
   padding: 1.5rem 2rem 3rem;
 }
 
-/* The first visit asks one question: narrower, and in the middle of a large screen. */
+/* The first visit has three steps and nothing else: narrower, and in the middle of a large screen. */
 .page-setup {
   max-width: 1080px;
 }
 
 @media (min-width: 1024px) {
   .page-setup {
-    padding-top: clamp(1.5rem, 9vh, 6rem);
+    padding-top: clamp(1.5rem, 8vh - 2.5rem, 4rem);
   }
 }
 
@@ -776,162 +789,33 @@ textarea {
   flex: 1 1 100%;
 }
 
-.question {
-  display: grid;
-  flex: 1 1 100%;
-  gap: 0.875rem;
-}
-
-/* ── The two ways of trading ──────────────────────────── */
-
-.ways {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
-  gap: 1rem;
-}
-
-.way {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  grid-template-rows: auto 1fr;
-  gap: 1rem;
-  padding: 1.25rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
-  background: color-mix(in srgb, var(--surface) 70%, transparent);
-  text-align: start;
-  transition: border-color 0.2s, background-color 0.2s;
-}
-
-.way[aria-pressed='true'] {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-
-@media (hover: hover) {
-  .way:hover:enabled {
-    border-color: var(--accent);
-  }
-}
-
-.way-icon {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 3rem;
-  height: 3rem;
-  border-radius: var(--radius-control);
-  background: var(--accent-soft);
-  color: var(--accent-strong);
-}
-
-.way[aria-pressed='true'] .way-icon {
-  background: var(--action);
-  color: #fff;
-}
-
-.way-name {
-  display: grid;
-  align-content: center;
-  gap: 0.125rem;
-  font-size: 0.875rem;
-}
-
-.way-name strong {
-  font-size: 1.0625rem;
-  font-weight: 600;
-}
-
-.way-facts {
-  display: grid;
-  grid-column: 1 / -1;
-  align-content: start;
-  gap: 0.375rem;
-}
-
-.way-facts > span {
-  display: flex;
-  gap: 0.5rem;
-}
-
-.way-facts svg {
-  margin-top: 0.1875rem;
-  color: var(--accent-strong);
-}
-
-.way-facts > :last-child svg {
-  color: var(--warning);
-}
-
-.way-now {
-  display: flex;
-  align-items: center;
-  gap: 1rem;
-}
-
-.risk {
-  display: grid;
-  gap: 0.5rem;
-  padding-top: 1.25rem;
-  border-top: 1px solid var(--hairline);
-}
-
-/* ── Three questions of the long trend ────────────────── */
-
-.answers {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.5rem;
-}
-
-.answer {
-  padding: 0.625rem 0.75rem;
-  border-radius: var(--radius-control);
-  background: var(--raised);
-}
-
-.answer dt {
-  color: var(--muted);
-  font-size: 0.75rem;
-}
-
-.answer dd {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-  font-size: 0.875rem;
-  font-weight: 600;
-}
+/* ── Connect, choose, start ───────────────────────────── */
 
 .steps {
   display: grid;
   flex: 1 1 100%;
-  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
-  gap: 1rem;
 }
 
 .step {
   display: grid;
-  grid-template-rows: auto 1fr auto;
-  gap: 0.875rem;
-  padding: 1.25rem;
-  border: 1px solid var(--edge);
-  border-radius: var(--radius-control);
-  background: color-mix(in srgb, var(--surface) 70%, transparent);
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 1.125rem 1rem;
+  padding-block: 1.375rem;
+  border-top: 1px solid var(--hairline);
 }
 
-.step-now {
-  border-color: var(--accent);
+.step:last-child {
+  padding-bottom: 0.25rem;
 }
 
 .step-n {
   display: grid;
   place-items: center;
-  width: 1.875rem;
-  height: 1.875rem;
+  width: 2.5rem;
+  height: 2.5rem;
   border-radius: 50%;
   background: var(--well);
-  font-size: 0.8125rem;
   font-weight: 600;
 }
 
@@ -945,21 +829,127 @@ textarea {
   color: var(--accent-strong);
 }
 
-.step h3 {
-  font-size: 1.0625rem;
+.step h2 {
+  font-size: 1.125rem;
 }
 
-.step-words {
+.step-body {
   display: grid;
-  align-content: start;
-  gap: 0.25rem;
+  grid-column: 2 / -1;
+  gap: 1rem;
+  min-width: 0;
 }
 
-.step-action {
+.step > .field {
+  width: 19rem;
+}
+
+.button-start {
+  min-width: 10rem;
+  min-height: 3rem;
+  font-size: 1rem;
+}
+
+/* Something to tap: an AI, a market. */
+.tiles {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.tiles-ai {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.tiles-markets {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 8.75rem), 1fr));
+}
+
+.tile {
+  position: relative;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.25rem;
+  min-width: 0;
+  padding: 0.875rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  text-align: start;
+  transition: border-color 0.2s, background-color 0.2s;
+}
+
+.tiles-markets .tile {
+  grid-template-rows: 1fr auto;
+}
+
+.tile > strong,
+.tile .market-name strong {
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+.address {
+  overflow-wrap: anywhere;
+}
+
+/* The name and its short form run on in one line. */
+.tile .market-name {
+  display: block;
+}
+
+.tile[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+@media (hover: hover) {
+  .tile:hover:enabled {
+    border-color: var(--accent);
+  }
+}
+
+.tile-foot {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 0.5rem;
+  margin-top: 0.375rem;
+}
+
+.tiles-markets .tile-foot {
   flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 0.5rem;
+}
+
+.tile-foot svg {
+  flex: none;
+}
+
+.tile-go {
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+/* Sits on the corner, so it takes no room from the words. */
+.tile-check {
+  position: absolute;
+  top: -0.4375rem;
+  right: -0.4375rem;
+  display: grid;
+  place-items: center;
+  width: 1.375rem;
+  height: 1.375rem;
+  border-radius: 50%;
+  background: var(--action);
+  color: #fff;
+}
+
+/* What a tap on an AI leads to stands below all of them, across the whole width. */
+.tile-more {
+  grid-column: 1 / -1;
+  order: 1;
 }
 
 .phases {
@@ -1150,6 +1140,14 @@ input[type='range']::-moz-range-thumb {
   font-weight: 600;
 }
 
+.too-dear {
+  display: block;
+  margin-top: 0.125rem;
+  color: var(--warning);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+
 .market-price {
   display: grid;
   justify-items: end;
@@ -1157,9 +1155,13 @@ input[type='range']::-moz-range-thumb {
   line-height: 1.4;
 }
 
-.finder {
+.finder,
+.add-market {
   display: grid;
   gap: 0.875rem;
+}
+
+.add-market {
   padding-top: 1.25rem;
   border-top: 1px solid var(--hairline);
   scroll-margin-block: 6rem;
@@ -1190,8 +1192,11 @@ input[type='range']::-moz-range-thumb {
   justify-self: center;
 }
 
-.chart-title {
-  margin-bottom: -0.75rem;
+.chart-now {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  font-weight: 600;
 }
 
 .chart-head {
@@ -1476,11 +1481,188 @@ input[type='range']::-moz-range-thumb {
   color: var(--warning);
 }
 
+.verdict-marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+/* The nine: under each other on a phone, side by side where there is room. */
+@media (min-width: 720px) {
+  .team {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+  }
+
+  .team > .member {
+    display: flex;
+    flex-direction: column;
+    padding: 1.25rem;
+    border: 1px solid var(--edge);
+    border-radius: var(--radius-control);
+    background: var(--raised);
+  }
+
+  .team > .member:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+
+  /* The figures and what is hidden stand at the same height in every row. */
+  .team > .member > .lines-said + *,
+  .team > .member > .measures {
+    margin-top: auto;
+  }
+}
+
+@media (min-width: 1024px) {
+  .team {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .team > .member:last-child:nth-child(odd) {
+    grid-column: auto;
+  }
+}
+
+/* The days: date, result, report. */
+.days {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.days li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  padding-block: 0.625rem;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.days li:last-child {
+  border-bottom: 0;
+}
+
+.days li > div {
+  flex: 1 1 6.25rem;
+  min-width: 0;
+}
+
+.days-buttons {
+  display: flex;
+  gap: 0.5rem;
+  margin-inline-start: auto;
+}
+
+/* What MATS changes about itself. */
+.upgrades {
+  margin-block: 1.5rem;
+  padding: 1.25rem;
+  border: 1px solid var(--edge);
+  border-radius: 1rem;
+}
+
+.upgrades-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.625rem;
+  overflow-wrap: anywhere;
+}
+
+.upgrades-lock {
+  display: flex;
+  gap: 0.625rem;
+}
+
+.upgrades-lock svg {
+  flex: none;
+  margin-top: 0.25rem;
+}
+
+.upgrades .days li {
+  padding-block: 1.125rem;
+}
+
+.upgrades .days li > div {
+  display: grid;
+  flex-basis: 14rem;
+  gap: 0.375rem;
+}
+
+.upgrades .row > h3 {
+  flex: 1;
+}
+
+.upgrades .row > p {
+  flex: 1 1 12rem;
+}
+
+.upgrades .button {
+  margin-inline-start: auto;
+}
+
+/* What somebody said: the market, the word, the reason. */
+.lines-said {
+  display: grid;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+
+.lines-said li {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0 0.5rem;
+}
+
+.line-word {
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.line-why {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+
+.measures {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+  padding-block: 0.25rem;
+}
+
+.measures dd {
+  font-size: 0.9375rem;
+}
+
+.self-made {
+  padding-top: 0.75rem;
+}
+
 .told {
   display: grid;
   gap: 0.5rem;
   padding-top: 1.25rem;
   border-top: 1px solid var(--hairline);
+}
+
+.told-rules {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.told-rules li {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.version {
+  padding-top: 1rem;
+  font-size: 0.75rem;
 }
 
 /* ── Results ──────────────────────────────────────────── */
@@ -1652,9 +1834,12 @@ input[type='range']::-moz-range-thumb {
 }
 
 .dialog-inner {
+  --pad: 1.5rem;
+  --pad-end: 1.5rem;
+
   display: grid;
   gap: 1.25rem;
-  padding: 1.5rem;
+  padding: var(--pad) var(--pad) var(--pad-end);
 }
 
 .dialog-head {
@@ -1670,11 +1855,18 @@ input[type='range']::-moz-range-thumb {
   min-width: 0;
 }
 
+/* However long the window is, its buttons stay in sight. */
 .dialog-foot {
+  position: sticky;
+  bottom: 0;
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 0.75rem;
+  margin: 0 calc(-1 * var(--pad)) calc(-1 * var(--pad-end));
+  padding: 1rem var(--pad) var(--pad-end);
+  /* Two layers: the colour of the window is not quite opaque. */
+  background: linear-gradient(var(--floating), var(--floating)), var(--background);
 }
 
 .points {
@@ -1785,7 +1977,6 @@ input[type='range']::-moz-range-thumb {
 
 .provider-account {
   margin-top: -0.5rem;
-  overflow-wrap: anywhere;
 }
 
 .signing {
@@ -2002,24 +2193,34 @@ input[type='range']::-moz-range-thumb {
     font-size: 1.375rem;
   }
 
-  .steps {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0.75rem;
-  }
-
   .step {
     grid-template-columns: auto minmax(0, 1fr);
-    grid-template-rows: auto;
-    gap: 0.75rem 0.875rem;
-    padding: 1rem;
+    gap: 1rem 0.875rem;
+    padding-block: 1.5rem;
   }
 
-  .step-action {
+  .step-body {
     grid-column: 1 / -1;
   }
 
-  .step-action > .button:only-child {
-    flex: 1;
+  /* What belongs to a step goes below it, as wide as the screen. */
+  .step > .button,
+  .step > .field {
+    grid-row: 3;
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+
+  .tiles {
+    gap: 0.625rem;
+  }
+
+  .tiles-ai {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .tile {
+    padding: 0.75rem 0.875rem;
   }
 
   .phases {
@@ -2088,7 +2289,8 @@ input[type='range']::-moz-range-thumb {
   }
 
   .dialog-inner {
-    padding: 1.25rem 1.25rem calc(1.25rem + env(safe-area-inset-bottom));
+    --pad: 1.25rem;
+    --pad-end: calc(1.25rem + env(safe-area-inset-bottom));
   }
 
   .dialog-foot .button {
@@ -2119,15 +2321,8 @@ input[type='range']::-moz-range-thumb {
     font-size: 1.875rem;
   }
 
-  .answers {
+  .tiles-ai {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .answer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
   }
 }
 

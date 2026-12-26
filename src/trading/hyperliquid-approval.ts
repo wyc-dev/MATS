@@ -20,13 +20,13 @@ export interface TypedData {
   message: Record<string, unknown>;
 }
 
-export type ApprovalResult =
+type ApprovalResult =
   | { ok: true; account: string; privateKey: string }
   | { ok: false; code: 'expired' | 'bad_value' | 'no_deposit' | 'refused' | 'unreachable'; detail?: string };
 
 const PRIMARY_TYPE = 'HyperliquidTransaction:ApproveAgent';
 
-export const isAddress = (value: unknown): value is string => typeof value === 'string' && /^0x[0-9a-f]{40}$/i.test(value);
+const isAddress = (value: unknown): value is string => typeof value === 'string' && /^0x[0-9a-f]{40}$/i.test(value);
 
 export class AgentApproval {
   private offer: { account: string; privateKey: string; action: Record<string, unknown>; nonce: number } | null = null;

@@ -14,14 +14,13 @@ import {
   type LLMResponse,
   type ProviderModelInfo,
   type ProviderStatus,
-  type ProviderTelemetry,
 } from './provider.ts';
 import {
   ProviderConfigStore,
   isValidProviderType,
   providerConfigStore,
 } from './provider-store.ts';
-import { DEFAULT_OLLAMA_MODEL, OllamaProvider, resolveActiveOllamaModel } from './ollama-provider.ts';
+import { activeOllamaModel, DEFAULT_OLLAMA_MODEL, OllamaProvider } from './ollama-provider.ts';
 import { OpenAIProvider } from './openai-provider.ts';
 import { AnthropicProvider } from './anthropic-provider.ts';
 import { GeminiProvider } from './gemini-provider.ts';
@@ -31,8 +30,9 @@ import {
   CodexCliProvider,
 } from './cli-providers.ts';
 import { ProviderHealthBook, isAuthFailure } from './provider-health.ts';
+import { successorOf } from './successor.ts';
 
-export const BUILTIN_PROVIDER_DEFAULT_MODELS: Record<LLMProviderType, string> = {
+const BUILTIN_PROVIDER_DEFAULT_MODELS: Record<LLMProviderType, string> = {
   ollama: DEFAULT_OLLAMA_MODEL,
   openai: 'gpt-6-luna',
   codex: 'gpt-6.2-sol',
@@ -42,7 +42,7 @@ export const BUILTIN_PROVIDER_DEFAULT_MODELS: Record<LLMProviderType, string> = 
   gemini: 'gemini-3.8-flash',
 };
 
-export function parseCompositeModel(
+function parseCompositeModel(
   model: string | undefined,
 ): { provider?: LLMProviderType; model?: string } {
   if (!model) return {};
@@ -60,30 +60,19 @@ export function formatCompositeModel(provider: LLMProviderType, model: string): 
   return `${provider}::${model}`;
 }
 
-function emptyTelemetry(): ProviderTelemetry {
-  return {
-    calls: 0,
-    errors: 0,
-    totalLatencyMs: 0,
-    avgLatencyMs: 0,
-    lastUsedAt: null,
-    lastError: null,
-  };
-}
-
 function authKindOf(id: LLMProviderType): ProviderStatus['authKind'] {
   if (id === 'ollama') return 'local';
   return id === 'codex' || id === 'claude-code' || id === 'antigravity' ? 'cli_oauth' : 'api_key';
 }
 
 /** One short line for the user about a failed test question. */
-export function explainCallError(err: unknown): string {
+function explainCallError(err: unknown): string {
   const message = err instanceof Error ? err.message : String(err);
   if (/abort|timed? ?out/i.test(message)) return 'No answer in time';
   return message.slice(0, 300);
 }
 
-export interface RouterTestResult {
+interface RouterTestResult {
   ok: boolean;
   provider: LLMProviderType;
   /** The model that was asked. */
@@ -101,8 +90,6 @@ export class LLMRouter implements LLMProvider {
   readonly name = 'LLMRouter';
   private readonly providers = new Map<LLMProviderType, LLMProvider>();
   private readonly store: ProviderConfigStore;
-  private readonly providerTelemetry = new Map<LLMProviderType, ProviderTelemetry>();
-  private readonly roleTelemetry = new Map<string, ProviderTelemetry>();
   private readonly health: ProviderHealthBook;
   /** Picked for this run only, when the user has not chosen an AI yet. */
   private sessionProvider: LLMProviderType | null = null;
@@ -128,16 +115,11 @@ export class LLMRouter implements LLMProvider {
 
     for (const id of ALL_PROVIDER_TYPES) {
       this.providers.set(id, options?.providers?.[id] ?? defaults[id]);
-      this.providerTelemetry.set(id, emptyTelemetry());
     }
   }
 
-  getProvider(id: LLMProviderType): LLMProvider | undefined {
-    return this.providers.get(id);
-  }
-
   getDefaultProvider(): LLMProviderType {
-    return this.sessionProvider ?? this.store.getState().defaultProvider;
+    return this.sessionProvider ?? this.store.getState().defaultProvider ?? 'ollama';
   }
 
   /** Use a provider for this run without changing what is saved. */
@@ -154,19 +136,17 @@ export class LLMRouter implements LLMProvider {
 
   /** False until the user has picked an AI themselves. */
   hasUserChoice(): boolean {
-    return this.sessionProvider === null && this.store.hasPersistedFile();
+    return this.sessionProvider === null && this.store.getState().defaultProvider !== undefined;
   }
 
   getDefaultModelForProvider(provider: LLMProviderType): string {
     const saved = this.store.getState().providerDefaultModels[provider];
     if (saved) {
-      return provider === 'ollama' ? resolveActiveOllamaModel(saved).model : saved;
+      return provider === 'ollama' ? activeOllamaModel(saved) : saved;
     }
     switch (provider) {
       case 'ollama':
-        return resolveActiveOllamaModel(
-          (process.env['OLLAMA_MODEL_DEFAULT'] ?? config.ollama.modelDefault).trim() || BUILTIN_PROVIDER_DEFAULT_MODELS.ollama,
-        ).model;
+        return activeOllamaModel(process.env['OLLAMA_MODEL_DEFAULT'] ?? config.ollama.modelDefault);
       case 'openai':
         return (process.env['OPENAI_MODEL_DEFAULT'] ?? config.providers.openai.modelDefault).trim() || BUILTIN_PROVIDER_DEFAULT_MODELS.openai;
       case 'codex':
@@ -243,26 +223,6 @@ export class LLMRouter implements LLMProvider {
     return statuses.some((s) => s.connected);
   }
 
-  private recordTelemetry(
-    bucket: Map<string, ProviderTelemetry>,
-    key: string,
-    latencyMs: number,
-    error: string | null,
-  ): void {
-    const cur = bucket.get(key) ?? emptyTelemetry();
-    cur.calls += 1;
-    if (error) {
-      cur.errors += 1;
-      cur.lastError = error.slice(0, 240);
-    } else {
-      cur.totalLatencyMs += latencyMs;
-      const okCalls = Math.max(1, cur.calls - cur.errors);
-      cur.avgLatencyMs = Math.round(cur.totalLatencyMs / okCalls);
-    }
-    cur.lastUsedAt = Date.now();
-    bucket.set(key, cur);
-  }
-
   async chat(request: LLMRequest): Promise<LLMResponse> {
     const { provider: targetId, model } = this.resolveTarget(request);
     const impl = this.providers.get(targetId);
@@ -279,10 +239,6 @@ export class LLMRouter implements LLMProvider {
       });
       const latency = Math.max(0, Math.round(response.latencyMs || performance.now() - started));
       this.health.noteSuccess(targetId);
-      this.recordTelemetry(this.providerTelemetry as Map<string, ProviderTelemetry>, targetId, latency, null);
-      if (request.agentRole) {
-        this.recordTelemetry(this.roleTelemetry, request.agentRole, latency, null);
-      }
       return {
         ...response,
         provider: response.provider ?? targetId,
@@ -291,13 +247,8 @@ export class LLMRouter implements LLMProvider {
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      const latency = Math.max(0, Math.round(performance.now() - started));
       // Signed out or key refused in the middle of work: do not keep saying "ready".
       if (isAuthFailure(msg)) this.health.expire(targetId);
-      this.recordTelemetry(this.providerTelemetry as Map<string, ProviderTelemetry>, targetId, latency, msg);
-      if (request.agentRole) {
-        this.recordTelemetry(this.roleTelemetry, request.agentRole, latency, msg);
-      }
       throw err;
     }
   }
@@ -447,29 +398,14 @@ export class LLMRouter implements LLMProvider {
     return impl.listModels();
   }
 
-  async listAllModels(): Promise<ProviderModelInfo[]> {
-    const lists = await Promise.all(
-      ALL_PROVIDER_TYPES.map(async (id) => {
-        const impl = this.providers.get(id);
-        if (!impl?.listModels) return [] as ProviderModelInfo[];
-        try {
-          return await impl.listModels();
-        } catch {
-          return [] as ProviderModelInfo[];
-        }
-      }),
-    );
-    return lists.flat();
-  }
-
-  getTelemetry(): {
-    byProvider: Record<string, ProviderTelemetry>;
-    byRole: Record<string, ProviderTelemetry>;
-  } {
-    const byProvider: Record<string, ProviderTelemetry> = {};
-    for (const [k, v] of this.providerTelemetry) byProvider[k] = { ...v };
-    const byRole: Record<string, ProviderTelemetry> = {};
-    for (const [k, v] of this.roleTelemetry) byRole[k] = { ...v };
-    return { byProvider, byRole };
+  /**
+   * What answers instead of a model that its program no longer has: a newer one of the same kind,
+   * otherwise the usual one. Null while the program has it, and when it cannot say.
+   */
+  async insteadOf(id: LLMProviderType, model: string): Promise<string | null> {
+    if (!(await this.providers.get(id)?.lacks?.(model))) return null;
+    const offered = (await this.listModelsFor(id)).map((m) => m.id).filter((other) => other !== model);
+    const usual = BUILTIN_PROVIDER_DEFAULT_MODELS[id];
+    return successorOf(model, offered) ?? (offered.includes(usual) ? usual : (offered[0] ?? null));
   }
 }

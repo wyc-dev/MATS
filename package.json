@@ -1,6 +1,6 @@
 {
   "name": "mats",
-  "version": "1.0.0",
+  "version": "3.0.0",
   "private": true,
   "description": "MATS trades on Hyperliquid by itself, with practice money or real money, on your own computer.",
   "license": "Apache-2.0",
@@ -10,16 +10,14 @@
   },
   "scripts": {
     "start": "node scripts/start.mjs",
+    "update": "node scripts/update.mjs",
     "predev": "node scripts/start.mjs --prepare",
     "dev": "concurrently -n api,ui -c cyan,green \"tsx watch --ignore \\\"data/**\\\" src/index.ts\" \"npm --prefix ui run dev\"",
     "dev:backend": "tsx watch --ignore \"data/**\" src/index.ts",
     "dev:ui": "npm --prefix ui run dev",
-    "engineer": "bash scripts/engineer-loop.sh",
     "build": "npm run typecheck && npm run build:ui",
     "build:ui": "npm --prefix ui run build",
-    "history": "tsx scripts/slow-trend-history.ts",
     "typecheck": "tsc --noEmit",
-    "lint": "tsc --noEmit",
     "test": "vitest run --maxWorkers=1",
     "test:watch": "vitest --maxWorkers=1"
   },
@@ -27,20 +25,17 @@
     "@msgpack/msgpack": "^3.1.3",
     "@noble/curves": "^2.2.0",
     "@noble/hashes": "^2.2.0",
-    "@supabase/supabase-js": "^2.110.8",
-    "concurrently": "^9.1.0",
     "dotenv": "^16.4.5",
-    "uuid": "^10.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0",
     "winston": "^3.14.2",
     "ws": "^8.18.0",
     "zod": "^3.23.8"
   },
   "devDependencies": {
     "@types/node": "^22.7.0",
-    "@types/uuid": "^10.0.0",
     "@types/ws": "^8.5.12",
-    "tsx": "^4.19.0",
-    "typescript": "^5.6.0",
-    "vitest": "^2.1.0"
+    "concurrently": "^9.1.0"
   }
 }
