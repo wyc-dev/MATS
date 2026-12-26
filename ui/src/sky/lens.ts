@@ -37,7 +37,7 @@ let overWords = false;
 let sky: ReturnType<typeof newStars> = [];
 let starInk = '';
 let starStrength = 1;
-let net: NetLook = { ink: '', line: [0, 0, 0] };
+let net: NetLook = { ink: '', line: [0, 0, 0], dot: [0, 0, 0] };
 
 let time = 0;
 let last = 0;
@@ -57,7 +57,8 @@ function readLook(): void {
   const word = (name: string) => style.getPropertyValue(name).trim();
   starInk = word('--star');
   starStrength = Number(word('--star-strength'));
-  net = { ink: word('--net'), line: word('--net-line').split(' ').map(Number) as unknown as NetLook['line'] };
+  const three = (name: string) => word(name).split(' ').map(Number) as unknown as NetLook['line'];
+  net = { ink: word('--net'), line: three('--net-line'), dot: three('--net-dot') };
 }
 
 /** Only Chromium takes an SVG filter for what lies behind an element; elsewhere the letters have no soft shadow. */

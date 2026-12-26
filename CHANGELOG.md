@@ -2,6 +2,11 @@
 
 All notable changes to MATS are documented in this. See [ARCHITECTURE.md](ARCHITECTURE.md) for full technical details.
 
+## v3.1.1 (2026-12-26): the joints of the net
+
+- The lines of the net inside the lens meet in small dots, as on mats.trading: on the page and on the cover of the daily report. Nothing runs along the lines.
+- By day, more of the net shows through the panels.
+
 ## v3.1.0 (2026-12-26): black and white under a starry sky, in ten languages
 
 **The look**

@@ -1,6 +1,6 @@
 # MATS 如何運作
 
-**版本 3.1.0** · [English](ARCHITECTURE.md) · [第 3 版移除了什麼、為什麼（英文）](docs/removed-in-3.0.md) · [第 2 版的說明](docs/history/ARCHITECTURE-v2.md)
+**版本 3.1.1** · [English](ARCHITECTURE.md) · [第 3 版移除了什麼、為什麼（英文）](docs/removed-in-3.0.md) · [第 2 版的說明](docs/history/ARCHITECTURE-v2.md)
 
 MATS 是在你自己電腦上執行的一個程式。九位 AI 成員研究你選的市場，一起做決定，在 [Hyperliquid](https://hyperliquid.xyz) 交易永續合約，可以用練習金，也可以用真錢。本文說明程式現在實際怎麼做。下面每一個門檻都寫在旁邊標示的原始碼裡；兩者若有不同，以原始碼為準。
 
