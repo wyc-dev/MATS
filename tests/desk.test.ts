@@ -40,7 +40,7 @@ describe('the desk', () => {
     symbol, name: symbol, category: 'crypto', keywords: [], price: 100, priceChangePercent: 0, volume24h: 1e7, funding: 0.00001, premium: 0, openInterest: 1000, spreadPct: 0.0001, feeRate: 0.00045, ...over,
   });
   const standing = (over: Partial<Standing> = {}): Standing => ({
-    chosen: ['BTC', 'ETH'], open: [], past: [], equity: 1000, nothingNew: null, ownTrades: [], withoutStop: [], ownerForbids: () => null, rules: '', language: 'English', ...over,
+    chosen: ['BTC', 'ETH'], open: [], past: [], equity: 1000, nothingNew: null, ownTrades: [], withoutStop: [], ownerForbids: () => null, rules: '', language: 'English', stillWanted: () => true, ...over,
   });
   const trade = (symbol: string, openedAt: number): OpenTrade => ({ symbol, side: 'buy', entry: 100, openedAt, gain: 1, stop: 97, target: 106, thesis: 'the floor held' });
 

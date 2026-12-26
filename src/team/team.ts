@@ -49,6 +49,8 @@ export interface LookInput extends Omit<Day, 'now'> {
   rules: string;
   /** The language the owner reads. */
   language: string;
+  /** False once the owner has pressed Pause: then nobody else is asked, and the look decides nothing. */
+  stillWanted: () => boolean;
 }
 
 export interface Decision {
@@ -162,7 +164,7 @@ export class Team {
 
     const day: Day = { now: started, breadth: input.breadth, mood: input.mood, worldNews: input.worldNews, priceAt: input.priceAt };
     const opinions = await this.study(input, day, hear);
-    const decisions = await this.decide(input, opinions, hear, started);
+    const decisions = input.stillWanted() ? await this.decide(input, opinions, hear, started) : [];
     return { decisions, said, questions, durationMs: Date.now() - started };
   }
 
@@ -270,6 +272,7 @@ export class Team {
       }),
       now,
     );
+    if (!input.stillWanted()) return [];
     await this.question(input, decisions, hear, now);
     return decisions;
   }

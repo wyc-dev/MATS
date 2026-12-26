@@ -231,21 +231,22 @@ export class Trader {
   // ─── A look of the team ───
 
   private async look(wanted: boolean): Promise<void> {
-    const { desk, trades, settings, changed, tell } = this.office;
+    const { desk, trades, settings, run, changed, tell } = this.office;
     if (settings.get().tradingMarkets.length === 0 && trades.running().length === 0) return;
     const { kind } = trades;
+    const stillWanted = () => !run.paused && !isShuttingDown() && trades.kind === kind;
     const began = Date.now();
     this.progress = {};
     // Most looks ask nobody. The page only says that the team is thinking when it is.
     if (wanted) this.lookingSince = began;
     tell();
     try {
-      const { decisions } = await desk.look(this.standing(wanted), (member, state) => {
+      const { decisions } = await desk.look(this.standing(wanted, stillWanted), (member, state) => {
         this.lookingSince ??= began;
         this.progress[member] = state;
         tell();
       });
-      await this.act(decisions, kind);
+      await this.act(decisions, kind, stillWanted);
     } finally {
       this.lookingSince = null;
       this.progress = {};
@@ -293,7 +294,7 @@ export class Trader {
     return null;
   }
 
-  private standing(wanted: boolean): Standing {
+  private standing(wanted: boolean, stillWanted: () => boolean): Standing {
     const { trades, settings, rules, markets } = this.office;
     const { tradingMarkets, language } = settings.get();
     const named = (symbol: string) => markets.officialName(symbol);
@@ -328,14 +329,14 @@ export class Trader {
       rules: rulesText(owners),
       language: PLAIN_LANGUAGES[language],
       wanted,
+      stillWanted,
     };
   }
 
   /** Closings first: they make room and end a risk. */
-  private async act(decisions: readonly Decision[], kind: TradeMode): Promise<void> {
-    const { desk, trades, run } = this.office;
+  private async act(decisions: readonly Decision[], kind: TradeMode, stillWanted: () => boolean): Promise<void> {
+    const { desk, trades } = this.office;
     const { books } = trades;
-    const stillWanted = () => !run.paused && !isShuttingDown() && trades.kind === kind;
     const wanted = decisions.filter((d) => !d.stopped);
     for (const { symbol, action, why } of wanted) {
       if (action === 'hold') books.say(symbol, kind, { holdReason: why });

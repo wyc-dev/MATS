@@ -155,4 +155,21 @@ describe('talking to Hyperliquid', () => {
       { a: 0, o: 101 },
     ]);
   }, 15_000);
+
+  it('adds the account up as Hyperliquid itself does, and never from half an answer', async () => {
+    const part = (value: number, used: number, withdrawable: number) => ({ marginSummary: { accountValue: String(value), totalMarginUsed: String(used) }, withdrawable: String(withdrawable), assetPositions: [] });
+    const read = (main: object, xyz: object | null, total: number, hold: number) => {
+      vi.stubGlobal('fetch', async (_: unknown, init: RequestInit) => {
+        const { type, dex } = JSON.parse(String(init.body)) as { type: string; dex?: string };
+        const answer = type === 'spotClearinghouseState' ? { balances: [{ coin: 'USDC', total: String(total), hold: String(hold) }] } : dex ? xyz : main;
+        return new Response(JSON.stringify(answer), { status: answer ? 200 : 500 });
+      });
+      return new HyperliquidEngine('0x0', '').getBalance();
+    };
+    // Each part with money of its own, beside the cash; 10 of that wait in an order.
+    expect(await read(part(500, 50, 430), part(100, 20, 75), 40, 10)).toMatchObject({ total: 630, free: 535, marginUsed: 70 });
+    // One balance for everything: what stands in a trade is a part of it, and is held there.
+    expect(await read(part(0, 0, 0), part(120, 118, 0), 1000, 120)).toMatchObject({ total: 1000, free: 880, marginUsed: 118 });
+    await expect(read(part(500, 50, 430), null, 40, 0)).rejects.toThrow(/500/);
+  }, 20_000);
 });

@@ -298,7 +298,7 @@ describe('one look', () => {
     independent_risk_auditor: () => act('keep'), meta_agent: () => act('buy'), skeptics: () => ({ markets: [{ market: 'BTC', refuse: false, why: 'nothing speaks against it' }] }),
   };
   const input = (over: Partial<LookInput> = {}): LookInput => ({
-    sheets: [sheet('BTC')], breadth: 'crypto: 30 of 40 higher', mood: '34 (fear)', worldNews: '', equity: 1000, past: [], rules: '- never trade against the long trend', language: 'English', priceAt: () => 100, ...over,
+    sheets: [sheet('BTC')], breadth: 'crypto: 30 of 40 higher', mood: '34 (fear)', worldNews: '', equity: 1000, past: [], rules: '- never trade against the long trend', language: 'English', priceAt: () => 100, stillWanted: () => true, ...over,
   });
   function team(say: Say = {}) {
     const asked: Question[] = [];

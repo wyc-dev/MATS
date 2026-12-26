@@ -66,6 +66,8 @@ export interface Standing {
   language: string;
   /** The owner has asked for this look: then every market is asked about. */
   wanted?: boolean;
+  /** False once the owner has pressed Pause. */
+  stillWanted: () => boolean;
 }
 
 type Reason = 'first' | 'hour' | 'moved' | 'condition' | 'trade' | 'free' | 'news' | 'wanted';
@@ -293,6 +295,7 @@ export class Desk {
         past,
         rules: standing.rules,
         language: standing.language,
+        stillWanted: standing.stillWanted,
       },
       progress,
     );

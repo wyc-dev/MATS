@@ -69,6 +69,23 @@ describe('a look', () => {
     expect(decisionOf(played, 'BTC')).toMatchObject({ outcome: { done: false, by: 'paused', detail: PAUSED_BEFORE_ORDER } });
   });
 
+  it('asks nobody else and decides nothing once it was paused, and begins anew after the next start', async () => {
+    for (const [paused, asked] of [['news_reporter', 4], ['meta_agent', 5]] as const) {
+      const played = await running(['BTC']);
+      played.script.leader = { BTC: 'buy' };
+      played.during.answer = ({ member }) => {
+        if (member === paused) played.mats.run.pause();
+      };
+      await played.mats.trader.round(true);
+      expect(played.asked).toHaveLength(asked);
+      expect(decisionOf(played, 'BTC')).toBeNull();
+      played.during.answer = () => undefined;
+      played.mats.run.start();
+      await played.mats.trader.round(true);
+      expect(held(played, 'BTC')).toBeDefined();
+    }
+  });
+
   it('opens nothing at a price the team has never seen', async () => {
     const played = await running(['BTC']);
     played.script.leader = { BTC: 'buy' };
