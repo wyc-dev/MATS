@@ -52,8 +52,8 @@ export const askAssistant: AskAssistant = async ({ system, user, json }) => {
   return content;
 };
 
-/** To change a program takes longer than to answer the owner. */
-const AUTHOR_PATIENCE_MS = 8 * 60_000;
+/** A change of the program may be thought over for long: nobody is waiting for it. */
+const AUTHOR_PATIENCE_MS = 20 * 60_000;
 
 export const askAuthor: AskAuthor = async (messages) => {
   const { content, model } = await getLLMRouter().chat({
