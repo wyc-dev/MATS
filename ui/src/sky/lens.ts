@@ -224,6 +224,8 @@ function onMove(event: PointerEvent): void {
   moved = true;
   // Over a field to write in, the usual text cursor says more than the sight.
   overWords = event.target instanceof Element && event.target.closest('textarea, input:not([type="checkbox"], [type="range"])') !== null;
+  // A drop-down list of the system keeps the release of the button to itself.
+  if (event.buttons === 0) sight?.removeAttribute('data-pressed');
   wake();
 }
 
