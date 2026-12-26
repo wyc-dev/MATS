@@ -666,8 +666,14 @@ textarea {
   flex: none;
   width: 160px;
   height: 38px;
+}
+
+.lockup::after {
+  position: absolute;
+  inset: 0;
   background: currentColor;
   mask: url('../assets/mats-lockup.png') left center / auto 100% no-repeat;
+  content: '';
 }
 
 .ai-chip {
@@ -753,18 +759,21 @@ textarea {
   width: fit-content;
 }
 
+.lockup,
 .phases,
 .step-n {
   position: relative;
 }
 
-:is(.hero-words > *, .step-words > *, .step > .field > :first-child, .foot, .phases, .step-n)::before {
+:is(.lockup, .hero-words > *, .step-words > *, .step > .field > :first-child, .foot, .phases, .step-n)::before {
   position: absolute;
   z-index: -11;
   inset: 0;
   border-radius: 0.25rem;
   background: var(--background);
-  box-shadow: 0 0 0.375rem 0.25rem var(--background);
+  box-shadow:
+    -0.5rem 0 0.375rem 0.25rem var(--background),
+    0.5rem 0 0.375rem 0.25rem var(--background);
   content: '';
 }
 
