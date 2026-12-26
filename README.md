@@ -16,7 +16,7 @@ Day and night, nine AI agents study crypto, shares, indices and commodities on [
   <img src="docs/images/record-light.webp" width="100%" alt="The daily results of a real account from 8 August to 11 September 2026, added up: +21.35 %. 22 of 33 days ended higher. The deepest fall on the way was 4.79 %. Before exchange fees.">
 </picture></p>
 
-In August and September 2026 MATS traded a real account around the clock, and we published every day on [LinkedIn](https://www.linkedin.com/company/mats-trading/): **+21.35 %**, 22 of 33 days up, the deepest fall 4.79 %, before exchange fees. [See all the days](docs/track-record.md), the bad ones too.
+In August and September 2026 version 2 of MATS traded a real account around the clock, and we published every day on [LinkedIn](https://www.linkedin.com/company/mats-trading/): **+21.35 %**, 22 of 33 days up, the deepest fall 4.79 %, before exchange fees. [See all the days](docs/track-record.md), the bad ones too.
 
 Version 3 is built on what those days taught us: every agent brings something nobody else has, nothing is bought in a falling market or sold in a rising one, and fees count in every decision.
 

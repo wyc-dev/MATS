@@ -1,6 +1,6 @@
 # Track record
 
-From 8 August to 11 September 2026 MATS traded a real account on Hyperliquid around the clock, and we published a report for every day on [LinkedIn](https://www.linkedin.com/company/mats-trading/). This page holds all of them, the bad days too.
+From 8 August to 11 September 2026 version 2 of MATS traded a real account on Hyperliquid around the clock, and we published a report for every day on [LinkedIn](https://www.linkedin.com/company/mats-trading/). This page holds all of them, the bad days too.
 
 <p><picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="images/record-phone-dark.webp">

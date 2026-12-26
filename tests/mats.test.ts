@@ -231,6 +231,16 @@ describe('what never waits for the team', () => {
     expect(played.mats.books.closedTrades('paper')).toEqual([]);
   });
 
+  it('a real trade counts in the shares the exchange says, also while the bars are still in the old ones', async () => {
+    const GOLD = 'xyz:GOLD';
+    const { mats } = await running([GOLD]);
+    vi.spyOn(mats.trades, 'kind', 'get').mockReturnValue('real');
+    // Ten new shares for an old one: the trade is told in new ones, the bars still cost a hundred.
+    mats.books.addReal({ symbol: GOLD, side: 'buy', quantity: 10, price: 10, leverage: 2, openedAt: Date.now() - 2 * 3_600_000, stops: { sl: 9.8, tp: 10.4 } });
+    await mats.trader.round(false);
+    expect(mats.books.openTrades('real')).toMatchObject([{ quantity: 10, averageEntryPrice: 10, stopLossPrice: 9.8 }]);
+  });
+
   it('nothing is decided on a price that is not known', async () => {
     const played = await withTrade();
     played.mats.feed.priceOf = () => null;

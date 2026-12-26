@@ -163,8 +163,9 @@ export class Trader {
     const open = trades.running().map((t) => markets.officialName(t.symbol));
     feed.watch([...chosen, ...open]);
     await desk.prepare(chosen, open);
-    for (const { symbol, averageEntryPrice, openedAt } of trades.running()) {
-      trades.books.split(symbol, trades.kind, desk.history.splitSince(markets.officialName(symbol), averageEntryPrice, openedAt));
+    // When a company splits its shares, the exchange carries a real trade on by itself, and maybe earlier than the bars show it.
+    for (const { symbol, averageEntryPrice, openedAt } of trades.kind === 'paper' ? trades.running() : []) {
+      trades.books.split(symbol, 'paper', desk.history.splitSince(markets.officialName(symbol), averageEntryPrice, openedAt));
     }
     await this.care();
     changed();
