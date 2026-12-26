@@ -6,7 +6,7 @@ Your own additions are welcome. MATS itself may only change the notes it keeps f
 
 ## A look, step by step
 
-1. **Market watch** measures every chosen market and takes out those in which no trade could pay. That costs no question.
+1. **Market watch** measures every chosen market. It takes out those in which no trade could pay, and those in which nothing has happened since the team last looked: no real move, no other condition, no fresh news, no hour gone by. That costs no question. When nothing is left, nobody is asked.
 2. **Price trend, Money flow, Odds and mood** and **News** study what is left, all at the same time, each with figures the others do not have. When trades are open, **Risk check** examines at the same time whether their reasons still hold.
 3. The **Leader** reads every word of them, together with the record of the one who said it, and decides.
 4. **Market watch** checks the decision against the rules that can be calculated.

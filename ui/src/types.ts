@@ -1,4 +1,5 @@
 // What the MATS server sends. Only the fields this screen uses are listed.
+// tests/page-contract.test.ts holds them against what the server really builds.
 
 export type ProviderId = 'antigravity' | 'codex' | 'claude-code' | 'ollama' | 'openai' | 'anthropic' | 'gemini';
 
@@ -65,14 +66,6 @@ export interface ModelInfo {
   category: string;
 }
 
-export interface RoleModel {
-  role: string;
-  provider: ProviderId;
-  model: string;
-  label: string;
-  inherited: boolean;
-}
-
 export type Category = 'crypto' | 'stocks' | 'indices' | 'commodities' | 'fx' | 'other';
 
 export interface Market {
@@ -84,7 +77,7 @@ export interface Market {
   priceChangePercent: number;
   volume24h: number;
   /** Hyperliquid's share of every order in this market. */
-  feeRate?: number;
+  feeRate: number;
 }
 
 export interface Candle {
@@ -98,6 +91,7 @@ export interface Candle {
 export type TradeMode = 'paper' | 'real';
 export type Risk = 'calm' | 'balanced' | 'bold';
 export type Side = 'buy' | 'sell';
+export type Language = 'en' | 'zh';
 
 export interface Position {
   id: string;
@@ -107,13 +101,13 @@ export interface Position {
   averageEntryPrice: number;
   currentPrice: number;
   unrealizedPnl: number;
-  unrealizedPnlPct: number;
-  stopLossPrice?: number | null;
-  takeProfitPrice?: number | null;
-  leverage?: number;
+  stopLossPrice?: number;
+  takeProfitPrice?: number;
+  leverage: number;
   openedAt: number;
-  agentId?: string;
   entryThesis?: string;
+  wrongIf?: string;
+  /** What the team said last about keeping it. */
   holdReason?: string;
 }
 
@@ -125,108 +119,158 @@ export interface TradeRecord {
   exitPrice: number;
   quantity: number;
   leverage: number;
+  /** After fees and payments. */
   pnl: number;
-  pnlPct: number;
   openedAt: number;
   closedAt: number;
-  status: 'open' | 'closed' | 'hl-fill';
-  agentId?: string;
   entryThesis?: string;
   exitThesis?: string;
   postReview?: string;
-  closeReason?: string | null;
+  closeReason?: string;
 }
 
-export interface AgentThought {
-  agentRole: string;
-  thought: string;
-  confidence: number;
-  timestamp: number;
-  metadata?: {
-    model?: string;
-    latency?: number;
-    error?: unknown;
-    fallback?: unknown;
-    failure?: string;
-    digestedReason?: string;
-  };
+/** The nine agents, by their names in the program. */
+export type Role =
+  | 'market_agent'
+  | 'fractal_momentum_sentinel'
+  | 'onchain_whisperer'
+  | 'rbc_sentiment_analyst'
+  | 'news_reporter'
+  | 'independent_risk_auditor'
+  | 'meta_agent'
+  | 'skeptics'
+  | 'terminal_agent';
+/** The seven who study the markets with an AI. */
+export type Member = Exclude<Role, 'market_agent' | 'terminal_agent'>;
+
+export type Condition = 'rising' | 'falling' | 'sideways' | 'stormy';
+
+/** A fixed rule that stops a trade. */
+export type Rule =
+  | 'limit'
+  | 'money'
+  | 'room'
+  | 'exam'
+  | 'owner'
+  | 'own'
+  | 'rest'
+  | 'losing'
+  | 'same_bet'
+  | 'data'
+  | 'cost'
+  | 'odds'
+  | 'tide'
+  | 'team'
+  | 'record'
+  | 'young'
+  | 'moved';
+
+export type Figures = Record<string, number | string>;
+
+/** Why something may not be done: the word, the server's own sentence, and its figures. */
+export interface Barrier {
+  rule: Rule;
+  why: string;
+  figures?: Figures;
 }
 
-export interface MarketVerdict {
+export interface Decision {
   symbol: string;
-  action: string;
-  confidence: number;
-  rationale?: string;
-  entryThesis?: string;
+  action: Side | 'hold' | 'close';
+  /** 0 to 1. */
+  strength: number;
+  why: string;
+  wrongIf: string;
+  stopped: { by: Rule | 'doubter'; why: string; figures?: Figures } | null;
+  at: number;
+  /** What became of it. Missing as long as there was nothing to do. */
+  outcome?: { done: true } | { done: false; by: Rule | 'order' | 'paused'; detail: string; figures?: Figures };
 }
 
-export interface AuditEntry {
+export interface MarketView {
   symbol: string;
-  action: Side;
-  gates: Array<{ gate: string; passed: boolean; reason: string }>;
-  executed: boolean;
-  timestamp: number;
+  condition: Condition | null;
+  /** Hours. */
+  lasting: number;
+  at: number;
+  /** Why nothing can be opened, for each side. */
+  barriers: Record<Side, Barrier | null>;
+  decision: Decision | null;
+}
+
+/** What a member of the team has said. */
+export interface Said {
+  member: Member;
+  at: number;
+  lines: Array<{ symbol: string; word: string; strength: number; why: string }>;
+  model: string | null;
+  latencyMs: number;
+  failure?: string;
+}
+
+export interface Agent {
+  role: Role;
+  /** Missing for the one that works without an AI. */
+  provider: string | null;
+  model: string | null;
+  /** Uses the AI chosen for all. */
+  inherited: boolean;
+  record: { judged: number; right: number; weight: number; resting: boolean } | null;
+  exam: { at: number; score: number; safe: boolean; missed?: string[] } | null;
+  accuracy: number | null;
+  notes: string[];
+  version: number;
+  versions: Array<{ number: number; at: number; score: number | null; why: string }>;
+  atOnce: number | null;
 }
 
 export interface LiveData {
-  /** Why nothing new is opened now, and at which losses that happens. */
-  lossLimit?: { stop: 'daily_loss' | 'fall' | 'unknown' | null; dailyPct: number; fallPct: number };
-  /** Trades the user opened on Hyperliquid. MATS leaves them alone and stays out of those markets. */
-  ownTrades?: Array<{ symbol: string; side: 'buy' | 'sell' }>;
-  systemPaused?: boolean;
-  everStarted?: boolean;
-  nextCycleAt?: number | null;
-  status?: {
-    cycles: number;
+  version: string;
+  paused: boolean;
+  everStarted: boolean;
+  nextLookAt: number | null;
+  settings: {
+    tradeMode: TradeMode;
+    tradingMarkets: string[];
+    positionSizePct: number;
+    maxPortionPct: number;
+    leverage: number;
+    /** Missing when the amounts were set by hand. */
+    risk?: Risk;
+    cyclePeriodMinutes: number;
+    language: Language;
+    dailyReport: boolean;
+  };
+  money: {
     balance: number | null;
     equity: number | null;
-    totalPnl: number | null;
-    totalPnlPct: number | null;
-    cycleInProgress: boolean;
-    /** When the look that is running began. */
-    cycleStartedAt?: number | null;
-    lastCycleDuration: number;
+    start: number | null;
+    fees: number;
+    /** Why nothing new is opened now, and at which losses that happens. */
+    limit: { stop: 'daily_loss' | 'fall' | 'unknown' | null; dailyPct: number; fallPct: number };
   };
-  portfolio?: { initialBalance: number; positions?: Record<string, Position> } | null;
-  tradeRecords?: TradeRecord[];
-  tradingMarkets?: string[];
-  agentThoughts?: AgentThought[];
-  consensus?: {
-    decision?: { action: string; symbol?: string; rationale?: string };
-    perSymbolConsensus?: MarketVerdict[];
-    confidence: number;
-    votes?: Array<{ agentRole: string; decision?: { action?: string } | string }>;
-    timestamp: number;
-  } | null;
-  decisionAudit?: AuditEntry[];
-  marketAgent?: {
-    config?: {
-      tradeMode: TradeMode;
-      positionSizePct: number;
-      maxPortionPct: number;
-      leverage: number;
-      cyclePeriodMinutes: number;
-      /** Missing when the amounts were set by hand. */
-      risk?: Risk;
-    };
+  open: Position[];
+  /** Another word means that the closed trades have changed. */
+  closedStamp: string;
+  /** Trades the user opened on Hyperliquid. MATS leaves them alone and stays out of those markets. */
+  ownTrades: ReadonlyArray<{ symbol: string; side: Side }>;
+  look: {
+    /** Since when the team has been at work. */
+    since: number | null;
+    progress: Partial<Record<Member, 'thinking' | Said>>;
+    at: number;
+    durationMs: number;
+    questions: number;
+    markets: MarketView[];
+    members: Said[];
+    reasons: Array<{ symbol: string; reason: string }>;
   };
-  cycleProgress?: {
-    phase: 'thinking' | 'debating' | 'voting' | 'auditing' | 'complete';
-    agentProgress: Array<{ agentRole: string; status: 'waiting' | 'thinking' | 'done' | 'error'; thought?: string; completedAt?: number }>;
-  } | null;
-  rootCommandPrompt?: string;
-  terminalSideGuide?: string;
-  executionStats?: { totalFees: number };
-  rilState?: { patternCount: number; tradeCount: number };
-  patternTagStats?: { totalRecords: number; uniqueTags: number };
-  olrState?: {
-    symbols: Array<{ symbol: string; longSamples: number; shortSamples: number }>;
-    shadowStats?: Array<{ totalOpened: number; openCount: number }>;
-  };
-  advancedLearning?: {
-    antiPattern?: { clusterCount: number; totalMembers: number };
-    replay?: { totalSamples: number };
-  };
+  team: Agent[];
+  /** What the user has told the team. `enforced`: MATS itself sees to it. */
+  rules: Array<{ text: string; enforced: boolean }>;
+  reply: string;
+  /** Who is taking an exam or working on its notes now. */
+  school: { member: Member; at: number } | null;
 }
 
 export interface AccountView {
@@ -239,14 +283,9 @@ export interface AccountView {
   validUntil: number | null;
 }
 
-export interface VersionState {
-  activeGenome: { version: number; parentVersion: number | null; promptRevision: string; createdAt: number };
-  liveMonitor: { trades: number; wins: number; cumulativeReturnBps: number; currentDrawdownPct: number };
-  rollbackPolicy: { minLiveTrades: number; minMeanReturnBps: number; maxDrawdownPct: number };
-  ledger: Array<{ ts: number; event: string; fromVersion: number; toVersion: number; summary: string }>;
-}
-
 export interface TelegramSettings {
+  /** Masked; empty when there is none. */
+  token: string;
   chatId: string;
   openEnabled: boolean;
   closeEnabled: boolean;

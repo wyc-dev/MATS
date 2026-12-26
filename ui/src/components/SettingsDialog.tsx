@@ -20,22 +20,15 @@ function Row({ title, text, children }: { title: string; text?: ReactNode; child
   );
 }
 
-/** One secret or address. What is saved shows masked and is never sent back to the page. */
-function Saved({ label, note, name, settings, onSaved }: { label: string; note?: string; name: string; settings: Record<string, string>; onSaved: () => void }) {
-  const { t, why } = useI18n();
-  const { notify } = useApp();
+/** The bot's token. What is saved shows masked and is never sent back to the page. */
+function Token({ saved, onSave }: { saved: string; onSave: (token: string) => Promise<void> }) {
+  const { t } = useI18n();
   const [value, setValue] = useState('');
   const [busy, run] = useBusy();
   const save = (next: string) =>
     run(async () => {
-      try {
-        await api.saveSettings({ [name]: next });
-        setValue('');
-        notify(t('saved'));
-        onSaved();
-      } catch (err) {
-        notify(t('notSaved', { why: why(err) }), true);
-      }
+      await onSave(next);
+      setValue('');
     });
   return (
     <form
@@ -46,18 +39,10 @@ function Saved({ label, note, name, settings, onSaved }: { label: string; note?:
       }}
     >
       <label className="field">
-        <span>{label}</span>
-        <input
-          type="password"
-          autoComplete="off"
-          spellCheck={false}
-          value={value}
-          placeholder={settings[name] || t('optional')}
-          onChange={(e) => setValue(e.target.value)}
-        />
-        {note && <span className="muted">{note}</span>}
+        <span>{t('tgToken')}</span>
+        <input type="password" autoComplete="off" spellCheck={false} value={value} placeholder={saved || t('optional')} onChange={(e) => setValue(e.target.value)} />
       </label>
-      {settings[name] && !value.trim() ? (
+      {saved && !value.trim() ? (
         <Button kind="quiet" busy={busy !== null} onClick={() => void save('')}>
           {t('remove')}
         </Button>
@@ -70,29 +55,27 @@ function Saved({ label, note, name, settings, onSaved }: { label: string; note?:
   );
 }
 
-function Telegram({ settings, onSaved }: { settings: Record<string, string>; onSaved: () => void }) {
+function Telegram() {
   const { t, why } = useI18n();
   const { notify } = useApp();
   const [telegram, setTelegram] = useState<TelegramSettings | null>(null);
   const [busy, run] = useBusy();
-  const hasToken = Boolean(settings['TELEGRAM_BOT_API']);
   useEffect(() => {
     void api.telegram().then(setTelegram, () => undefined);
   }, []);
+  if (!telegram) return null;
 
-  const change = (next: Partial<TelegramSettings>) => {
-    if (!telegram) return;
-    setTelegram({ ...telegram, ...next });
-    api.saveTelegram(next).catch((err: unknown) => {
-      setTelegram(telegram);
+  const change = async (next: Partial<TelegramSettings>) => {
+    try {
+      setTelegram(await api.saveTelegram(next));
+    } catch (err) {
       notify(t('notSaved', { why: why(err) }), true);
-    });
+    }
   };
   const find = () =>
     run(async () => {
       try {
-        await api.findTelegramChat();
-        setTelegram(await api.telegram());
+        setTelegram(await api.findTelegramChat());
         notify(t('tgFound'));
       } catch {
         notify(t('tgNotFound'), true);
@@ -102,8 +85,8 @@ function Telegram({ settings, onSaved }: { settings: Record<string, string>; onS
   return (
     <div className="stack">
       <p className="muted">{t('setTelegramText')}</p>
-      <Saved label={t('tgToken')} name="TELEGRAM_BOT_API" settings={settings} onSaved={onSaved} />
-      {hasToken && telegram && (
+      <Token saved={telegram.token} onSave={(token) => change({ token })} />
+      {telegram.token && (
         <>
           <div className="row">
             <span className="muted">{telegram.chatId ? t('tgFound') : t('tgFindText')}</span>
@@ -113,16 +96,32 @@ function Telegram({ settings, onSaved }: { settings: Record<string, string>; onS
           </div>
           {telegram.chatId && (
             <>
-              <Switch label={t('tgOpen')} checked={telegram.openEnabled} onChange={(openEnabled) => change({ openEnabled })} />
-              <Switch label={t('tgClose')} checked={telegram.closeEnabled} onChange={(closeEnabled) => change({ closeEnabled })} />
+              <Switch label={t('tgOpen')} checked={telegram.openEnabled} onChange={(openEnabled) => void change({ openEnabled })} />
+              <Switch label={t('tgClose')} checked={telegram.closeEnabled} onChange={(closeEnabled) => void change({ closeEnabled })} />
               {telegram.closeEnabled && (
-                <Switch label={t('tgProfit')} checked={telegram.profitOnlyClose} onChange={(profitOnlyClose) => change({ profitOnlyClose })} />
+                <Switch label={t('tgProfit')} checked={telegram.profitOnlyClose} onChange={(profitOnlyClose) => void change({ profitOnlyClose })} />
               )}
             </>
           )}
         </>
       )}
     </div>
+  );
+}
+
+function DailyReport() {
+  const { t, why } = useI18n();
+  const { live, notify } = useApp();
+  if (!live) return null;
+  return (
+    <Row title={t('setReport')} text={t('setReportText')}>
+      <Switch
+        label={t('setReport')}
+        bare
+        checked={live.settings.dailyReport}
+        onChange={(dailyReport) => void api.set({ dailyReport }).catch((err: unknown) => notify(t('notSaved', { why: why(err) }), true))}
+      />
+    </Row>
   );
 }
 
@@ -143,7 +142,7 @@ function StartOver() {
           confirm={t('setForgetButton')}
           disabled={typed !== 'RESET'}
           onConfirm={async () => {
-            await api.forgetEverything();
+            await api.startOver();
             notify(t('forgetDone'));
           }}
           onClose={() => {
@@ -171,14 +170,10 @@ const ACCOUNT_TEXT = {
 
 export function SettingsDialog() {
   const { t, lang, setLang } = useI18n();
-  const { ai, provider, account, open, stage } = useApp();
+  const { ai, provider, account, open, stage, live } = useApp();
   const accountState = account?.state ?? 'checking';
   const [theme, setTheme] = useTheme();
-  const [settings, setSettings] = useState<Record<string, string> | null>(null);
   const [token, setToken] = useState(readToken);
-
-  const load = () => void api.settings().then(setSettings, () => undefined);
-  useEffect(load, []);
 
   return (
     <Dialog title={t('settings')} onClose={() => open(null)}>
@@ -221,41 +216,34 @@ export function SettingsDialog() {
             {t(account?.address ? 'manage' : 'setConnect')}
           </Button>
         </Row>
-        {settings && (
-          <>
-            <Fold title={t('setTelegram')}>
-              <Telegram settings={settings} onSaved={load} />
-            </Fold>
-            <Fold title={t('setMore')}>
-              <div className="stack">
-                <Saved label={t('setMassive')} note={t('setMassiveNote')} name="MASSIVE_API_KEY" settings={settings} onSaved={load} />
-                <Saved label={t('setSupabaseUrl')} name="SUPABASE_URL" settings={settings} onSaved={load} />
-                <Saved label={t('setSupabaseKey')} name="SUPABASE_SERVICE_ROLE_KEY" settings={settings} onSaved={load} />
-                <form
-                  className="field-row"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    saveToken(token);
-                    location.reload();
-                  }}
-                >
-                  <label className="field">
-                    <span>{t('setToken')}</span>
-                    <input type="password" autoComplete="off" value={token} placeholder={t('optional')} onChange={(e) => setToken(e.target.value)} />
-                    <span className="muted">{t('setTokenText')}</span>
-                  </label>
-                  <Button type="submit">{t('save')}</Button>
-                </form>
-              </div>
-            </Fold>
-          </>
-        )}
+        <DailyReport />
+        <Fold title={t('setTelegram')}>
+          <Telegram />
+        </Fold>
+        <Fold title={t('setMore')}>
+          <form
+            className="field-row"
+            onSubmit={(e) => {
+              e.preventDefault();
+              saveToken(token);
+              location.reload();
+            }}
+          >
+            <label className="field">
+              <span>{t('setToken')}</span>
+              <input type="password" autoComplete="off" value={token} placeholder={t('optional')} onChange={(e) => setToken(e.target.value)} />
+              <span className="muted">{t('setTokenText')}</span>
+            </label>
+            <Button type="submit">{t('save')}</Button>
+          </form>
+        </Fold>
         <StartOver />
         <Row title={t('turnOff')} text={t('offText', { how: howToStart(t) })}>
           <Button small icon={Power} disabled={stage === 'offline'} onClick={() => open('off')}>
             {t('offDo')}
           </Button>
         </Row>
+        {live && <p className="muted version">MATS {live.version}</p>}
       </div>
     </Dialog>
   );

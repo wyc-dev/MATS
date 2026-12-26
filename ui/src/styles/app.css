@@ -1465,11 +1465,110 @@ input[type='range']::-moz-range-thumb {
   color: var(--warning);
 }
 
+.verdict-marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+/* The nine: under each other on a phone, side by side where there is room. */
+@media (min-width: 720px) {
+  .team {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+  }
+
+  .team > .member {
+    display: flex;
+    flex-direction: column;
+    padding: 1.25rem;
+    border: 1px solid var(--edge);
+    border-radius: var(--radius-control);
+    background: var(--raised);
+  }
+
+  .team > .member:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+
+  /* The figures and what is hidden stand at the same height in every row. */
+  .team > .member > .lines-said + *,
+  .team > .member > .measures {
+    margin-top: auto;
+  }
+}
+
+@media (min-width: 1024px) {
+  .team {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .team > .member:last-child:nth-child(odd) {
+    grid-column: auto;
+  }
+}
+
+/* What somebody said: the market, the word, the reason. */
+.lines-said {
+  display: grid;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+
+.lines-said li {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0 0.5rem;
+}
+
+.line-word {
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.line-why {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+
+.measures {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+  padding-block: 0.25rem;
+}
+
+.measures dd {
+  font-size: 0.9375rem;
+}
+
+.self-made {
+  padding-top: 0.75rem;
+}
+
 .told {
   display: grid;
   gap: 0.5rem;
   padding-top: 1.25rem;
   border-top: 1px solid var(--hairline);
+}
+
+.told-rules {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.told-rules li {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.version {
+  padding-top: 1rem;
+  font-size: 0.75rem;
 }
 
 /* ── Results ──────────────────────────────────────────── */

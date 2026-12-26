@@ -203,7 +203,7 @@ export function Setup() {
   const aiReady = provider?.state === 'ready';
   const marketReady = chosen.length > 0;
   const go = aiReady && marketReady;
-  const money = usd(live?.portfolio?.initialBalance ?? 1_000).replace('.00', '');
+  const money = usd(live?.money.start ?? 1_000).replace('.00', '');
   return (
     <>
       <div className="hero-words">

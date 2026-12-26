@@ -1,19 +1,18 @@
-import { Send } from 'lucide-react';
+import { Send, ShieldCheck, X } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { readable } from '../format';
 import { useI18n } from '../i18n';
 import { useApp } from '../state';
-import { Button, Elapsed, Panel, useBusy } from './ui';
+import { Button, Elapsed, IconButton, Panel, useBusy } from './ui';
 
 export function TellAI() {
   const { t, why } = useI18n();
   const { live, provider, notify, open } = useApp();
   const [text, setText] = useState('');
   const [busy, run] = useBusy();
-  const now = live?.rootCommandPrompt?.trim() ?? '';
-  const guide = live?.terminalSideGuide?.trim() ?? '';
   const ready = provider?.state === 'ready';
+  const rules = live?.rules ?? [];
 
   const send = (e: FormEvent) => {
     e.preventDefault();
@@ -22,17 +21,14 @@ export function TellAI() {
     if (!ready) return open('ai');
     void run(async () => {
       try {
-        const { prompt } = await api.tellAi(words, now);
+        await api.tellAi(words);
         setText('');
-        // Sometimes the AI asks back or sends the user to a slider: then its reply below says so.
-        if ((prompt.split(/^---$/m)[0] ?? '').trim() !== now) notify(t('tellDone'));
       } catch (err) {
         notify(t('tellFailed', { why: why(err) }), true);
       }
     });
   };
-
-  const clear = () => api.clearInstructions().catch((err: unknown) => notify(why(err), true));
+  const remove = (rule: string) => api.removeRule(rule).catch((err: unknown) => notify(why(err), true));
 
   return (
     <Panel title={t('tellTitle')} text={t('tellText')}>
@@ -62,22 +58,31 @@ export function TellAI() {
           </Button>
         </div>
       </form>
-      {guide && (
+      {live?.reply && (
         <div className="note note-good">
           <h4>{t('tellReply')}</h4>
-          <p className="said">{readable(guide)}</p>
+          <p className="said">{readable(live.reply)}</p>
         </div>
       )}
       <div className="told">
-        <div className="row">
-          <h3>{t('tellNow')}</h3>
-          {now && (
-            <Button small kind="quiet" onClick={clear}>
-              {t('tellClear')}
-            </Button>
-          )}
-        </div>
-        {now ? <p className="said">{readable(now)}</p> : <p className="muted">{t('tellNone')}</p>}
+        <h3>{t('tellNow')}</h3>
+        {rules.length === 0 ? (
+          <p className="muted">{t('tellNone')}</p>
+        ) : (
+          <ul className="told-rules">
+            {rules.map(({ text: rule, enforced }) => (
+              <li key={rule}>
+                <div>
+                  <p>{rule}</p>
+                  <p className="muted">
+                    {enforced && <ShieldCheck size={14} aria-hidden />} {t(enforced ? 'ruleEnforced' : 'ruleWeighed')}
+                  </p>
+                </div>
+                <IconButton className="icon-button-quiet" icon={X} label={t('ruleRemove', { rule })} onClick={() => void remove(rule)} />
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </Panel>
   );

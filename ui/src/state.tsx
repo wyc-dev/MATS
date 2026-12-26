@@ -3,8 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, listen, TOKEN_NEEDED } from './api';
 import { useI18n } from './i18n';
-import { sameMarket } from './format';
-import { isLost, ofMode, ownNote, TEAM } from './plain';
+import { isLost } from './plain';
 import type { AccountView, LiveData, Market, Position, ProvidersReply, ProviderStatus, TradeMode, TradeRecord } from './types';
 
 export type DialogName = 'ai' | 'account' | 'settings' | 'off' | 'token';
@@ -50,13 +49,9 @@ export interface AppState {
   reloadMarkets: () => void;
   market: (symbol: string) => Market | undefined;
 
-  /** The AI's words in everyday language, once they have been explained. */
+  /** Words from earlier versions in everyday language, once they have been explained. */
   plain: (words: string) => string | undefined;
   explain: (words: string[]) => Promise<void>;
-  /** Since when the last look is being explained. */
-  explaining: number | null;
-  /** Explains the last look by hand; missing when there is nothing left to explain. */
-  explainLook: (() => void) | undefined;
 
   starting: boolean;
   start: () => void;
@@ -113,9 +108,9 @@ interface Known {
 
 function stageOf(online: boolean | null, live: LiveData | null, { provider, chosen, accountLost }: Known): Stage {
   if (online === false) return 'offline';
-  if (!live?.status) return 'loading';
-  const busy = live.status.cycleInProgress;
-  if (live.systemPaused) {
+  if (!live) return 'loading';
+  const busy = live.look.since !== null;
+  if (live.paused) {
     if (!live.everStarted) return 'setup';
     return busy ? 'finishing' : 'paused';
   }
@@ -125,18 +120,10 @@ function stageOf(online: boolean | null, live: LiveData | null, { provider, chos
   return busy ? 'thinking' : 'waiting';
 }
 
-/** The words of the last look that are worth explaining. A failed answer explains itself. */
-function wordsOfLook(live: LiveData | null, chosen: readonly string[]): string[] {
-  const verdicts = live?.consensus?.perSymbolConsensus?.filter((v) => chosen.some((c) => sameMarket(c, v.symbol))) ?? [];
-  const team = live?.agentThoughts?.filter((a) => TEAM.some((role) => role === a.agentRole) && !a.metadata?.fallback) ?? [];
-  const words = [...verdicts.map((v) => v.rationale ?? ''), ...team.map((a) => a.thought)];
-  return [...new Set(words.filter((w) => w.trim()))].slice(0, 20);
-}
-
 const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 export function AppProvider({ children }: { children: ReactNode }) {
-  const { t, why, lang } = useI18n();
+  const { why, lang } = useI18n();
   const [online, setOnline] = useState<boolean | null>(null);
   const [live, setLive] = useState<LiveData | null>(null);
   const [ai, setAi] = useState<ProvidersReply | null>(null);
@@ -201,11 +188,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const bySymbol = useMemo(() => new Map(markets?.map((m) => [m.symbol.toLowerCase(), m])), [markets]);
   const market = useCallback((symbol: string) => bySymbol.get(symbol.toLowerCase()), [bySymbol]);
 
-  const saved = live?.tradingMarkets;
+  const saved = live?.settings.tradingMarkets;
   useEffect(() => {
     if (!wanted) return;
     if (saved && same(wanted, saved)) return setWanted(null);
-    // The server takes one change every three seconds. After ten it has had its chance: show what it says.
+    // After ten seconds the server has had its chance: show what it says.
     const timer = window.setTimeout(() => setWanted(null), 10_000);
     return () => window.clearTimeout(timer);
   }, [wanted, saved]);
@@ -222,20 +209,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const provider = ai?.providers.find((p) => p.id === ai.defaultProvider);
-  const mode = live?.marketAgent?.config?.tradeMode ?? 'paper';
+  const mode = live?.settings.tradeMode ?? 'paper';
   const accountLost = mode === 'real' && account?.state === 'refused';
   const stage = stageOf(online, live, { provider, chosen, accountLost });
 
   // The server tells the new state within a second; until then the button shows that it was pressed.
-  const running = live ? !live.systemPaused : undefined;
+  const running = live ? !live.paused : undefined;
   useEffect(() => setStarting(false), [running]);
   const start = useCallback(() => {
     setStarting(true);
-    api.start().catch((err: unknown) => {
+    api.start(lang).catch((err: unknown) => {
       setStarting(false);
       complain(err);
     });
-  }, [complain]);
+  }, [complain, lang]);
   const pause = useCallback(() => {
     setStarting(true);
     api.pause().catch((err: unknown) => {
@@ -244,21 +231,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
     });
   }, [complain]);
 
-  const positions = useMemo(() => {
-    const all = ofMode(Object.values(live?.portfolio?.positions ?? {}), mode);
-    return all.sort((a, b) => b.openedAt - a.openedAt);
-  }, [live, mode]);
-  const trades = useMemo(() => {
-    const closed = (live?.tradeRecords ?? []).filter((t) => t.status !== 'open' && t.closedAt > 0);
-    return ofMode(closed, mode).sort((a, b) => b.closedAt - a.closedAt);
-  }, [live, mode]);
+  // The team writes its reasons in the language of the page.
+  const written = live?.settings.language;
+  const told = useRef<string | null>(null);
+  useEffect(() => {
+    if (!written || told.current === lang) return;
+    told.current = lang;
+    if (written !== lang) api.set({ language: lang }).catch(() => undefined);
+  }, [written, lang]);
+
+  const positions = useMemo(() => (live?.open ?? []).toSorted((a, b) => b.openedAt - a.openedAt), [live]);
+  // Closed trades can be thousands: they are asked for only when something has been added.
+  const [trades, setTrades] = useState<TradeRecord[]>([]);
+  const stamp = live?.closedStamp;
+  useEffect(() => {
+    if (stamp === undefined) return;
+    let late = false;
+    const load = (tries: number): void =>
+      void api.trades().then(
+        (list) => !late && setTrades(list.toSorted((a, b) => b.closedAt - a.closedAt)),
+        () => !late && tries > 0 && window.setTimeout(load, 2_000, tries - 1),
+      );
+    load(5);
+    return () => {
+      late = true;
+    };
+  }, [stamp]);
 
   const [plainWords, setPlainWords] = useState<ReadonlyMap<string, string>>(new Map());
-  const [explaining, setExplaining] = useState<number | null>(null);
-  const plain = useCallback(
-    (words: string) => ownNote(words, t) ?? plainWords.get(`${lang}|${words}`),
-    [plainWords, lang, t],
-  );
+  const plain = useCallback((words: string) => plainWords.get(`${lang}|${words}`), [plainWords, lang]);
   const explain = useCallback(
     async (words: string[]) => {
       const simple = await api.plainWords(words, lang);
@@ -266,40 +267,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     },
     [lang],
   );
-
-  // Everything the team said in the last look, explained with one question to the AI.
-  const said = useMemo(() => wordsOfLook(live, chosen), [live, chosen]);
-  const unexplained = said.filter((words) => !plain(words));
-  const pending = unexplained.join('\u0000');
-  const [explainFailed, setExplainFailed] = useState(false);
-  const explainAll = useCallback(
-    (quiet: boolean) => {
-      if (!pending) return;
-      setExplaining(Date.now());
-      explain(pending.split('\u0000'))
-        .then(
-          () => setExplainFailed(false),
-          (err: unknown) => {
-            setExplainFailed(true);
-            if (!quiet) complain(err);
-          },
-        )
-        .finally(() => setExplaining(null));
-    },
-    [pending, explain, complain],
-  );
-  // By itself only while MATS runs: Pause promises that no quota is used.
-  const looked = live?.consensus?.timestamp;
-  const mayAsk = stage === 'waiting' && provider?.state === 'ready';
-  const asked = useRef('');
-  useEffect(() => {
-    const look = `${lang}|${looked}`;
-    if (!mayAsk || !looked || !pending || asked.current === look) return;
-    asked.current = look;
-    explainAll(true);
-  }, [mayAsk, looked, lang, pending, explainAll]);
-  const willAsk = mayAsk && asked.current !== `${lang}|${looked}`;
-  const canExplain = pending !== '' && explaining === null && provider?.state === 'ready' && (explainFailed || !willAsk);
 
   const value: AppState = {
     live,
@@ -320,8 +287,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     market,
     plain,
     explain,
-    explaining,
-    explainLook: canExplain ? () => explainAll(false) : undefined,
     starting,
     start,
     pause,

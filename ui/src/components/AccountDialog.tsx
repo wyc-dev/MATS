@@ -304,7 +304,7 @@ export function ModeDialog({ to, onClose }: { to: TradeMode; onClose: () => void
   const { live, account, positions, trades, notify } = useApp();
   const [understood, setUnderstood] = useState(false);
   const real = to === 'real';
-  const config = live?.marketAgent?.config;
+  const config = live?.settings;
   const equity = account?.equity ?? 0;
   const size = Math.max(10, equity * (config?.positionSizePct ?? 0.1));
 

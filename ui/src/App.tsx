@@ -36,25 +36,27 @@ const useWide = () =>
     () => wide.matches,
   );
 
-/** Two columns, as before: left what you set, right what comes of it. */
+/** Left what you set, right what comes of it; below, over the whole width, the nine who do it. */
 function Desktop() {
   return (
-    <div className="columns">
-      <div className="column">
-        <MoneyPanel />
-        <RiskPanel />
-        <MarketPanel />
-        <TellAI />
+    <>
+      <div className="columns">
+        <div className="column">
+          <MoneyPanel />
+          <RiskPanel />
+          <MarketPanel />
+        </div>
+        <div className="column">
+          <OpenTrades />
+          <DecisionPanel />
+          <TellAI />
+          <ResultsPanel />
+          <HistoryPanel />
+        </div>
       </div>
-      <div className="column">
-        <OpenTrades />
-        <DecisionPanel />
-        <TeamPanel />
-        <ResultsPanel />
-        <HistoryPanel />
-        <AdvancedPanel />
-      </div>
-    </div>
+      <TeamPanel />
+      <AdvancedPanel />
+    </>
   );
 }
 

@@ -1,6 +1,6 @@
-import { fullName, sameMarket, ticker } from '../format';
+import { sameMarket } from '../format';
 import { useI18n } from '../i18n';
-import { closeReason } from '../plain';
+import { closeReason, nameOf } from '../plain';
 import { useApp } from '../state';
 import type { TradeRecord } from '../types';
 import { Change, Empty, Panel, Stat } from './ui';
@@ -68,10 +68,7 @@ export function ResultsPanel() {
   const averageWin = won.length ? sum(won) / won.length : null;
   const averageLoss = lost.length ? sum(lost) / lost.length : null;
   const payoff = averageWin && averageLoss ? averageWin / -averageLoss : null;
-  const marketName = (trade: TradeRecord) => {
-    const symbol = chosen.find((s) => sameMarket(s, trade.symbol)) ?? trade.symbol;
-    return fullName(symbol, lang) ?? ticker(symbol);
-  };
+  const marketName = (trade: TradeRecord) => nameOf(chosen.find((s) => sameMarket(s, trade.symbol)) ?? trade.symbol, lang);
   return (
     <Panel title={t('resultsTitle')}>
       <p className="muted">{t('totalResult')}</p>

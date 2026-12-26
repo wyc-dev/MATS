@@ -4,8 +4,8 @@
 //
 // A look begins with arithmetic. The AI is asked only about markets in which a
 // trade is open or could be opened, and only when something has happened since
-// the last time: a move, another condition, a trade, several new headlines, or
-// an hour gone by. A quiet market costs no question.
+// the last time: a move, another condition, the end of a trade, several new
+// headlines, or an hour gone by. A quiet market costs no question.
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -87,9 +87,10 @@ const newlyFree = ({ buy, sell }: Barriers, before: string) => (!buy && !before.
 export function reasonToAsk(sheet: Sheet, last: Asked | undefined, now: number): Reason | null {
   if (!last) return 'first';
   if (now - last.at >= RENEWED_AFTER_MS) return 'hour';
-  if ((sheet.open?.openedAt ?? null) !== last.trade) return 'trade';
+  // A trade has ended. One that the team has only just opened itself is no news.
+  if (last.trade !== null && sheet.open?.openedAt !== last.trade) return 'trade';
   if (sheet.condition !== last.condition) return 'condition';
-  if (newlyFree(sheet.barriers, last.free)) return 'free';
+  if (!sheet.open && newlyFree(sheet.barriers, last.free)) return 'free';
   if (sheet.usualHour && Math.abs(sheet.price / last.price - 1) >= MOVED * sheet.usualHour) return 'moved';
   return sheet.news.filter((h) => h.at !== null && h.at > last.at).length >= NEW_HEADLINES ? 'news' : null;
 }

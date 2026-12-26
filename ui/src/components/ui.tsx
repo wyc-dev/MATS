@@ -4,7 +4,6 @@ import { ChevronDown, LoaderCircle, MessageCircleQuestion, X, type LucideIcon } 
 import { useCallback, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { pctChange, readable, usdChange } from '../format';
 import { useI18n, type TextKey } from '../i18n';
-import { ownNote } from '../plain';
 import { useApp, useNow } from '../state';
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
@@ -98,7 +97,7 @@ export function Badge({ tone = 'neutral', dot, children }: { tone?: Tone; dot?: 
   );
 }
 
-export function Stat({ label, children, note }: { label: string; children: ReactNode; note?: ReactNode }) {
+export function Stat({ label, children, note }: { label: ReactNode; children: ReactNode; note?: ReactNode }) {
   return (
     <div className="stat">
       <dt>{label}</dt>
@@ -150,11 +149,12 @@ export function Segmented<T extends string>({ label, value, options, onChange, d
   );
 }
 
-export function Switch({ label, checked, onChange, disabled }: { label: string; checked: boolean; onChange: (on: boolean) => void; disabled?: boolean }) {
+/** `bare`: its words stand beside it already. */
+export function Switch({ label, checked, onChange, disabled, bare }: { label: string; checked: boolean; onChange: (on: boolean) => void; disabled?: boolean; bare?: boolean }) {
   return (
     <label className="switch">
-      <span>{label}</span>
-      <input type="checkbox" role="switch" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+      {!bare && <span>{label}</span>}
+      <input type="checkbox" role="switch" aria-label={bare ? label : undefined} checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
       <span className="switch-track" aria-hidden />
     </label>
   );
@@ -238,7 +238,7 @@ export function Dialog({ title, onClose, children, footer }: { title: string; on
 export function AiWords({ words }: { words: string }) {
   const { t } = useI18n();
   const simple = useApp().plain(words);
-  if (!simple || ownNote(words, t)) return <p className="said">{simple ?? readable(words)}</p>;
+  if (!simple) return <p className="said">{readable(words)}</p>;
   return (
     <>
       <p className="said">{simple}</p>
@@ -262,24 +262,6 @@ export function ExplainButton({ words }: { words: string[] }) {
       {since === null ? t('explain') : <Elapsed since={since}>{(time) => t('explaining', { time })}</Elapsed>}
     </Button>
   );
-}
-
-/** The same for the whole last look: it happens by itself while MATS runs. */
-export function ExplainLook() {
-  const { t } = useI18n();
-  const { explaining, explainLook } = useApp();
-  if (explaining !== null) {
-    return (
-      <span className="muted">
-        <Elapsed since={explaining}>{(time) => t('explaining', { time })}</Elapsed>
-      </span>
-    );
-  }
-  return explainLook ? (
-    <Button small kind="quiet" icon={MessageCircleQuestion} onClick={explainLook}>
-      {t('explain')}
-    </Button>
-  ) : null;
 }
 
 interface ConfirmProps {

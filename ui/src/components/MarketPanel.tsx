@@ -1,8 +1,8 @@
 import { X } from 'lucide-react';
 import { useState } from 'react';
-import { fullName, price, sameMarket, ticker } from '../format';
+import { price, sameMarket } from '../format';
 import { useI18n } from '../i18n';
-import { toAction } from '../plain';
+import { nameOf as fullNameOf } from '../plain';
 import { useApp } from '../state';
 import { Chart } from './Chart';
 import { MarketFinder, MarketName } from './MarketFinder';
@@ -11,9 +11,9 @@ import { Badge, Change, Confirm, Panel } from './ui';
 function ChosenRow({ symbol, shown, onShow, onRemove }: { symbol: string; shown: boolean; onShow: () => void; onRemove: () => void }) {
   const { t, lang } = useI18n();
   const { live, market, positions } = useApp();
-  const name = fullName(symbol, lang) ?? ticker(symbol);
+  const name = fullNameOf(symbol, lang);
   const now = market(symbol);
-  const decided = live?.consensus?.perSymbolConsensus?.find((v) => sameMarket(v.symbol, symbol))?.action;
+  const seen = live?.look.markets.find((m) => sameMarket(m.symbol, symbol));
   const holds = positions.some((p) => sameMarket(p.symbol, symbol));
   return (
     <li className={shown ? 'chosen chosen-shown' : 'chosen'}>
@@ -25,8 +25,8 @@ function ChosenRow({ symbol, shown, onShow, onRemove }: { symbol: string; shown:
         </span>
         {holds ? (
           <Badge tone="accent">{t('hasTrade')}</Badge>
-        ) : decided !== undefined ? (
-          <Badge>{t(`short_${toAction(decided)}`)}</Badge>
+        ) : seen ? (
+          <Badge>{t(seen.decision ? `short_${seen.decision.action}` : 'short_hold')}</Badge>
         ) : (
           <span className="muted chosen-none">{t('notLookedYet')}</span>
         )}
@@ -48,7 +48,7 @@ export function MarketPanel() {
   const remove = (symbol: string) => setChosen(chosen.filter((s) => !sameMarket(s, symbol)));
   const askRemove = (symbol: string) =>
     positions.some((p) => sameMarket(p.symbol, symbol)) ? setRemoving(symbol) : remove(symbol);
-  const nameOf = (symbol: string) => fullName(symbol, lang) ?? ticker(symbol);
+  const nameOf = (symbol: string) => fullNameOf(symbol, lang);
 
   return (
     <Panel title={t('marketsTitle')} aside={<Badge>{t('marketsCount', { n: chosen.length })}</Badge>}>

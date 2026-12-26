@@ -149,10 +149,14 @@ export class Markets {
     return this.list;
   }
 
-  /** From the last list, however the symbol is spelled. */
+  /** From the last list, however the symbol is spelled, also without its exchange. */
   find(symbol: string): Market | undefined {
     const wanted = normalizeSymbol(symbol);
-    return this.list.find((m) => normalizeSymbol(m.symbol) === wanted) ?? this.list.find((m) => m.symbol.toLowerCase() === wanted.toLowerCase());
+    return (
+      this.list.find((m) => normalizeSymbol(m.symbol) === wanted) ??
+      this.list.find((m) => m.symbol.toLowerCase() === wanted.toLowerCase()) ??
+      this.list.find((m) => m.name.toLowerCase() === wanted.toLowerCase())
+    );
   }
 
   /** The spelling Hyperliquid understands: 'btc' → 'BTC', 'kpepe' → 'kPEPE'. */

@@ -10,7 +10,7 @@ export function MainButton() {
   const { t } = useI18n();
   const { live, stage, starting, start, pause, provider, open } = useApp();
   if (!live?.everStarted || stage === 'offline' || stage === 'loading') return null;
-  if (!live.systemPaused) {
+  if (!live.paused) {
     return (
       <Button icon={Pause} busy={starting} onClick={pause}>
         {t('pause')}

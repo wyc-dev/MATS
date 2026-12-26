@@ -1,99 +1,88 @@
 import { CircleCheck, CircleSlash } from 'lucide-react';
-import { fullName, pct, readable, sameMarket, ticker } from '../format';
+import { pct, readable, sameMarket } from '../format';
 import { useI18n } from '../i18n';
-import { blockedBy, ownNote, toAction, whyNoAnswer, type Action } from '../plain';
+import { closedNow, nameOf, outcomeOf, whyNoAnswer } from '../plain';
 import { useApp, useNow } from '../state';
-import { Badge, Empty, ExplainLook, Fold, Panel, type Tone } from './ui';
+import type { Decision } from '../types';
+import { Badge, Empty, Panel, type Tone } from './ui';
 
-const TONES: Record<Action, Tone> = { buy: 'accent', sell: 'accent', close: 'warn', hold: 'neutral' };
+const TONES: Record<Decision['action'], Tone> = { buy: 'accent', sell: 'accent', close: 'warn', hold: 'neutral' };
 
 function Verdict({ symbol }: { symbol: string }) {
-  const { t, lang } = useI18n();
-  const { live, plain } = useApp();
-  const consensus = live?.consensus;
-  const verdict = consensus?.perSymbolConsensus?.find((v) => sameMarket(v.symbol, symbol));
-  const action = toAction(verdict?.action);
-  const reason = verdict?.rationale?.trim() ?? '';
-  // A note of MATS itself is already in the reader's language; there is no original to show.
-  const fixed = ownNote(reason, t) !== undefined;
-  // The audit of this look only: an older one belongs to an older decision.
-  const audit = live?.decisionAudit?.findLast(
-    (a) => sameMarket(a.symbol, symbol) && consensus && Math.abs(a.timestamp - consensus.timestamp) < 180_000,
-  );
-  const wanted = action === 'buy' || action === 'sell';
-  const blocked = wanted && audit ? blockedBy(audit) : null;
-  const own = live?.ownTrades?.some((p) => sameMarket(p.symbol, symbol)) ?? false;
+  const i18n = useI18n();
+  const { t, lang, ago } = i18n;
+  const { live, positions } = useApp();
+  const now = useNow(10_000);
+  const view = live?.look.markets.find((m) => sameMarket(m.symbol, symbol));
+  const decision = view?.decision;
+  const running = positions.some((p) => sameMarket(p.symbol, symbol));
+  const own = live?.ownTrades.some((p) => sameMarket(p.symbol, symbol)) ?? false;
+  const outcome = decision ? outcomeOf(decision, i18n) : null;
+  // With an open trade there is always something to decide.
+  const closed = view && !running && !own ? closedNow(view, i18n) : null;
+  const action = decision?.action === 'hold' && running ? 'keep' : decision?.action;
   return (
     <li className="verdict">
       <div className="verdict-head">
-        <h3>{fullName(symbol, lang) ?? ticker(symbol)}</h3>
-        {verdict ? <Badge tone={TONES[action]}>{t(`short_${action}`)}</Badge> : <span className="muted">{t('notLookedYet')}</span>}
+        <h3>{nameOf(symbol, lang)}</h3>
+        <span className="verdict-marks">
+          {view?.condition && <Badge>{t(`is_${view.condition}`)}</Badge>}
+          {decision && action && <Badge tone={TONES[decision.action]}>{t(`short_${action}`)}</Badge>}
+          {!view && <span className="muted">{t('notLookedYet')}</span>}
+        </span>
       </div>
-      {verdict && (
+      {decision && action && (
         <>
           <p className="verdict-line">
             {t(`act_${action}`)}
-            {verdict.confidence > 0 && <span className="muted"> · {t('sure', { n: pct(verdict.confidence) })}</span>}
+            <span className="muted">
+              {decision.strength > 0 && ` · ${t('sure', { n: pct(decision.strength) })}`} · {ago(decision.at, now)}
+            </span>
           </p>
-          {wanted && audit?.executed && (
-            <p className="outcome">
-              <CircleCheck size={16} aria-hidden /> {t('traded')}
+          {decision.why && <p className="said">{readable(decision.why)}</p>}
+          {decision.wrongIf && action !== 'hold' && <p className="muted">{t('wrongIf', { what: readable(decision.wrongIf) })}</p>}
+          {outcome && (
+            <p className={outcome.done ? 'outcome' : 'outcome outcome-no'}>
+              {outcome.done ? <CircleCheck size={16} aria-hidden /> : <CircleSlash size={16} aria-hidden />} {outcome.text}
             </p>
-          )}
-          {blocked && !own && (
-            <p className="outcome outcome-no">
-              <CircleSlash size={16} aria-hidden /> {t('notTraded', { why: t(blocked.key) })}
-            </p>
-          )}
-          {reason && plain(reason) && <p className="said">{plain(reason)}</p>}
-          {((reason && !fixed) || blocked?.detail) && (
-            <Fold title={t(plain(reason) ? 'aiOriginal' : 'aiReason')}>
-              {!fixed && <p className="said muted">{readable(reason)}</p>}
-              {blocked?.detail && <p className="muted mono">{blocked.detail}</p>}
-            </Fold>
           )}
         </>
       )}
-      {own && <p className="muted">{t('ownHere')}</p>}
+      {own ? (
+        <p className="muted">{t('ownHere')}</p>
+      ) : closed ? (
+        <p className="muted">{t('closedNow', { why: closed })}</p>
+      ) : (
+        view && !decision && <p className="muted">{t('notDecided')}</p>
+      )}
     </li>
   );
 }
 
 export function DecisionPanel() {
   const { t, ago } = useI18n();
-  const { live, chosen, positions, stage } = useApp();
+  const { live, chosen, positions } = useApp();
   const now = useNow(10_000);
-  const consensus = live?.consensus;
-  const leader = live?.agentThoughts?.find((a) => a.agentRole === 'meta_agent');
-  const failed = Boolean(leader?.metadata?.fallback) && !consensus?.perSymbolConsensus?.length;
-
-  // A removed market stays here while its trade is open: the AI still decides about it.
+  const look = live?.look;
+  if (!look) return null;
+  const leader = look.members.find((m) => m.member === 'meta_agent');
+  const failed = look.questions > 0 && leader?.failure;
+  // A removed market stays here while its trade is open: the team still decides about it.
   const held = positions.map((p) => p.symbol).filter((symbol) => !chosen.some((c) => sameMarket(c, symbol)));
-
   return (
-    <Panel
-      title={t('decisionTitle')}
-      aside={
-        consensus && (
-          <span className="panel-aside">
-            <ExplainLook />
-            <span className="muted">{ago(consensus.timestamp, now)}</span>
-          </span>
-        )
-      }
-    >
-      {!consensus || (stage === 'setup' && !consensus.perSymbolConsensus?.length) ? (
+    <Panel title={t('decisionTitle')} aside={look.at > 0 && <span className="muted">{ago(look.at, now)}</span>}>
+      {look.at === 0 ? (
         <Empty title={t('decisionNone')}>{t('decisionNoneText')}</Empty>
-      ) : failed ? (
-        <p className="note note-warn">
-          {t('decisionFailed', { why: whyNoAnswer(leader, t) })}
-        </p>
       ) : (
-        <ul className="verdicts">
-          {[...chosen, ...held].map((symbol) => (
-            <Verdict key={symbol} symbol={symbol} />
-          ))}
-        </ul>
+        <>
+          {failed && <p className="note note-warn">{t('decisionFailed', { why: whyNoAnswer(leader.failure, t) })}</p>}
+          {!failed && look.since === null && look.questions === 0 && <p className="note note-plain">{t('nobodyAsked')}</p>}
+          <ul className="verdicts">
+            {[...chosen, ...held].map((symbol) => (
+              <Verdict key={symbol} symbol={symbol} />
+            ))}
+          </ul>
+        </>
       )}
     </Panel>
   );

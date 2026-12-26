@@ -102,14 +102,18 @@ describe('the desk', () => {
     for (const q of asked) expect(q.user).not.toContain('BTC');
   });
 
-  it('asks again after an hour, when a trade has been opened, for fresh headlines, and when the owner wants it', async () => {
+  it('asks again when a trade has ended, for fresh headlines, after an hour, and when the owner wants it', async () => {
     const { state, open } = room();
     const desk = open();
     await desk.look(standing(), undefined, NOW);
     const later = (minutes: number) => (state.now = NOW + minutes * 60_000);
+    state.running = ['BTC', 'ETH'];
+    const both = [trade('BTC', NOW + 60_000), trade('ETH', NOW + 60_000)];
+    // The team has only just opened them itself.
+    expect(reasons(await desk.look(standing({ open: both }), undefined, later(5)))).toEqual({});
+    expect(reasons(await desk.look(standing({ open: both, wanted: true }), undefined, later(10)))).toEqual({ BTC: 'wanted', ETH: 'wanted' });
     state.running = ['BTC'];
-    expect(reasons(await desk.look(standing({ open: [trade('BTC', NOW + 60_000)] }), undefined, later(5)))).toEqual({ BTC: 'trade' });
-    expect(reasons(await desk.look(standing({ open: [trade('BTC', NOW + 60_000)], wanted: true }), undefined, later(10)))).toEqual({ BTC: 'wanted', ETH: 'wanted' });
+    expect(reasons(await desk.look(standing({ open: [trade('BTC', NOW + 60_000)] }), undefined, later(15)))).toEqual({ ETH: 'trade' });
     expect(reasons(await desk.look(standing({ open: [trade('BTC', NOW + 60_000)] }), undefined, later(20)))).toEqual({});
     state.news = [1, 2, 3].map((i) => ({ title: `headline ${i}`, source: 'x', at: NOW + (20 + i) * 60_000 }) as Headline);
     expect(Object.values(reasons(await desk.look(standing({ open: [trade('BTC', NOW + 60_000)] }), undefined, later(25))))).toEqual(['news', 'news']);

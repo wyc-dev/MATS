@@ -3,19 +3,20 @@
 import type {
   AccountView,
   Candle,
+  Language,
   LiveData,
   LoginState,
   Market,
+  Member,
   ModelInfo,
   ProviderId,
   ProvidersReply,
   ProviderStatus,
-  Risk,
-  RoleModel,
+  Role,
   TelegramSettings,
   TestReply,
   TradeMode,
-  VersionState,
+  TradeRecord,
 } from './types';
 
 const TOKEN_KEY = 'mats_api_token';
@@ -108,9 +109,12 @@ export const api = {
   cancelLogin: (provider: ProviderId) => post('/providers/login/cancel', { provider }),
   sendLoginCode: (provider: ProviderId, code: string) => post('/providers/login/code', { provider, code }),
 
-  roleModels: () => call<{ assignments: RoleModel[] }>('/models').then((r) => r.assignments),
-  assignModel: (role: string, provider: ProviderId, model: string) => post('/models/assign', { role, provider, model }),
-  resetModel: (role: string) => post('/models/reset', { role }),
+  /** `inherit`: back to the AI that is chosen for all. */
+  assignModel: (role: Role, choice: { provider: string; model: string } | 'inherit') =>
+    choice === 'inherit' ? post('/models/reset', { role }) : post('/models/assign', { role, ...choice }),
+  examine: (role: Member) => post('/agents/exam', { role }),
+  /** Back to notes the agent has used before. */
+  earlierNotes: (role: Member, version: number) => post('/agents/back', { role, version }),
 
   account: () => call<{ account: AccountView }>('/account').then((r) => r.account),
   connectAccount: (privateKey: string) => post<{ account: AccountView }>('/account', { privateKey }).then((r) => r.account),
@@ -118,42 +122,33 @@ export const api = {
   permission: (address: string, chainId: string) => post<{ typedData: unknown }>('/account/wallet', { address, chainId }).then((r) => r.typedData),
   givePermission: (signature: string) => post<{ account: AccountView }>('/account/wallet/finish', { signature }).then((r) => r.account),
   removeAccount: () => post('/account/remove'),
-  setMode: (mode: TradeMode) => post('/market-agent/trade-mode', { mode }),
+  setMode: (mode: TradeMode) => post('/trade-mode', { mode }),
 
-  setRisk: (risk: Risk) => post('/risk', { risk }),
-
-  start: () => post('/resume'),
+  start: (language: Language) => post('/start', { language }),
   pause: () => post('/pause'),
-  lookNow: () => post('/cycle/trigger'),
+  lookNow: () => post('/look'),
   turnOff: () => post('/shutdown'),
+  startOver: () => post('/start-over'),
 
-  markets: () => call<{ symbols: Market[] }>('/market-agent/all-symbols').then((r) => r.symbols),
-  setMarkets: (markets: string[]) => post('/market-agent/trading-markets', { markets }),
+  set: (change: Partial<Omit<LiveData['settings'], 'tradeMode' | 'tradingMarkets'>>) => post('/settings', change),
+  markets: () => call<{ markets: Market[] }>('/markets').then((r) => r.markets),
+  setMarkets: (markets: string[]) => post('/markets', { markets }),
   candles: (symbol: string, interval: string) =>
-    call<{ candles: Candle[] }>(`/candles?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=200`).then((r) => r.candles),
-  setPeriod: (minutes: number) => post('/market-agent/cycle-period', { minutes }),
-  setSize: (pct: number) => post('/market-agent/position-size', { pct }),
-  setLeverage: (leverage: number) => post('/market-agent/leverage', { leverage }),
-  setLimit: (pct: number) => post('/market-agent/max-portion', { pct }),
+    call<{ candles: Candle[] }>(`/candles?symbol=${encodeURIComponent(symbol)}&interval=${interval}`).then((r) => r.candles),
 
-  closeTrade: (symbol: string) => post('/positions/close', { symbol }),
-  closeAll: () => post('/positions/close-all'),
-  deleteTrade: (tradeId: string) => post('/trades/delete', { tradeId }),
+  trades: () => call<{ trades: TradeRecord[] }>('/trades').then((r) => r.trades),
+  closeTrade: (symbol: string) => post('/trades/close', { symbol }),
+  closeAll: () => post('/trades/close-all'),
+  deleteTrade: (id: string) => post('/trades/delete', { id }),
 
-  tellAi: (input: string, currentPrompt: string) => post<{ prompt: string }>('/terminal-agent/input', { input, currentPrompt }),
+  tellAi: (words: string) => post<{ reply: string }>('/rules', { words }).then((r) => r.reply),
+  removeRule: (text: string) => post('/rules/remove', { text }),
   /** The notes in everyday words, in the same order. One question to the AI for all of them. */
-  plainWords: (notes: string[], language: 'en' | 'zh') => post<{ notes: string[] }>('/plain-words', { notes, language }).then((r) => r.notes),
-  clearInstructions: () => post('/terminal-agent/sync-prompt', { prompt: '' }),
+  plainWords: (notes: string[], language: Language) => post<{ notes: string[] }>('/plain-words', { notes, language }).then((r) => r.notes),
 
-  settings: () => call<{ settings: Record<string, string> }>('/settings/env').then((r) => r.settings),
-  saveSettings: (settings: Record<string, string>) => post('/settings/env', { settings }),
-  telegram: () => call<TelegramSettings>('/tg-signal'),
-  saveTelegram: (change: Partial<TelegramSettings>) => post<TelegramSettings>('/tg-signal', change),
-  findTelegramChat: () => post<TelegramSettings>('/tg-signal/discover'),
-
-  version: () => call<VersionState>('/evolution/state'),
-  previousVersion: () => post('/evolution/rollback', { reason: 'Chosen by the user in the dashboard' }),
-  forgetEverything: () => post('/evolution/reset-trade-history').then(() => post('/paper/reset-trades')),
+  telegram: () => call<TelegramSettings>('/telegram'),
+  saveTelegram: (change: Partial<TelegramSettings>) => post<TelegramSettings>('/telegram', change),
+  findTelegramChat: () => post<TelegramSettings>('/telegram/find'),
 };
 
 /** One connection to the live data, until it breaks. (EventSource cannot send the access token.) */

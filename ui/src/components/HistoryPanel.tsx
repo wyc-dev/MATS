@@ -1,9 +1,9 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../api';
-import { fullName, price, ticker, usd } from '../format';
+import { price, usd } from '../format';
 import { useI18n } from '../i18n';
-import { closedByWords, closeReason, saysSomething } from '../plain';
+import { closedByWords, closeReason, nameOf, saysSomething } from '../plain';
 import { useApp } from '../state';
 import type { TradeRecord } from '../types';
 import { SideBadge } from './OpenTrades';
@@ -36,7 +36,7 @@ function PastTrade({ trade, onDelete }: { trade: TradeRecord; onDelete: () => vo
       <details className="past">
         <summary>
           <span className="past-name">
-            <strong>{fullName(trade.symbol, lang) ?? ticker(trade.symbol)}</strong>
+            <strong>{nameOf(trade.symbol, lang)}</strong>
             <SideBadge side={trade.side} />
           </span>
           <span className="past-time muted">{time.format(trade.closedAt)}</span>
