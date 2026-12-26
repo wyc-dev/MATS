@@ -2,7 +2,7 @@
 
 Version 2 had grown to 190 files and 95,000 lines. One look at three markets asked the AI 29 questions, 440,000 characters in all. We recorded such a look, followed every answer to the point where it was used, and kept what changed a decision.
 
-One of the 29 answers did: the Leader's last word. Everything below had no effect, did harm, or did the work of something else a second time. Version 3 asks four to seven questions, each with a job of its own, in 100 files and 15,000 lines.
+One of the 29 answers did: the Leader's last word. Everything below had no effect, did harm, or did the work of something else a second time. Version 3 asks four to seven questions, each with a job of its own, in about 100 files and 15,000 lines.
 
 Nothing is lost: `git show d0b55e0:<file>` prints any file named here. The daily record from August and September was made with version 2.0.865 to 2.0.875 ([track record](track-record.md)).
 
@@ -34,10 +34,10 @@ Now `team/scoreboard.ts` compares **every** view of every agent, traded or not, 
 | Removed | Why |
 |---|---|
 | `analysis/mom24-guard`: buy only after a rise of 0.5 % in 24 hours | It did harm. Over 100 days in twelve markets on Hyperliquid, the purchases it allowed did 0.26 % worse per trade than the ones it stopped (t = −4.0). |
-| `analysis/momentum-5m-gate`, `momentum-directional-bias`, `momentum-trend`: only with the last minutes | On quarter hours the difference was not distinguishable from chance. |
-| `lib/reentry-cooldown`, `market-reentry`, `trade-guards`, `evolution/premature-close-guard`: waiting times | Replaced by one rule with a reason: the same trade is not opened again after a loss as long as nothing is new (`team/rules.ts`). |
+| `analysis/momentum-5m-gate`, `momentum-directional-bias`, `momentum-trend`, `momentum-persistence`: only with the last minutes | It decided nothing. In sideways markets, trades with the last quarter of an hour ended at +0.02 % and trades against it at +0.01 % (17,400 openings). One rule of this kind is left: nobody steps in front of a strong move of the last four hours (`team/rules.ts`). It looked better in the same data, which is a hint and no proof. |
+| `lib/reentry-cooldown`, `market-reentry`, `trade-guards`, `evolution/premature-close-guard`: waiting times | Four clocks for one thing. Now the same direction rests in a market for one hour after a trade, and for six after two losses in a row (`team/rules.ts`). |
 | `analysis/ev-filter`, `entry-quality`, `entry-gates`, `dynamic-threshold`, `hybrid-penalty-decay`, `base-split`, `chart-conviction`, `distribution-shape`, `timing-edge`, `gate-outcome-tracker`, `reversal-point`, `readout-reversal-monitor`, `pathway-break`, `data-quality`, `thesis-catalyst`, `edge/*` | A chain of multipliers on one number. A trade that everybody agreed on came out at 42 % of its size on average, and nobody could say which link had done it. Now a trade is made in the size you chose, or not at all. |
-| `risk/engine`, `correlation-budget`, `strong-trend-guard`, `volatility-protection`, `tail-watchdog`, `system-guard/*` | Advice without force: the veto of the Risk check had not been binding since version 2.0.82. What must hold is now a rule in code: costs, togetherness of the open trades, your limits, the news calendar. |
+| `risk/engine`, `correlation-budget`, `strong-trend-guard`, `volatility-protection`, `tail-watchdog`, `system-guard/*` | Advice without force: the veto of the Risk check had not been binding since version 2.0.82. What must hold is now a rule in code: costs, trades that are the same bet, your limits. |
 
 ## Rules for closing a trade
 
@@ -55,16 +55,16 @@ Now `team/scoreboard.ts` compares **every** view of every agent, traded or not, 
 |---|---|
 | `analysis/planck-chaos`, `sigmoid-ga`, `sentiment-engine`, `adaptive-filter`, `kline-structure`, `market-facts` | Many names for the last few price moves. `team/sheet.ts` measures them once and says how unusual they are. |
 | `analysis/options-data` | Needed a paid key and covered only part of the markets. |
-| `data/hyperliquid-websocket`, `multi-exchange-ws`, `market-state`, `market-agent`, `analysis/news-sentiment` | Prices of other exchanges, and headlines sorted by lists of words. Now: Hyperliquid for everything that is traded (`data/`), and an agent that reads the headlines itself. |
+| `data/hyperliquid-websocket`, `multi-exchange-ws`, `market-state`, `market-agent/index`, `analysis/news-sentiment` | Prices of other exchanges, and headlines sorted by lists of words. Now: Hyperliquid for everything that is traded (`data/`), and an agent that reads the headlines itself. |
 | `backtest/*` | An AI has read about the past: it cannot be tested on it. Judged on the exam and on new days instead. |
 
 ## Around it
 
 | Removed | Why |
 |---|---|
-| `index.ts` with 17,500 lines, `api-server`, `runtime/*-presenter`, `root-prompt-rules`, `config-helpers` | One file that did everything. Now `runtime/`, `server.ts` and a start file of 45 lines. |
+| `index.ts` with 17,500 lines, `api-server`, `runtime/*-presenter`, `root-prompt-rules`, `config-helpers`, `utils/with-timeout` | One file that did everything. Now `runtime/`, `server.ts` and a start file of under 50 lines. |
 | `trading/portfolio`, `trading-manager`, `paper-engine`, `execution-tracker`, `decision-utils`, `position-utils`, `cost-model`, `hl-rounding`, `risk/perp-leverage-safety`, `services/execution-metadata` | Practice and real money each had a bookkeeping of their own. Now `trading/books.ts` keeps both. (The old practice account took the opening fee twice while a trade was open.) |
 | `evolution/system-engineer`, `se-bootstrap-guard`, `services/deployment-timeline` | An AI that patched the running program in place, in five folders, checked by tests it could change as well. Its successor `upgrade/` may propose text for four files. It is tried in a copy, examined against the present version, and taken back when it does harm. |
 | `services/supabase-*`, `analysis-matrix` | A copy of your trades in a database on the internet. Your data stays on your computer. |
 | `services/tg-signal` | One Telegram message per look. Now one when a trade opens and one when it closes (`runtime/telegram.ts`). |
-| The way "Slow and steady" | A second program beside the first. There is one way to start: connect an AI, choose markets, start. |
+| The way "Slow and steady": `strategy/slow-trend` | A second program beside the first. There is one way to start: connect an AI, choose markets, start. |
