@@ -7,10 +7,10 @@
 // Zero credential scraping, zero shell interpolation.
 
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { v4 as uuidv4 } from 'uuid';
 import { envForOthers, folderForOthers } from '../config/child-env.ts';
 import { config } from '../config/index.ts';
 import { AsyncSemaphore } from '../utils/concurrency.ts';
@@ -352,7 +352,7 @@ export class CodexCliProvider implements LLMProvider {
   async chat(request: LLMRequest): Promise<LLMResponse> {
     const startTime = performance.now();
     const model = request.model?.trim() || this.getDefaultModel();
-    const outFile = join(tmpdir(), `mats-codex-${uuidv4()}.txt`);
+    const outFile = join(tmpdir(), `mats-codex-${randomUUID()}.txt`);
     const prompt = formatMessagesForCli(request.messages, request.responseFormat ?? 'json');
 
     try {

@@ -2,7 +2,6 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import net from 'node:net';
 import { OpenAIProvider } from '../src/llm/openai-provider.ts';
 import { AnthropicProvider } from '../src/llm/anthropic-provider.ts';
 import { GeminiProvider } from '../src/llm/gemini-provider.ts';
@@ -20,44 +19,13 @@ import {
   saveProviderApiKey,
 } from '../src/llm/provider-store.ts';
 import { getLLMRouter } from '../src/llm/index.ts';
-import {
-  AGENT_ROLES_METADATA,
-  getAllAgentModels,
-  resetAgentModel,
-  resetAllAgentModels,
-  setAgentModel,
-} from '../src/agents/agent-models.ts';
-import { APIServer } from '../src/api-server.ts';
+import { Server } from '../src/server.ts';
+import { allAssignments, assign, assignmentOf, modelFor, release } from '../src/team/models.ts';
+import { routesOf } from '../src/runtime/routes.ts';
+import { playedMats } from './played.ts';
 import type { LLMProvider, LLMRequest, LLMResponse } from '../src/llm/provider.ts';
 
-async function findFreePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      if (!addr || typeof addr === 'string') {
-        srv.close(() => reject(new Error('No port')));
-        return;
-      }
-      const p = addr.port;
-      srv.close((err) => (err ? reject(err) : resolve(p)));
-    });
-  });
-}
-
-async function waitListening(api: APIServer): Promise<void> {
-  const server = (api as unknown as { server: net.Server | null }).server;
-  if (!server) throw new Error('APIServer missing http.Server');
-  if (server.listening) return;
-  await new Promise<void>((resolve, reject) => {
-    server.once('listening', () => resolve());
-    server.once('error', reject);
-  });
-}
-
-describe('multi-provider AI auth, 9-agent matrix, and architecture API', () => {
+describe('one AI for all, or one for each', () => {
   const tempDirs: string[] = [];
   const origEnv = {
     OPENAI_API_KEY: process.env['OPENAI_API_KEY'],
@@ -65,7 +33,7 @@ describe('multi-provider AI auth, 9-agent matrix, and architecture API', () => {
     GEMINI_API_KEY: process.env['GEMINI_API_KEY'],
     MATS_API_TOKEN: process.env['MATS_API_TOKEN'],
   };
-  let activeApi: APIServer | null = null;
+  let activeApi: Server | null = null;
 
   afterEach(async () => {
     vi.restoreAllMocks();
@@ -78,7 +46,7 @@ describe('multi-provider AI auth, 9-agent matrix, and architecture API', () => {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
-    resetAllAgentModels();
+    release('all');
     getLLMRouter().setDefaultProvider('ollama');
     while (tempDirs.length > 0) {
       rmSync(tempDirs.pop()!, { recursive: true, force: true });
@@ -318,22 +286,17 @@ describe('multi-provider AI auth, 9-agent matrix, and architecture API', () => {
     const rawFile = readFileSync(cfgPath, 'utf-8');
     expect(rawFile).not.toMatch(/apiKey|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY/);
 
-    // Verify all 9 agent roles inherit default and reset properly
-    expect(AGENT_ROLES_METADATA).toHaveLength(9);
-    resetAllAgentModels();
+    // Eight agents ask an AI; Market watch works without one.
+    release('all');
     getLLMRouter().setDefaultProvider('codex', 'gpt-5.4-mini');
-    const all = getAllAgentModels();
-    expect(all).toHaveLength(9);
-    expect(all.every((a) => a.inherited && a.provider === 'codex' && a.model === 'gpt-5.4-mini')).toBe(true);
-
-    expect(setAgentModel('skeptics', 'gemini-4-neon-xhigh', 'antigravity')).toBe(true);
-    const afterPin = getAllAgentModels().find((a) => a.role === 'skeptics')!;
-    expect(afterPin.inherited).toBe(false);
-    expect(afterPin.provider).toBe('antigravity');
-    expect(afterPin.model).toBe('gemini-4-neon-xhigh');
-
-    resetAgentModel('skeptics');
-    expect(getAllAgentModels().find((a) => a.role === 'skeptics')!.inherited).toBe(true);
+    expect(allAssignments()).toHaveLength(8);
+    expect(allAssignments().every((a) => a.inherited && a.provider === 'codex' && a.model === 'gpt-5.4-mini')).toBe(true);
+    expect(assign('skeptics', 'antigravity', 'gemini-4-neon-xhigh')).toBe(true);
+    expect(assignmentOf('skeptics')).toEqual({ provider: 'antigravity', model: 'gemini-4-neon-xhigh', inherited: false });
+    expect([modelFor('skeptics'), modelFor('meta_agent')]).toEqual(['antigravity::gemini-4-neon-xhigh', 'gpt-5.4-mini']);
+    for (const [role, provider, model] of [['market_agent', 'codex', 'x'], ['nobody', 'codex', 'x'], ['skeptics', 'nobody', 'x'], ['skeptics', 'codex', ' ']]) expect(assign(role!, provider, model)).toBe(false);
+    release('skeptics');
+    expect(assignmentOf('skeptics').inherited).toBe(true);
 
     // Key masking & safe .env persistence helper
     expect(maskSecret('sk-1234567890abcd')).toBe('sk-••••abcd');
@@ -344,81 +307,28 @@ describe('multi-provider AI auth, 9-agent matrix, and architecture API', () => {
     expect(() => saveProviderApiKey('OPENAI_API_KEY', '!rm -rf /', true, envPath)).toThrow();
   });
 
-  it('exposes auth-protected /api/providers, /api/models, and /api/architecture endpoints', async () => {
+  it('is chosen on the page, with the token when one is set', async () => {
     process.env['MATS_API_TOKEN'] = 'multi-prov-secret';
-    const port = await findFreePort();
-    activeApi = new APIServer(port, '127.0.0.1');
-    activeApi.start();
-    await waitListening(activeApi);
+    const { mats } = await playedMats();
+    activeApi = new Server({ ...routesOf(mats, () => undefined), view: () => mats.view() }, 0, '127.0.0.1');
+    const base = `http://127.0.0.1:${await activeApi.start()}/api`;
+    const headers = { Authorization: 'Bearer multi-prov-secret', 'Content-Type': 'application/json' };
+    const get = async (address: string) => (await fetch(base + address, { headers })).json() as Promise<Record<string, unknown>>;
+    const post = async (address: string, body: unknown) => (await fetch(base + address, { method: 'POST', headers, body: JSON.stringify(body) })).status;
 
-    const base = `http://127.0.0.1:${port}`;
-    const authHeaders = {
-      Authorization: 'Bearer multi-prov-secret',
-      'Content-Type': 'application/json',
-    };
+    expect((await fetch(`${base}/providers`)).status).toBe(401);
+    const { providers } = (await get('/providers')) as { providers: Array<{ id: string }> };
+    expect(providers.map((p) => p.id)).toEqual(expect.arrayContaining(['ollama', 'openai', 'codex', 'claude-code', 'anthropic', 'antigravity', 'gemini']));
+    expect(await post('/providers/default', { provider: 'antigravity', defaultModel: 'gemini-4-neon-high' })).toBe(200);
+    expect(await post('/providers/configure', { provider: 'openai', apiKey: '!security find-generic-password' })).toBe(400);
+    expect(await post('/providers/nothing', { provider: 'openai' })).toBe(404);
 
-    // Protected GETs require Bearer token
-    expect((await fetch(`${base}/api/providers`)).status).toBe(401);
-    expect((await fetch(`${base}/api/architecture`)).status).toBe(401);
-
-    const provRes = await fetch(`${base}/api/providers`, { headers: authHeaders });
-    expect(provRes.status).toBe(200);
-    const provJson = (await provRes.json()) as { providers: Array<{ id: string }> };
-    expect(provJson.providers.map((p) => p.id)).toEqual(
-      expect.arrayContaining(['ollama', 'openai', 'codex', 'claude-code', 'anthropic', 'antigravity', 'gemini']),
-    );
-
-    const setDef = await fetch(`${base}/api/providers/default`, {
-      method: 'POST',
-      headers: authHeaders,
-      body: JSON.stringify({ provider: 'antigravity', defaultModel: 'gemini-4-neon-high' }),
-    });
-    expect(setDef.status).toBe(200);
-
-    // Reject newline / command injection on configure
-    const badKey = await fetch(`${base}/api/providers/configure`, {
-      method: 'POST',
-      headers: authHeaders,
-      body: JSON.stringify({ provider: 'openai', apiKey: '!security find-generic-password' }),
-    });
-    expect(badKey.status).toBe(400);
-
-    const assign = await fetch(`${base}/api/models/assign`, {
-      method: 'POST',
-      headers: authHeaders,
-      body: JSON.stringify({ role: 'meta_agent', provider: 'claude-code', model: 'opus' }),
-    });
-    expect(assign.status).toBe(200);
-
-    const modelsRes = await fetch(`${base}/api/models`, { headers: authHeaders });
-    expect(modelsRes.status).toBe(200);
-    const modelsJson = (await modelsRes.json()) as { assignments: Array<{ role: string; provider: string; model: string; inherited: boolean }> };
-    expect(modelsJson.assignments).toHaveLength(9);
-    expect(modelsJson.assignments.find((a) => a.role === 'meta_agent')).toMatchObject({
-      provider: 'claude-code',
-      model: 'opus',
-      inherited: false,
-    });
-
-    const resetRes = await fetch(`${base}/api/models/reset`, {
-      method: 'POST',
-      headers: authHeaders,
-      body: JSON.stringify({ role: 'all' }),
-    });
-    expect(resetRes.status).toBe(200);
-
-    const archRes = await fetch(`${base}/api/architecture`, { headers: authHeaders });
-    expect(archRes.status).toBe(200);
-    const archJson = (await archRes.json()) as {
-      execution: { marginMode: string; frontendOpenOrders: boolean; costModel: { takerFeeBps: number; fundingSettlementHours: number } };
-      governance: { judgeLayerIntact: boolean };
-    };
-    expect(archJson.execution.marginMode).toBe('isolated');
-    expect(archJson.execution.frontendOpenOrders).toBe(true);
-    expect(archJson.execution.costModel).toEqual({ takerFeeBps: 4.5, fundingSettlementHours: 1 });
-    expect(archJson.governance.judgeLayerIntact).toBe(true);
-
-    // Ensure singleton store reset leaves repo clean (no stale override)
+    expect(await post('/models/assign', { role: 'meta_agent', provider: 'claude-code', model: 'opus' })).toBe(200);
+    expect(await post('/models/assign', { role: 'market_agent', provider: 'claude-code', model: 'opus' })).toBe(400);
+    const { assignments } = (await get('/models')) as { assignments: Array<Record<string, unknown>> };
+    expect(assignments.find((a) => a['role'] === 'meta_agent')).toEqual({ role: 'meta_agent', provider: 'claude-code', model: 'opus', inherited: false });
+    expect(mats.view().team.find((a) => a.role === 'meta_agent')).toMatchObject({ provider: 'claude-code', model: 'opus', inherited: false });
+    expect(await post('/models/reset', { role: 'all' })).toBe(200);
     expect(providerConfigStore.getState().agentOverrides).toEqual({});
   }, 15_000);
 });

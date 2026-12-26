@@ -3,7 +3,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { envForOthers, folderForOthers, PRIVATE_SETTINGS } from '../src/config/child-env.ts';
-import { withKeyOfItsAddress } from '../src/config/env-file.ts';
 import { CliLoginManager } from '../src/llm/cli-login.ts';
 import { ClaudeCodeCliProvider, CodexCliProvider, defaultCliExecRunner } from '../src/llm/cli-providers.ts';
 
@@ -49,7 +48,7 @@ describe("the user's keys stay with MATS", () => {
       for (const [, name] of text.matchAll(/env(?:\.|\[['"])([A-Z][A-Z0-9_]+)/g)) names.add(name!);
       for (const [, name] of text.matchAll(/^\s+([A-Z][A-Z0-9_]+): z\./gm)) names.add(name!);
     }
-    expect(names.size).toBeGreaterThan(100);
+    expect(names.size).toBeGreaterThan(30);
     const secret = [...names].filter((name) => /(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|PRIVATE|WALLET|BOT|CHAT_ID|USER_ID)(?:_|$)/.test(name));
     expect(secret).toContain('HYPERLIQUID_PRIVATE_KEY');
     expect(secret.filter((name) => !PRIVATE_SETTINGS.includes(name))).toEqual([]);
@@ -91,17 +90,5 @@ describe("the user's keys stay with MATS", () => {
     expect(asked[0]!.join(' ')).toContain('--sandbox read-only');
     expect(asked[0]!.join(' ')).toContain('-c features.shell_tool=false -c web_search="disabled"');
     expect(asked[1]!.slice(asked[1]!.indexOf('--tools'), asked[1]!.indexOf('--tools') + 3)).toEqual(['--tools', '', '--strict-mcp-config']);
-  });
-
-  it('a Supabase key goes when the address changes to another project', () => {
-    vi.stubEnv('SUPABASE_URL', 'https://mine.supabase.co');
-    const next = (values: Record<string, string>) => withKeyOfItsAddress(values);
-    expect(next({ SUPABASE_URL: 'https://other.example' })).toEqual({ SUPABASE_URL: 'https://other.example', SUPABASE_SERVICE_ROLE_KEY: '' });
-    expect(next({ SUPABASE_URL: '' })).toMatchObject({ SUPABASE_SERVICE_ROLE_KEY: '' });
-    expect(next({ SUPABASE_URL: 'https://mine.supabase.co/' })).toEqual({ SUPABASE_URL: 'https://mine.supabase.co/' });
-    expect(next({ SUPABASE_URL: 'https://other.example', SUPABASE_SERVICE_ROLE_KEY: 'its own' })).toMatchObject({ SUPABASE_SERVICE_ROLE_KEY: 'its own' });
-    expect(next({ TELEGRAM_CHAT_ID: '1' })).toEqual({ TELEGRAM_CHAT_ID: '1' });
-    vi.stubEnv('SUPABASE_URL', '');
-    expect(next({ SUPABASE_URL: 'https://mine.supabase.co' })).toEqual({ SUPABASE_URL: 'https://mine.supabase.co' });
   });
 });

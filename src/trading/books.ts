@@ -168,9 +168,9 @@ export class Books {
   lossStop(): LossStop | null {
     const equity = this.equity();
     const fall = this.best > 0 ? 1 - equity / this.best : 0;
-    if (fall >= config.paper.maxDrawdownPct) return { stop: 'fall', reason: `fell ${(100 * fall).toFixed(1)}% from the best moment` };
+    if (fall >= config.limits.fallPct) return { stop: 'fall', reason: `fell ${(100 * fall).toFixed(1)}% from the best moment` };
     const lost = this.day.date === today() ? -this.day.result / equity : 0;
-    return lost >= config.paper.dailyLossLimitPct ? { stop: 'daily_loss', reason: `lost ${(100 * lost).toFixed(1)}% today` } : null;
+    return lost >= config.limits.dailyLossPct ? { stop: 'daily_loss', reason: `lost ${(100 * lost).toFixed(1)}% today` } : null;
   }
 
   /** The owner goes on after a loss limit: what was lost before no longer counts. */

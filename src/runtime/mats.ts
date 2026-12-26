@@ -113,7 +113,7 @@ export class Mats {
     this.booksFile = file('portfolio-state.json');
     this.books = new Books(loadBooks(this.booksFile), { gap: (symbol) => this.markets.find(symbol)?.spreadPct ?? 0, held: (trade, until) => this.paidForHolding(trade, until) });
     this.books.onClosed((trade) => this.closed(trade));
-    this.guard = new RealMoneyGuard(file('real-money.json'), { dailyLossPct: config.paper.dailyLossLimitPct, fallPct: config.paper.maxDrawdownPct });
+    this.guard = new RealMoneyGuard(file('real-money.json'), config.limits);
     const choices = () => this.settings.get();
     this.real = new RealTrades(this.books, choices, outside.account, this.guard);
     if (choices().tradeMode === 'real' && !this.real.engine) {

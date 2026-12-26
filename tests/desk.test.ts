@@ -349,7 +349,8 @@ describe('the hours in which the agents learn', () => {
     const both = [school.open(), school.open()];
     expect(both[0]).toBe(both[1]);
     await both[0];
-    expect([...new Set(asked)]).toEqual([...MEMBERS]);
+    // Leader and Doubter first: with real money nothing is opened before they have passed.
+    expect([...new Set(asked)]).toEqual(['meta_agent', 'skeptics', ...ANALYSTS, 'independent_risk_auditor']);
     expect(seen.at(-1)).toBeNull();
     // Every one of them failed: they rest.
     expect(fit.of('skeptics')).toMatchObject({ failed: 1 });

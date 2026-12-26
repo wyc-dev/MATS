@@ -130,7 +130,7 @@ export function liveData(mats: Mats): LiveData {
       equity: kind === 'real' ? (real.lastBalance?.total ?? null) : practice.equity,
       start: kind === 'real' ? null : practice.start,
       fees: closed.reduce((sum, t) => sum + feesOf(t), 0) + open.reduce((sum, t) => sum + (t.entryFee ?? 0), 0),
-      limit: { stop: trader.lossStop(), dailyPct: config.paper.dailyLossLimitPct, fallPct: config.paper.maxDrawdownPct },
+      limit: { stop: trader.lossStop(), dailyPct: config.limits.dailyLossPct, fallPct: config.limits.fallPct },
     },
     open,
     closedStamp: [kind, closed.length, closed.at(-1)?.closedAt ?? 0, closed.filter((t) => t.postReview).length].join(' '),

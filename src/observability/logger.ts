@@ -3,7 +3,12 @@
 
 import winston from 'winston';
 import { config } from '../config/index.ts';
-import type { LogContext } from '../types/index.ts';
+
+/** Which part of MATS writes, and about which market. */
+export interface LogContext {
+  phase: string;
+  symbol?: string;
+}
 
 const { combine, timestamp, printf, colorize, errors, json } = winston.format;
 
@@ -15,7 +20,7 @@ const devFormat = combine(
   printf(({ timestamp, level, message, context, stack, ...rest }) => {
     const ctx = context as LogContext | undefined;
     const ctxStr = ctx
-      ? ` [${[ctx.agent, ctx.phase, ctx.symbol].filter(Boolean).join('|')}]`
+      ? ` [${[ctx.phase, ctx.symbol].filter(Boolean).join('|')}]`
       : '';
     const restStr = Object.keys(rest).length ? ` ${JSON.stringify(rest)}` : '';
     return `${timestamp} ${level}${ctxStr} ${message}${restStr}`;

@@ -18,7 +18,6 @@ import { chooseProviderForThisRun, getLLMRouter } from '../src/llm/index.ts';
 import { ProviderConfigStore } from '../src/llm/provider-store.ts';
 import { handleProviderRoute } from '../src/llm/provider-routes.ts';
 import { LLMRouter } from '../src/llm/router.ts';
-import { standingDecision } from '../src/cognition/hacp.ts';
 import { AnthropicProvider } from '../src/llm/anthropic-provider.ts';
 import { GeminiProvider } from '../src/llm/gemini-provider.ts';
 import { OllamaProvider } from '../src/llm/ollama-provider.ts';
@@ -458,7 +457,7 @@ describe('saving a key', () => {
     rmSync(dir, { recursive: true, force: true });
   });
   const post = (path: string, body: Record<string, unknown>) =>
-    handleProviderRoute('POST', path, new URLSearchParams(), async () => body);
+    handleProviderRoute('POST', path, new URLSearchParams(), body);
 
   it('a key the provider refuses is not saved and not used', async () => {
     writeFileSync(file, 'OTHER=1\n');
@@ -563,44 +562,5 @@ describe('a short cut in the connection', () => {
     calls = 0;
     await expect(ask(async () => ((calls += 1), Promise.reject(SIGNED_OUT.agy)))).rejects.toThrow('Not signed in');
     expect(calls).toBe(1);
-  });
-});
-
-describe('the leader does not answer the second question', () => {
-  const market = (symbol: string, action: 'buy' | 'hold' | 'close') => ({
-    symbol,
-    action,
-    positionSizePct: 0.1,
-    leverage: 2,
-    closePosition: action === 'close',
-    rationale: `${action} ${symbol}`,
-  });
-  const leader = (metadata: Record<string, unknown>, confidence: number) => ({
-    agentId: 'leader',
-    agentRole: 'meta_agent' as const,
-    thought: 'thought',
-    confidence,
-    timestamp: 1,
-    metadata,
-  });
-  const first = leader(
-    { decision: market('btc', 'buy'), multiSymbolDecision: { marketTicker: market('btc', 'buy'), positions: [market('eth', 'close'), market('sol', 'hold')] } },
-    0.8,
-  );
-  const noAnswer = leader({ fallback: true }, 0);
-
-  it('keeps its wish to close, and opens nothing', () => {
-    const stands = standingDecision(noAnswer, [first]);
-    const { marketTicker, positions } = stands.metadata!['multiSymbolDecision'] as { marketTicker: unknown; positions: unknown[] };
-    expect(marketTicker).toMatchObject({ action: 'hold', positionSizePct: 0, rationale: 'buy btc' });
-    expect(positions).toMatchObject([{ action: 'close', closePosition: true }, { action: 'hold' }]);
-    expect(stands.metadata!['decision']).toMatchObject({ action: 'hold' });
-    expect(stands.confidence).toBe(0.8);
-  });
-
-  it('changes nothing when there was an answer, or never one', () => {
-    const answer = leader({ decision: market('btc', 'hold') }, 0.6);
-    expect(standingDecision(answer, [first])).toBe(answer);
-    expect(standingDecision(noAnswer, [noAnswer])).toBe(noAnswer);
   });
 });

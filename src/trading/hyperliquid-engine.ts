@@ -430,10 +430,10 @@ export class HyperliquidEngine {
     const leverage = leverageWithin(asked, { most: market.most, feeRate: feeRateIn(market.name) }, FURTHEST);
     if (leverage === null) return `Refused ${market.name}: the exchange would close the trade before its stop, even without borrowed money`;
     if (leverage < asked) log.warn(`${market.name}: ${leverage}x instead of ${asked}x, so that the stop comes before a forced closing`);
-    const isCross = process.env['HL_MARGIN_MODE'] === 'cross';
-    const answer = await this.send({ type: 'updateLeverage', asset: market.number, isCross, leverage }).catch((err: unknown) => ({ status: 'err', response: say(err) }));
+    // Every trade has a deposit of its own: the most one trade can lose is that.
+    const answer = await this.send({ type: 'updateLeverage', asset: market.number, isCross: false, leverage }).catch((err: unknown) => ({ status: 'err', response: say(err) }));
     if (answer.status === 'ok') return null;
-    return `Refused ${market.name}: Hyperliquid did not accept ${leverage}x with ${isCross ? 'a shared' : 'its own'} deposit, so no order was sent (${JSON.stringify(answer.response).slice(0, 120)})`;
+    return `Refused ${market.name}: Hyperliquid did not accept ${leverage}x, so no order was sent (${JSON.stringify(answer.response).slice(0, 120)})`;
   }
 
   /** The worst price an order takes: a little beyond the best offer of this moment. */

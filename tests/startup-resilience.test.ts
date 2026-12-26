@@ -9,9 +9,6 @@ import {
   resolveActiveOllamaModel,
 } from '../src/llm/ollama-provider.ts';
 import { ProviderConfigStore } from '../src/llm/provider-store.ts';
-import { VolatilityThresholdJudge } from '../src/analysis/volatility-threshold-judge.ts';
-import { AssetFilterRegistry } from '../src/analysis/adaptive-filter.ts';
-import type { LLMProvider } from '../src/llm/provider.ts';
 
 describe('Startup resilience & retired Ollama model fixes', () => {
   const tmpDirs: string[] = [];
@@ -152,78 +149,5 @@ describe('Startup resilience & retired Ollama model fixes', () => {
       provider: 'openai',
       model: 'gpt-5.4-mini',
     });
-  });
-
-  it('routes VolatilityThresholdJudge through injected LLMProvider and flags fatal batch errors', async () => {
-    const dir = makeTmpDir();
-    const okLlm: LLMProvider = {
-      name: 'fake-ok',
-      isAvailable: async () => true,
-      chat: vi.fn(async () => ({
-        content: JSON.stringify([
-          {
-            symbol: 'BTC',
-            assetType: 'crypto',
-            volLow: 0.002,
-            volHigh: 0.02,
-            trendThreshold: 1.0,
-            confidence: 0.85,
-            rationale: 'ok',
-          },
-        ]),
-        model: 'fake-model',
-        latencyMs: 5,
-      })),
-    };
-    const judge = new VolatilityThresholdJudge(join(dir, 'vtj.json'), 'http://unused', 'glm-5.3-flash:cloud', okLlm);
-    const res = await judge.judgeBatch([
-      {
-        symbol: 'BTC',
-        assetType: 'crypto',
-        histVol: { p25: 0.003, median: 0.006, p75: 0.012, max: 0.03 },
-        currentState: { regime: 'ranging', trend: 'sideways', volatility: 0.005 },
-      },
-    ]);
-    expect(okLlm.chat).toHaveBeenCalledTimes(1);
-    expect(judge.hadLastBatchFatalError()).toBe(false);
-    expect(res[0]?.symbol).toBe('BTC');
-
-    const failLlm: LLMProvider = {
-      name: 'fake-fail',
-      isAvailable: async () => false,
-      chat: vi.fn(async () => {
-        throw new Error('HTTP 410');
-      }),
-    };
-    judge.setLLMProvider(failLlm);
-    const failRes = await judge.judgeBatch([
-      {
-        symbol: 'ETH',
-        assetType: 'crypto',
-        histVol: { p25: 0.004, median: 0.008, p75: 0.015, max: 0.04 },
-        currentState: { regime: 'ranging', trend: 'sideways', volatility: 0.007 },
-      },
-    ]);
-    expect(failLlm.chat).toHaveBeenCalledTimes(1);
-    expect(judge.hadLastBatchFatalError()).toBe(true);
-    expect(failRes).toEqual([null]);
-  });
-
-  it('normalizes AssetFilterRegistry keys so BTC/btc and xyz:gold/XYZ:GOLD share one instance', () => {
-    const registry = new AssetFilterRegistry();
-    const btcUpper = registry.getFilter('BTC');
-    const btcLower = registry.getFilter('btc');
-    expect(btcUpper).toBe(btcLower);
-    expect(registry.hasFilter('btc')).toBe(true);
-    expect(registry.hasFilter('BTC')).toBe(true);
-
-    const goldLower = registry.getFilter('xyz:gold');
-    const goldUpper = registry.getFilter('XYZ:GOLD');
-    expect(goldLower).toBe(goldUpper);
-    expect(registry.getAllFilters().size).toBe(2);
-
-    registry.assignProfile('btc', 'low_vol_crypto');
-    expect(registry.getProfileType('BTC')).toBe('low_vol_crypto');
-    expect(registry.getAllFilters().size).toBe(2);
   });
 });
