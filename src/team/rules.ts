@@ -21,11 +21,12 @@ export type Rule =
   | 'same_bet'
   | 'data'
   | 'cost'
+  | 'against'
+  | 'long'
   | 'odds'
   | 'tide'
   | 'team'
   | 'record'
-  | 'young'
   | 'moved';
 
 export interface Barrier {
@@ -53,6 +54,7 @@ const LOOKED_BACK = 60 * 24 * HOUR;
 const LEAST_TRADES = 8;
 
 const pct = (x: number) => `${(100 * x).toFixed(2)}%`;
+const signed = (x: number) => `${x >= 0 ? '+' : ''}${(100 * x).toFixed(1)}%`;
 const word = (side: Side) => (side === 'buy' ? 'bought' : 'sold');
 const inHours = (ms: number) => Math.max(0.1, Math.round((ms / HOUR) * 10) / 10);
 
@@ -102,10 +104,13 @@ export function sameBet(sheet: Pick<Measured, 'symbol' | 'hours'>, side: Side, o
   return null;
 }
 
+const along = (side: Side) => (side === 'buy' ? 1 : -1);
+
 /** What was measured in the market itself. */
 function market(sheet: Measured, side: Side): Barrier | null {
-  const { expected, cost, condition, usualHour: usual, oddsHere: odds, hours, price } = sheet;
+  const { expected, condition, usualHour: usual, long, oddsHere: odds, hours, price } = sheet;
   if (expected === null || condition === null || usual === null) return { rule: 'data', why: 'there is too little price history to measure this market' };
+  const cost = sheet.cost + sheet.holding[side];
   if (expected < LEAST_MOVE_FOR_COST * cost) {
     return {
       rule: 'cost',
@@ -113,7 +118,16 @@ function market(sheet: Measured, side: Side): Barrier | null {
       figures: { move: expected, cost },
     };
   }
-  const way = side === 'buy' ? 1 : -1;
+  const way = along(side);
+  // The rule that admits a mistake (exits.ts) would close such a trade at its first loss.
+  if (condition === (side === 'buy' ? 'falling' : 'rising')) return { rule: 'against', why: `the market is ${condition}`, figures: { kind: condition } };
+  if (long.way === -way) {
+    return {
+      rule: 'long',
+      why: `the long way points against it: ${signed(long.month!)} in 30 days, ${signed(long.quarter!)} in 90 days`,
+      figures: { month: long.month!, quarter: long.quarter! },
+    };
+  }
   const before = hours.at(-1 - TIDE_HOURS);
   const tide = before ? way * (price / before.c - 1) : 0;
   if (tide <= -TIDE * usual) {
@@ -158,9 +172,8 @@ export function barriersFor(sheet: Measured, around: Around): Barriers {
 
 // ─── After the opinions ───
 
-/** With four voices of equal weight: one convinced member and nobody against, or two that agree. */
+/** With four voices of equal weight: two that agree, and nobody clearly against them. */
 const LEAST_SUPPORT = 0.12;
-const FEWEST_ANALYSTS = 2;
 /** The views are about four hours: before one has passed, an opinion about them is only noise. */
 const YOUNG = HOUR;
 
@@ -168,6 +181,8 @@ export interface Voice {
   member: Analyst;
   weight: number;
   opinion: Opinion | undefined;
+  /** It was asked, and its AI gave no answer. */
+  unheard?: boolean;
 }
 
 /** What the team thinks of a market: from -1, all down, to +1, all up. A member without an answer has no voice, "none" is a voice for nothing. */
@@ -182,24 +197,35 @@ export function teamView(voices: readonly Voice[]): number {
   return weights > 0 ? sum / weights : 0;
 }
 
+/** The market goes this way, and so does the long way: the hours in which the desk has the wind behind it. */
+export const carried = ({ condition, long }: Pick<Measured, 'condition' | 'long'>, side: Side): boolean =>
+  condition === (side === 'buy' ? 'rising' : 'falling') && long.way === along(side);
+
 /** Why this trade may not be made; null when nothing speaks against it. */
 export function forbidden(sheet: Sheet, side: Side, voices: readonly Voice[]): Barrier | null {
   if (sheet.barriers[side]) return sheet.barriers[side];
-  if (voices.filter((v) => v.opinion).length < FEWEST_ANALYSTS) return { rule: 'data', why: 'too few of the analysts answered' };
-  const support = teamView(voices) * (side === 'buy' ? 1 : -1);
-  if (support >= LEAST_SUPPORT) return null;
+  const heard = voices.filter((v) => v.opinion && !v.opinion.quiet).length;
+  if (voices.filter((v) => v.unheard).length > heard) return { rule: 'data', why: 'too few of the analysts answered' };
+  const support = teamView(voices) * along(side);
+  const reasons = voices.filter((v) => v.opinion?.view === (side === 'buy' ? 'up' : 'down')).length;
+  // With the wind behind it one reason is enough, as long as the others do not outweigh it.
+  if (carried(sheet, side) ? support > 0 : reasons >= 2 && support >= LEAST_SUPPORT) return null;
   return {
     rule: 'team',
-    why: `the team does not stand behind it: ${support.toFixed(2)} of at least ${LEAST_SUPPORT.toFixed(2)}`,
-    figures: { support: Number(support.toFixed(2)), least: LEAST_SUPPORT },
+    why: reasons === 0 ? 'nobody in the team has a reason for it' : `the team does not stand behind it: ${reasons} for it, together ${support.toFixed(2)}`,
+    figures: { reasons, support: Number(support.toFixed(2)) },
   };
 }
 
-/** Why an opinion may not close this trade yet. The stop, the target and the rules of exits.ts always may. */
-export function tooEarlyToClose(sheet: Sheet, now: number): Barrier | null {
-  const trade = sheet.open;
-  if (!trade || now - trade.openedAt >= YOUNG) return null;
-  if (sheet.condition === (trade.side === 'buy' ? 'falling' : 'rising')) return null;
-  const minutes = Math.ceil((trade.openedAt + YOUNG - now) / 60_000);
-  return { rule: 'young', why: `the trade is younger than an hour and its market has not turned; its stop protects it`, figures: { minutes } };
+/** Is there anything for the Leader to decide here? Not where every answer but "wait" or "keep" is ruled out beforehand. */
+export function undecided(sheet: Sheet, voices: readonly Voice[], watch: { action: string } | undefined): boolean {
+  if (!sheet.open) return (['buy', 'sell'] as const).some((side) => !forbidden(sheet, side, voices));
+  return watch?.action !== 'keep' || teamView(voices) * along(sheet.open.side) <= -LEAST_SUPPORT;
 }
+
+/**
+ * A trade in its first hour is not judged by opinions, so nobody is asked about it, unless its market has turned.
+ * The stop, the target and the rules of exits.ts end it at any time.
+ */
+export const young = ({ open, condition }: Pick<Measured, 'open' | 'condition'>, now: number): boolean =>
+  open !== null && now - open.openedAt < YOUNG && condition !== (open.side === 'buy' ? 'falling' : 'rising');

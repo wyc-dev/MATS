@@ -242,7 +242,7 @@ export class Trader {
     tell();
     try {
       const { decisions } = await desk.look(this.standing(wanted, stillWanted), (member, state) => {
-        this.lookingSince ??= began;
+        if (state === 'thinking') this.lookingSince ??= began;
         this.progress[member] = state;
         tell();
       });
@@ -339,7 +339,7 @@ export class Trader {
     const { books } = trades;
     const wanted = decisions.filter((d) => !d.stopped);
     for (const { symbol, action, why } of wanted) {
-      if (action === 'hold') books.say(symbol, kind, { holdReason: why });
+      if (action === 'hold' && why) books.say(symbol, kind, { holdReason: why });
       if (action !== 'close') continue;
       books.say(symbol, kind, { exitThesis: why });
       const closed = stillWanted() && (await trades.close(symbol, 'consensus'));

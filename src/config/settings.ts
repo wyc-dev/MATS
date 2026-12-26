@@ -33,10 +33,17 @@ export interface Choices {
   autoUpgrade: boolean;
 }
 
-export const RISK_LEVELS: Record<RiskLevel, Pick<Choices, 'positionSizePct' | 'leverage' | 'maxPortionPct'>> = {
-  calm: { positionSizePct: 0.05, leverage: 2, maxPortionPct: 0.2 },
-  balanced: { positionSizePct: 0.1, leverage: 3, maxPortionPct: 0.3 },
-  bold: { positionSizePct: 0.2, leverage: 5, maxPortionPct: 0.5 },
+type Amounts = Pick<Choices, 'positionSizePct' | 'leverage' | 'maxPortionPct'>;
+
+/**
+ * No stop is further away than a twentieth of the price, so a wrong trade costs at most about 0.5, 1 or 1.5% of the
+ * account. Played through thirteen months of prices without an AI, the rules never came near the limit of 20% below the
+ * best moment with these sizes; with 35% per trade they did (docs/track-record.md).
+ */
+export const RISK_LEVELS: Record<RiskLevel, Amounts> = {
+  calm: { positionSizePct: 0.1, leverage: 2, maxPortionPct: 0.2 },
+  balanced: { positionSizePct: 0.2, leverage: 3, maxPortionPct: 0.3 },
+  bold: { positionSizePct: 0.3, leverage: 5, maxPortionPct: 0.5 },
 };
 
 export const MOST_MARKETS = 10;
@@ -49,17 +56,26 @@ const between = (value: unknown, least: number, most: number, otherwise: number)
 };
 const names = (value: unknown): string[] =>
   Array.isArray(value) ? [...new Set(value.filter((s): s is string => typeof s === 'string' && s.length > 0 && s.length <= 50))].slice(0, MOST_MARKETS) : [];
-const isRisk = (value: unknown): value is RiskLevel => typeof value === 'string' && value in RISK_LEVELS;
+
+/** An update may give a level other amounts. The owner's own stay as they are; they only lose the name of the level. */
+function levelOf(value: unknown, amounts: Amounts): { risk?: RiskLevel } {
+  if (typeof value !== 'string' || !(value in RISK_LEVELS)) return {};
+  const risk = value as RiskLevel;
+  return (Object.keys(amounts) as Array<keyof Amounts>).every((key) => amounts[key] === RISK_LEVELS[risk][key]) ? { risk } : {};
+}
 
 /** Whatever a file or an older version holds becomes something usable. */
 function readChoices(saved: Record<string, unknown>): Choices {
+  const amounts: Amounts = {
+    positionSizePct: between(saved['positionSizePct'], 0.01, 1, FIRST.positionSizePct),
+    leverage: Math.round(between(saved['leverage'], 1, 10, FIRST.leverage)),
+    maxPortionPct: between(saved['maxPortionPct'], 0.1, 1, FIRST.maxPortionPct),
+  };
   return {
     tradeMode: saved['tradeMode'] === 'real' ? 'real' : 'paper',
     tradingMarkets: names(saved['tradingMarkets']),
-    positionSizePct: between(saved['positionSizePct'], 0.01, 1, FIRST.positionSizePct),
-    maxPortionPct: between(saved['maxPortionPct'], 0.1, 1, FIRST.maxPortionPct),
-    leverage: Math.round(between(saved['leverage'], 1, 10, FIRST.leverage)),
-    ...(isRisk(saved['risk']) && { risk: saved['risk'] }),
+    ...amounts,
+    ...levelOf(saved['risk'], amounts),
     cyclePeriodMinutes: Math.round(between(saved['cyclePeriodMinutes'], 1, 60, FIRST.cyclePeriodMinutes)),
     language: saved['language'] === 'zh' ? 'zh' : 'en',
     dailyReport: saved['dailyReport'] === true,

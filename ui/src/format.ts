@@ -31,9 +31,9 @@ export function usdChange(n: number): string {
 }
 
 /** `n` in percent: 1.234 becomes +1.23% */
-export function pctChange(n: number): string {
-  const text = `${Math.abs(n).toFixed(2)}%`;
-  return Number(n.toFixed(2)) === 0 ? text : signed(text, n);
+export function pctChange(n: number, digits = 2): string {
+  const text = `${Math.abs(n).toFixed(digits)}%`;
+  return Number(n.toFixed(digits)) === 0 ? text : signed(text, n);
 }
 
 /** `share` from 0 to 1: 0.314 becomes 31% */

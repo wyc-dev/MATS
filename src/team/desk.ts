@@ -2,10 +2,10 @@
 // Everything the team needs between two looks is kept here: the prices of a
 // hundred days, who comes and leaves, who was right, how each AI works best.
 //
-// A look begins with arithmetic. The AI is asked only about markets in which a
-// trade is open or could be opened, and only when something has happened since
-// the last time: a move, another condition, the end of a trade, several new
-// headlines, or an hour gone by. A quiet market costs no question.
+// A look begins with arithmetic. The team is called only for markets in which
+// a trade could be opened, or one has been open for an hour, and only when
+// something has happened since the last time: a move, another condition, the
+// end of a trade, several new headlines, or an hour gone by.
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -15,11 +15,11 @@ import type { Headline } from '../data/news.ts';
 import { createLogger } from '../observability/logger.ts';
 import { atomicWriteFileSafe } from '../utils/concurrency.ts';
 import { breadth, worldBrief } from './briefs.ts';
-import { HOUR, usualHour } from './conditions.ts';
+import { HOUR, usualHour, type LongWay } from './conditions.ts';
 import { Fit } from './fit.ts';
 import { FlowRecord } from './flow.ts';
 import { MarketHistory, type AskHyperliquid } from './history.ts';
-import { barriersFor, sameBet, type Barrier, type Barriers, type Rule } from './rules.ts';
+import { barriersFor, sameBet, young, type Barrier, type Barriers, type Rule } from './rules.ts';
 import { Scoreboard } from './scoreboard.ts';
 import { measure, readBook, type Measured, type OpenTrade, type PastTrade, type Sheet } from './sheet.ts';
 import { Team, type Answer, type Decision, type Line, type LookResult, type Progress, type Question, type Said } from './team.ts';
@@ -107,6 +107,7 @@ export interface MarketView {
   condition: Condition | null;
   /** Hours. */
   lasting: number;
+  long: LongWay;
   /** When it was last measured. */
   at: number;
   /** Why nothing can be opened, for each side; both null: everything is possible. */
@@ -238,8 +239,8 @@ export class Desk {
     const { nothingNew, ownTrades, withoutStop, ownerForbids } = standing;
     const sheets = measured.map((m): Sheet => ({ ...m, barriers: barriersFor(m, { now, open, nothingNew, ownTrades, withoutStop, ownerForbids }) }));
 
-    // Only where a trade is open or could be opened is there anything to decide.
-    const inPlay = sheets.filter((s) => s.open || !s.barriers.buy || !s.barriers.sell);
+    // Only here is there anything to decide: a trade could be opened, or one is open and no longer young.
+    const inPlay = sheets.filter((s) => (s.open ? !young(s, now) : !s.barriers.buy || !s.barriers.sell));
     const read = await Promise.all(inPlay.map(async (s): Promise<Sheet> => ({ ...s, news: await this.from.news(s.listing) })));
     const asked = read.flatMap((sheet) => {
       const reason = standing.wanted ? 'wanted' : reasonToAsk(sheet, this.last.asked[sheet.symbol], now);
@@ -308,7 +309,7 @@ export class Desk {
       const decision = decisions.find((d) => d.symbol === s.symbol);
       if (decision) asked[s.symbol] = { at: now, price: s.price, condition: s.condition, trade: s.open?.openedAt ?? null, free: freeSides(s.barriers) };
       const known = before.markets.find((m) => m.symbol === s.symbol)?.decision ?? null;
-      return { symbol: s.symbol, condition: s.condition, lasting: s.lasting, at: now, barriers: s.barriers, decision: decision ? { ...decision, at: now } : known };
+      return { symbol: s.symbol, condition: s.condition, lasting: s.lasting, long: s.long, at: now, barriers: s.barriers, decision: decision ? { ...decision, at: now } : known };
     });
     const inPlay = (symbol: string) => sheets.some((s) => s.symbol === symbol);
     const members = MEMBERS.flatMap((member): MemberView[] => {

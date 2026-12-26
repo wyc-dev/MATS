@@ -1,6 +1,7 @@
 // Turns the server's words into sentences on the screen.
 
 import { nameOf } from '../../src/shared/names.ts';
+import { pctChange } from './format';
 import type { I18n, TextKey } from './i18n';
 import type { Barrier, Decision, Figures, MarketView, Member, ProviderState, ProviderStatus, Role, Rule } from './types';
 
@@ -49,6 +50,7 @@ const ORDER_REFUSED: Array<[RegExp, TextKey]> = [
   [/does not exist/i, 'no_key'],
 ];
 
+const signedPercent = (x: unknown) => pctChange(100 * Number(x), 1);
 const percent = (x: unknown) => `${(100 * Math.abs(Number(x))).toFixed(Math.abs(Number(x)) < 0.0995 ? 2 : 1)}%`;
 
 /** Why a trade was not made or cannot be made. `why`: the server's own words, needed for the Doubter and for an order. */
@@ -75,6 +77,8 @@ function because(by: Rule | 'doubter' | 'order' | 'paused', why: string, figures
       return t('no_same', { market: nameOf(String(f['market'] ?? ''), lang) });
     case 'cost':
       return t('no_cost', { move: percent(f['move']), cost: percent(f['cost']) });
+    case 'long':
+      return t('no_long', { month: signedPercent(f['month']), quarter: signedPercent(f['quarter']) });
     case 'odds':
       return t('no_odds', { n: String(f['cases'] ?? '') });
     case 'tide':

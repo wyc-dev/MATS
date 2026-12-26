@@ -37,8 +37,8 @@ describe('a look', () => {
     played.script.leader = { BTC: 'buy' };
     await played.mats.trader.round(true);
     expect(held(played, 'BTC')).toMatchObject({ side: 'buy', leverage: 3, entryThesis: 'the leader wants to buy', wrongIf: 'the floor breaks', stopLossPrice: expect.any(Number), takeProfitPrice: expect.any(Number) });
-    // A tenth of a thousand practice dollars.
-    expect(held(played, 'BTC')!.quantity * 100).toBeCloseTo(100, 0);
+    // A fifth of a thousand practice dollars.
+    expect(held(played, 'BTC')!.quantity * 100).toBeCloseTo(200, 0);
     expect(decisionOf(played, 'BTC')).toMatchObject({ action: 'buy', outcome: { done: true } });
     expect(decisionOf(played, 'ETH')).toMatchObject({ action: 'hold' });
     const saved = JSON.parse(readFileSync(join(played.folder, 'portfolio-state.json'), 'utf8')) as { positions: unknown[] };
@@ -70,7 +70,7 @@ describe('a look', () => {
   });
 
   it('asks nobody else and decides nothing once it was paused, and begins anew after the next start', async () => {
-    for (const [paused, asked] of [['news_reporter', 4], ['meta_agent', 5]] as const) {
+    for (const [paused, asked] of [['onchain_whisperer', 2], ['meta_agent', 3]] as const) {
       const played = await running(['BTC']);
       played.script.leader = { BTC: 'buy' };
       played.during.answer = ({ member }) => {
@@ -116,7 +116,8 @@ describe('a look', () => {
     held(played, 'BTC')!.openedAt -= 2 * HOUR;
     played.script.leader = { BTC: 'keep' };
     await played.mats.trader.round(true, true);
-    expect(held(played, 'BTC')).toMatchObject({ holdReason: 'the leader wants to keep' });
+    // The reason stands: the Leader need not be asked, and the word of Risk check is kept.
+    expect(held(played, 'BTC')).toMatchObject({ holdReason: 'the reason stands' });
     played.script.leader = { BTC: 'close' };
     await played.mats.trader.round(true, true);
     expect(held(played, 'BTC')).toBeUndefined();

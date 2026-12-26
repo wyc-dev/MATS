@@ -4,8 +4,8 @@
 // instead of four times the same.
 
 import type { Headline } from '../data/news.ts';
-import { HOUR, turns, type Turn } from './conditions.ts';
-import { meaningOf } from './flow.ts';
+import { HOUR, turns, type LongWay, type Turn } from './conditions.ts';
+import { meaningOf, paymentNow, tradingNow } from './flow.ts';
 import type { Bar } from './history.ts';
 import type { Call, Track } from './scoreboard.ts';
 import { AHEAD, conditionWhen, togetherness, type OpenTrade, type PastTrade, type Sheet } from './sheet.ts';
@@ -34,11 +34,18 @@ function openTrade(trade: OpenTrade, now: number, at: number): string {
   );
 }
 
+function longWayWords({ month, quarter, way }: LongWay): string {
+  if (month === null) return 'not known, the market is too young';
+  const moves = `30 days ${signed(month, 1)}, 90 days ${quarter === null ? 'not known' : signed(quarter, 1)}`;
+  return `${way === 1 ? 'up' : way === -1 ? 'down' : 'undecided'} (${moves})`;
+}
+
 /** Seen by everybody. */
 export function headline(sheet: Sheet, now: number): string {
   const parts = [
     `${sheet.symbol} (${sheet.name}, ${sheet.category}) ${price(sheet.price)}`,
     sheet.condition ? `condition: ${CONDITION_WORDS[sheet.condition]} for ${sheet.lasting} h` : 'condition: not known, too little history',
+    `the long way: ${longWayWords(sheet.long)}`,
     sheet.usualHour && `a usual hour swings ${pct(sheet.usualHour)}`,
     sheet.expected && `probable size of the move in the next ${AHEAD} hours ${pct(sheet.expected)}, up or down`,
     `a trade costs ${pct(sheet.cost, 3)}${sheet.expected ? `, the probable move is ${(sheet.expected / sheet.cost).toFixed(1)} times that` : ''}`,
@@ -65,7 +72,7 @@ export function chartBrief(sheet: Sheet, now: number): string {
     const picked = last(bars, size * count + 1).filter((_, i, all) => (all.length - 1 - i) % size === 0);
     return picked.slice(1).map((b, i) => signed(b.c / picked[i]!.c - 1)).join(' ');
   };
-  const ago = (count: number) => (days.length > count ? signed(at / days[days.length - 1 - count]!.c - 1, 1) : 'not known');
+  const yearAgo = days[days.length - 1 - 365];
   const [fast, slow] = [averageOver(last(closes, 120), 20), averageOver(last(closes, 200), 50)];
   // The running hour is not finished: compare the last full one with the same hour of the last days.
   const full = hours.at(-2)!;
@@ -81,21 +88,22 @@ export function chartBrief(sheet: Sheet, now: number): string {
     `turned before above: ${sheet.levels.above.map(level).join(', ') || 'nowhere in 14 days'}; below: ${sheet.levels.below.map(level).join(', ') || 'nowhere in 14 days'}`,
     `price against its 20-hour average ${signed(at / fast - 1)}, 20-hour against 50-hour average ${signed(fast / slow - 1)}`,
     sameHour.length > 5 && `volume of the last full hour: ${(full.v / (mean(sameHour.map((h) => h.v)) || 1)).toFixed(1)}x the usual for that hour of the day`,
-    `the long way: 30 days ${ago(30)}, 90 days ${ago(90)}, 1 year ${ago(365)}`,
+    yearAgo && `against a year ago: ${signed(at / yearAgo.c - 1, 1)}`,
   ]
     .filter(Boolean)
     .join('\n');
 }
 
 export function flowBrief(sheet: Sheet): string {
-  const { listing, payments, hours, usualHour: usual, book } = sheet;
+  const { listing, payments, holding, usualHour: usual, book } = sheet;
   const lines: string[] = [];
   if (listing.funding !== null) {
-    const past = payments.map((p) => p.rate);
-    const lower = past.filter((r) => r < listing.funding!).length;
+    const week = paymentNow(payments, listing.funding);
+    const [side, dear] = holding.buy > holding.sell ? (['bought', holding.buy] as const) : (['sold', holding.sell] as const);
     lines.push(
       `hourly payment (positive: buyers pay sellers): ${signed(listing.funding, 4)}` +
-        (past.length > 24 ? `, usual of 7 days ${signed(mean(past), 4)}, now higher than in ${pct(lower / past.length, 0)} of those hours` : ''),
+        (week ? `, usual of 7 days ${signed(week.usual, 4)}, now higher than in ${pct(week.lower, 0)} of those hours` : '') +
+        (dear >= 0.0002 ? `; to hold what was ${side} for 8 hours costs about ${pct(dear)}` : ''),
     );
   }
   if (listing.premium !== null) {
@@ -107,13 +115,11 @@ export function flowBrief(sheet: Sheet): string {
     lines.push(`last ${change.hours} h: open amount ${signed(change.open, 1)} while the price went ${signed(change.price)}: ${meaningOf(change)}`);
   }
   if (sheet.changes.length === 0) lines.push('how the open amount changed: not known yet, MATS has only just begun to write it down');
-  if (hours.length > 200) {
-    const full = hours.slice(0, -1);
-    const usualVolume = mean(last(full, 14 * 24).map((h) => h.v)) || 1;
-    const size = (bars: readonly Bar[]) => (bars.reduce((sum, h) => sum + h.v * h.c, 0) / (bars.reduce((sum, h) => sum + h.n, 0) || 1));
+  const trading = tradingNow(sheet.hours);
+  if (trading) {
     lines.push(
-      `volume: last hour ${(full.at(-1)!.v / usualVolume).toFixed(1)}x, last 4 hours ${(mean(last(full, 4).map((h) => h.v)) / usualVolume).toFixed(1)}x the average hour of 14 days`,
-      `size of an average order: ${dollars(size(last(full, 4)))} in the last 4 hours, ${dollars(size(last(full, 14 * 24)))} usually`,
+      `volume: last hour ${trading.lastHour.toFixed(1)}x, last 4 hours ${trading.fourHours.toFixed(1)}x the average hour of 14 days`,
+      `size of an average order: ${dollars(trading.order)} in the last 4 hours, ${dollars(trading.usualOrder)} usually`,
     );
   }
   if (book && usual) {

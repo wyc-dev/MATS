@@ -1,6 +1,7 @@
 // ─── Words the team shares ───
 
 import type { AiFailure } from '../llm/provider-health.ts';
+import type { Quiet } from './quiet.ts';
 
 /** What a market is doing now, measured from its hourly prices. */
 export type Condition = 'rising' | 'falling' | 'sideways' | 'stormy';
@@ -23,6 +24,8 @@ export interface Opinion {
   strength: number;
   why: string;
   wrongIf: string;
+  /** Given by the program: the figures of this member are the usual ones here. */
+  quiet?: Quiet;
 }
 
 /** What came of one question. */

@@ -39,6 +39,7 @@ function Verdict({ symbol }: { symbol: string }) {
               {decision.strength > 0 && ` · ${t('sure', { n: pct(decision.strength) })}`} · {ago(decision.at, now)}
             </span>
           </p>
+          {decision.clear && !decision.why && <p className="said">{t(`clear_${decision.clear}`)}</p>}
           {decision.why && <p className="said">{readable(decision.why)}</p>}
           {decision.wrongIf && action !== 'hold' && <p className="muted">{t('wrongIf', { what: readable(decision.wrongIf) })}</p>}
           {outcome && (
@@ -65,8 +66,9 @@ export function DecisionPanel() {
   const now = useNow(10_000);
   const look = live?.look;
   if (!look) return null;
-  const leader = look.members.find((m) => m.member === 'meta_agent');
-  const failed = look.questions > 0 && leader?.failure;
+  const answers = look.members.filter((m) => m.at >= look.at);
+  const decided = answers.some((m) => m.member === 'meta_agent' && !m.failure);
+  const failure = decided ? undefined : answers.find((m) => m.failure)?.failure;
   // A removed market stays here while its trade is open: the team still decides about it.
   const held = positions.map((p) => p.symbol).filter((symbol) => !chosen.some((c) => sameMarket(c, symbol)));
   return (
@@ -75,8 +77,8 @@ export function DecisionPanel() {
         <Empty title={t('decisionNone')}>{t('decisionNoneText')}</Empty>
       ) : (
         <>
-          {failed && <p className="note note-warn">{t('decisionFailed', { why: whyNoAnswer(leader.failure, t) })}</p>}
-          {!failed && look.since === null && look.questions === 0 && <p className="note note-plain">{t('nobodyAsked')}</p>}
+          {failure && <p className="note note-warn">{t('decisionFailed', { why: whyNoAnswer(failure, t) })}</p>}
+          {look.since === null && look.questions === 0 && <p className="note note-plain">{t('nobodyAsked')}</p>}
           <ul className="verdicts">
             {[...chosen, ...held].map((symbol) => (
               <Verdict key={symbol} symbol={symbol} />

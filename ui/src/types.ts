@@ -147,11 +147,12 @@ export type Rule =
   | 'same_bet'
   | 'data'
   | 'cost'
+  | 'against'
+  | 'long'
   | 'odds'
   | 'tide'
   | 'team'
   | 'record'
-  | 'young'
   | 'moved';
 
 export type Figures = Record<string, number | string>;
@@ -170,6 +171,8 @@ export interface Decision {
   why: string;
   wrongIf: string;
   stopped: { by: Rule | 'doubter'; why: string; figures?: Figures } | null;
+  /** Clear without a question to the Leader: nobody has a good enough reason, or the reason of the open trade stands. */
+  clear?: 'no_reason' | 'stands';
   at: number;
   /** What became of it. Missing as long as there was nothing to do. */
   outcome?: { done: true } | { done: false; by: Rule | 'order' | 'paused'; detail: string; figures?: Figures };
@@ -180,6 +183,8 @@ export interface MarketView {
   condition: Condition | null;
   /** Hours. */
   lasting: number;
+  /** Against 30 and 90 days ago, as fractions. */
+  long: { month: number | null; quarter: number | null };
   /** Why nothing can be opened, for each side. */
   barriers: Record<Side, Barrier | null>;
   decision: Decision | null;
@@ -189,7 +194,8 @@ export interface MarketView {
 export interface Said {
   member: Member;
   at: number;
-  lines: Array<{ symbol: string; word: string; strength: number; why: string }>;
+  /** `quiet`: why the program could answer for it without a question. */
+  lines: Array<{ symbol: string; word: string; strength: number; why: string; quiet?: 'middle' | 'usual' | 'chance' | 'no_news' }>;
   model: string | null;
   latencyMs: number;
   failure?: string;

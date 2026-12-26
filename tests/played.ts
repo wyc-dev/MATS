@@ -11,11 +11,14 @@ import { HOUR } from '../src/team/conditions.ts';
 import type { Sources } from '../src/team/desk.ts';
 import type { Question } from '../src/team/team.ts';
 
-/** 60 lively days that end at 100. */
+/** 60 days up and down that end at 100, the upper edge: here Price trend has something to say, and buying as well as selling is possible. */
 const HOURS = 60 * 24;
-const closeAt = (i: number) => 100 + 1.6 * Math.sin((2 * Math.PI * (i - HOURS + 1)) / 24);
+const swing = (hours: number) => (i: number) => 98.4 + 1.6 * Math.cos((2 * Math.PI * (i - HOURS + 1)) / hours);
+const closeAt = swing(24);
 /** Another rhythm: a market that does not move together with the others. */
-const otherAt = (i: number) => 100 + 1.6 * Math.sin((2 * Math.PI * (i - HOURS + 1)) / 17);
+const otherAt = swing(17);
+/** Three times the usual volume at the end: Money flow has something to say as well. */
+const volumeAt = (i: number) => (i >= HOURS - 5 ? 300 : 100);
 
 export const NAMES = ['BTC', 'ETH', 'xyz:GOLD'];
 
@@ -43,7 +46,7 @@ export function playedWorld(now: () => number = Date.now) {
     const last = Math.floor(now() / HOUR) * HOUR;
     return Array.from({ length: HOURS }, (_, i) => {
       const [o, c] = [shape(i - 1), i === HOURS - 1 ? state.price[symbol]! : shape(i)];
-      return { t: last - (HOURS - 1 - i) * HOUR, o, c, h: Math.max(o, c) * 1.004, l: Math.min(o, c) * 0.996, v: 100, n: 50 };
+      return { t: last - (HOURS - 1 - i) * HOUR, o, c, h: Math.max(o, c) * 1.004, l: Math.min(o, c) * 0.996, v: volumeAt(i), n: 50 };
     });
   };
   const all = () => NAMES.map((n) => listing(n, { price: state.price[n] }));
@@ -75,7 +78,7 @@ export function playedWorld(now: () => number = Date.now) {
       const strength = script.strength[m] ?? 0.8;
       if (question.member === 'skeptics') return { market: m, refuse: script.refuse.includes(m), why: script.refuse.includes(m) ? 'the reason does not hold' : 'sound' };
       if (question.member === 'meta_agent') return { market: m, action: wish, strength, why: `the leader wants to ${wish}`, wrongIf: 'the floor breaks' };
-      if (question.member === 'independent_risk_auditor') return { market: m, action: 'keep', strength: 0.5, why: 'the risk is known', wrongIf: 'x' };
+      if (question.member === 'independent_risk_auditor') return { market: m, action: wish === 'close' ? 'close' : 'keep', strength: 0.5, why: `the reason ${wish === 'close' ? 'is broken' : 'stands'}`, wrongIf: 'x' };
       const view = wish === 'buy' ? 'up' : wish === 'sell' ? 'down' : 'none';
       return { market: m, view, strength, why: `${question.member} sees ${view}`, wrongIf: 'x' };
     };

@@ -7,13 +7,14 @@ import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { readJsonAnswer } from '../src/llm/json-answer.ts';
 import { readChecks, readOpinions, readWishes } from '../src/team/answers.ts';
-import { HOUR, conditionAt, expectedMove, hoursOfCondition, oddsAfter, turningLevels, turns } from '../src/team/conditions.ts';
-import { FlowRecord, meaningOf } from '../src/team/flow.ts';
+import { HOUR, conditionAt, expectedMove, hoursOfCondition, longWay, oddsAfter, placeInDay, turningLevels, turns } from '../src/team/conditions.ts';
+import { FlowRecord, costOfHolding, meaningOf, paymentNow, tradingNow } from '../src/team/flow.ts';
 import { MarketHistory, type Bar } from '../src/team/history.ts';
-import { barriersFor, forbidden, teamView, type Around, type Voice } from '../src/team/rules.ts';
+import { quiet as nothingToSay } from '../src/team/quiet.ts';
+import { barriersFor, carried, forbidden, teamView, undecided, young, type Around, type Voice } from '../src/team/rules.ts';
 import { Fit } from '../src/team/fit.ts';
 import { JUDGED_AFTER, Scoreboard, type Call } from '../src/team/scoreboard.ts';
-import { measure, readBook, togetherness, type OpenTrade, type Sheet, type SheetInput } from '../src/team/sheet.ts';
+import { measure, readBook, togetherness, type OpenTrade, type PastTrade, type Sheet, type SheetInput } from '../src/team/sheet.ts';
 import { Team, type LookInput, type Question } from '../src/team/team.ts';
 import { ANALYSTS, type Analyst, type Member } from '../src/team/types.ts';
 
@@ -49,6 +50,16 @@ function sheet(symbol: string, over: Partial<SheetInput> = {}, around: Partial<A
   });
   return { ...measured, barriers: barriersFor(measured, { ...everything, ...around }) };
 }
+/** So many days that end at `to`, each a little higher or lower than the one before. */
+const daysTo = (to: number, step: number, count = 120) => bars(Array.from({ length: count }, (_, i) => to * (1 - step * (count - 1 - i))));
+/** Half a day up, and the long way points up too. */
+const RISE = then(...Array<number>(12).fill(0.004));
+const rising = (over: Partial<SheetInput> = {}) => sheet('BTC', { hours: bars(RISE), days: daysTo(RISE.at(-1)!, 0.002), ...over });
+/** Every analyst has something to say here: new positions, a record of the desk itself, a fresh headline. */
+const pastTrades = (symbol: string, gains: readonly number[]): PastTrade[] =>
+  gains.map((gain, i) => ({ symbol, side: 'buy', openedAt: NOW - (i * 30 + 40) * HOUR, closedAt: NOW - (i * 30 + 30) * HOUR, gain, how: 'its stop', review: '' }));
+const busy = (over: Partial<SheetInput> = {}) =>
+  rising({ changes: [{ hours: 24, open: 0.08, price: 0.03 }], past: pastTrades('BTC', [2, -1, 2, -1, 1]), news: [{ title: 'A fund buys', publisher: 'Reuters', at: Date.now() - HOUR }], ...over });
 const openTrade = (symbol: string, over: Partial<OpenTrade> = {}): OpenTrade => ({
   symbol, side: 'buy', entry: 99, openedAt: NOW - 5 * HOUR, gain: 1.5, stop: 97, target: 106, thesis: 'the floor at 99 held three times', ...over,
 });
@@ -100,6 +111,29 @@ describe('the condition of a market', () => {
   });
 });
 
+describe('the long way', () => {
+  it('is known when a month and a quarter agree', () => {
+    expect(longWay(daysTo(100, 0.002), 100)).toMatchObject({ way: 1 });
+    expect(longWay(daysTo(100, -0.002), 100)).toMatchObject({ way: -1 });
+    // Lower than a quarter ago, but higher than a month ago.
+    const turned = [...Array<number>(60).fill(120), ...Array<number>(60).fill(90), 100];
+    expect(longWay(bars(turned), 100)).toMatchObject({ month: 100 / 90 - 1, quarter: 100 / 120 - 1, way: 0 });
+  });
+
+  it('is not guessed for a young market', () => {
+    expect(longWay(daysTo(100, 0.002, 20), 100)).toEqual({ month: null, quarter: null, way: 0 });
+    expect(longWay(daysTo(100, 0.002, 60), 100)).toMatchObject({ quarter: null, way: 0 });
+  });
+
+  it('knows the place of the price in its day', () => {
+    const day = bars(then(...Array<number>(24).fill(0)));
+    const [low, high] = [Math.min(...day.slice(-24).map((h) => h.l)), Math.max(...day.slice(-24).map((h) => h.h))];
+    expect(placeInDay(day, low)).toBe(0);
+    expect(placeInDay(day, high * 1.01)).toBe(1);
+    expect(placeInDay(day, (low + high) / 2)).toBeCloseTo(0.5);
+  });
+});
+
 describe('what Hyperliquid tells', () => {
   it('is loaded once, then only what is new, and a failure keeps what is known', async () => {
     const asked: Array<Record<string, unknown>> = [];
@@ -145,6 +179,31 @@ describe('what Hyperliquid tells', () => {
     expect(meaningOf(change)).toBe('new buyers push the price up');
     expect(again.since('BTC', 24, 1060, 101, NOW)).toBeNull();
     expect(meaningOf({ hours: 1, open: -0.05, price: 0.01 })).toBe('sellers give up and buy back');
+  });
+
+  it('reckons what holding a trade costs the side that pays, never more than a day has shown', () => {
+    const hourly = (rate: number, count = 48) => Array.from({ length: count }, (_, i) => ({ at: NOW - (count - i) * HOUR, rate, premium: 0 }));
+    expect(costOfHolding(hourly(0.0001), 0.0001)).toEqual({ buy: expect.closeTo(0.0008, 9), sell: 0 });
+    expect(costOfHolding(hourly(-0.0001), -0.0001)).toEqual({ buy: 0, sell: expect.closeTo(0.0008, 9) });
+    // One dear hour after a usual day is no promise, and neither is a cheap one.
+    expect(costOfHolding(hourly(0.00001), 0.001).buy).toBeCloseTo(0.00008, 9);
+    expect(costOfHolding(hourly(0.001), 0.00001).buy).toBeCloseTo(0.00008, 9);
+    expect(costOfHolding(hourly(0.001), -0.001)).toEqual({ buy: 0, sell: 0 });
+    expect(costOfHolding([], 0.001)).toEqual({ buy: 0, sell: 0 });
+    expect(costOfHolding(hourly(0.001), null)).toEqual({ buy: 0, sell: 0 });
+  });
+
+  it('compares the payment and the trading with what is usual', () => {
+    const week = Array.from({ length: 168 }, (_, i) => ({ at: NOW - i * HOUR, rate: 0.00001 * (1 + (i % 5) / 10), premium: 0 }));
+    expect(paymentNow(week, 0.0001)).toMatchObject({ now: 0.0001, lower: 1, higher: 0 });
+    expect(paymentNow(week, 0.000005)).toMatchObject({ lower: 0, higher: 1 });
+    expect(paymentNow(week.slice(0, 20), 0.0001)).toBeNull();
+    // The running hour has only begun: that it is thin so far says nothing.
+    const hours = bars(quiet).map((h, i) => (i === quiet.length - 1 ? { ...h, v: 1, n: 1 } : i >= quiet.length - 5 ? { ...h, v: 300, n: 50 } : h));
+    const found = tradingNow(hours)!;
+    expect(found.lastHour).toBeCloseTo(300 / (100 + (200 * 4) / 336), 1);
+    expect(found.order / found.usualOrder).toBeGreaterThan(2.5);
+    expect(tradingNow(hours.slice(-100))).toBeNull();
   });
 
   it('counts only the waiting orders near the price', () => {
@@ -207,18 +266,130 @@ describe('what binds the leader', () => {
     expect(teamView([])).toBe(0);
   });
 
-  it('allows a trade only with the team, enough data, a move worth the cost and no clear odds against it', () => {
-    const good = sheet('BTC');
-    expect(forbidden(good, 'buy', all('up', 'up', 'none', 'none'))).toBeNull();
-    expect(forbidden(good, 'sell', all('up', 'up', 'none', 'none'))).toMatchObject({ rule: 'team' });
+  const barrier = (sheet: Sheet, side: 'buy' | 'sell') => sheet.barriers[side]?.rule ?? null;
+
+  it('takes out what cannot pay or goes against the market, before anybody is asked', () => {
+    expect([barrier(sheet('BTC'), 'buy'), barrier(sheet('BTC'), 'sell')]).toEqual([null, null]);
+    expect(barrier(sheet('NEW', { hours: bars(quiet.slice(0, 30)) }), 'buy')).toBe('data');
+    expect(barrier(sheet('DEAR', { listing: listing('DEAR', { feeRate: 0.002 }) }), 'buy')).toBe('cost');
+    // Never against a rise or a fall.
+    expect([barrier(rising(), 'buy'), barrier(rising(), 'sell')]).toEqual([null, 'against']);
+    const fall = then(...Array<number>(12).fill(-0.004));
+    expect([barrier(sheet('BTC', { hours: bars(fall) }), 'buy'), barrier(sheet('BTC', { hours: bars(fall) }), 'sell')]).toEqual(['against', null]);
+    // Never against the long way: a rise within a fall of months leaves nothing to do.
+    const swing = rising({ days: daysTo(RISE.at(-1)!, -0.002) });
+    expect([barrier(swing, 'buy'), barrier(swing, 'sell')]).toEqual(['long', 'against']);
+    expect(swing.barriers.buy).toMatchObject({ why: expect.stringMatching(/^the long way points against it: -\d/), figures: { month: expect.any(Number), quarter: expect.any(Number) } });
+    expect([barrier(sheet('BTC', { days: daysTo(100, 0.002) }), 'buy'), barrier(sheet('BTC', { days: daysTo(100, 0.002) }), 'sell')]).toEqual([null, 'long']);
+    // Clear odds against it.
+    const odds = { ...sheet('BTC'), oddsHere: { cases: 90, up: 0.2, mean: -0.01, typical: 0.01, clear: true } };
+    expect(barriersFor(odds, everything)).toMatchObject({ buy: { rule: 'odds' }, sell: null });
+  });
+
+  it('counts the payments a side would make as part of the cost', () => {
+    const payments = Array.from({ length: 48 }, (_, i) => ({ at: NOW - (48 - i) * HOUR, rate: 0.0004, premium: 0 }));
+    const dear = sheet('BTC', { payments, listing: listing('BTC', { funding: 0.0004 }) });
+    expect([barrier(dear, 'buy'), barrier(dear, 'sell')]).toEqual(['cost', null]);
+    expect(dear.barriers.buy!.figures!['cost']).toBeCloseTo(0.0035, 6);
+  });
+
+  it('wants two reasons, or one when the market and the long way carry the trade', () => {
+    const flat = sheet('BTC');
+    expect(carried(flat, 'buy')).toBe(false);
+    expect(forbidden(flat, 'buy', all('up', 'up', 'none', 'none'))).toBeNull();
+    expect(forbidden(flat, 'buy', all('up', 'none', 'none', 'none'))).toMatchObject({ rule: 'team', figures: { reasons: 1 } });
+    expect(forbidden(flat, 'sell', all('up', 'up', 'none', 'none'))).toMatchObject({ rule: 'team', why: 'nobody in the team has a reason for it' });
+    // Two for it, but the others outweigh them.
+    expect(forbidden(flat, 'buy', all('up', 'up', 'down', 'none'))).toBeNull();
+    expect(forbidden(flat, 'buy', all('up', 'up', 'down', 'down'))).toMatchObject({ rule: 'team', figures: { reasons: 2 } });
+
+    const good = rising();
+    expect(carried(good, 'buy')).toBe(true);
+    expect(forbidden(good, 'buy', all('up', 'none', 'none', 'none'))).toBeNull();
+    expect(forbidden(good, 'buy', all('none', 'none', 'none', 'none'))).toMatchObject({ rule: 'team' });
     expect(forbidden(good, 'buy', all('up', 'down', 'none', 'none'))).toMatchObject({ rule: 'team' });
-    expect(forbidden(good, 'buy', all('up', null, null, null))).toMatchObject({ rule: 'data' });
-    expect(forbidden(sheet('NEW', { hours: bars(quiet.slice(0, 30)) }), 'buy', all('up', 'up', 'up', 'up'))).toMatchObject({ rule: 'data' });
-    expect(forbidden(sheet('DEAR', { listing: listing('DEAR', { feeRate: 0.002 }) }), 'buy', all('up', 'up', 'up', 'up'))).toMatchObject({ rule: 'cost' });
-    const against = { ...good, oddsHere: { cases: 90, up: 0.2, mean: -0.01, typical: 0.01, clear: true } };
-    against.barriers = barriersFor(against, everything);
-    expect(forbidden(against, 'buy', all('up', 'up', 'up', 'up'))).toMatchObject({ rule: 'odds' });
-    expect(forbidden(against, 'sell', all('down', 'down', 'none', 'none'))).toBeNull();
+    expect(forbidden(good, 'sell', all('down', 'down', 'none', 'none'))).toMatchObject({ rule: 'against' });
+  });
+
+  it('does not take a missing answer for a view', () => {
+    const missing = (...views: Array<'up' | 'none' | null>): Voice[] => all(...views).map((v) => ({ ...v, unheard: !v.opinion }));
+    expect(forbidden(rising(), 'buy', missing('up', null, null, 'none'))).toBeNull();
+    expect(forbidden(rising(), 'buy', missing('up', null, null, null))).toMatchObject({ rule: 'data' });
+    // What the program answered by itself is no answer of an AI.
+    const quietly = missing('up', null, 'none', 'none').map((v) => (v.opinion?.view === 'none' ? { ...v, opinion: { ...v.opinion, quiet: 'usual' as const } } : v));
+    expect(forbidden(rising(), 'buy', quietly)).toBeNull();
+    expect(forbidden(rising(), 'buy', [{ ...voice(a!, null), unheard: true }, ...quietly.slice(2)])).toMatchObject({ rule: 'data' });
+  });
+
+  it('knows where the leader has something to decide', () => {
+    expect(undecided(rising(), all('up', 'none', 'none', 'none'), undefined)).toBe(true);
+    expect(undecided(rising(), all('none', 'none', 'none', 'none'), undefined)).toBe(false);
+    const open = rising({ open: openTrade('BTC') });
+    expect(undecided(open, all('up', 'none', 'none', 'none'), { action: 'keep' })).toBe(false);
+    expect(undecided(open, all('up', 'none', 'none', 'none'), { action: 'close' })).toBe(true);
+    expect(undecided(open, all('down', 'none', 'none', 'none'), { action: 'keep' })).toBe(true);
+    // Nobody has said whether its reason still holds.
+    expect(undecided(open, all('up', 'none', 'none', 'none'), undefined)).toBe(true);
+  });
+
+  it('leaves a trade alone in its first hour, unless its market has turned', () => {
+    const since = (minutes: number, side: 'buy' | 'sell' = 'buy') => rising({ open: openTrade('BTC', { side, openedAt: NOW - minutes * 60_000 }) });
+    expect(young(since(59), NOW)).toBe(true);
+    expect(young(since(60), NOW)).toBe(false);
+    expect(young(since(5, 'sell'), NOW)).toBe(false);
+    expect(young(rising(), NOW)).toBe(false);
+  });
+});
+
+describe('who has something to say', () => {
+  const [chart, money, odds, news] = ANALYSTS;
+  const around = { now: NOW, mood: '49 of 100 (neutral), a week ago 52' };
+  const say = (analyst: Analyst, over: Partial<SheetInput> = {}, mood = around.mood) => nothingToSay(analyst, sheet('BTC', over), { ...around, mood });
+  /** Two days up to an edge and back, so that the price stands at `place` of its day. */
+  const at = (place: number) => bars([...quiet, ...Array.from({ length: 24 }, (_, i) => 100 + (i % 12) / 12), 100 + place]);
+
+  it('Price trend: not in the middle of a sideways day', () => {
+    expect(say(chart!, { hours: at(0.5) })).toBe('middle');
+    expect(say(chart!, { hours: at(0.95) })).toBeNull();
+    expect(say(chart!, { hours: at(-0.2) })).toBeNull();
+    expect(say(chart!, { hours: bars(RISE) })).toBeNull();
+    expect(say(chart!, { hours: at(0.5), open: openTrade('BTC') })).toBeNull();
+  });
+
+  it('Money flow: only where a figure is unusual', () => {
+    const week = Array.from({ length: 168 }, (_, i) => ({ at: NOW - (168 - i) * HOUR, rate: 0.00001 * (1 + (i % 5) / 10), premium: 0 }));
+    expect(say(money!, { payments: week })).toBe('usual');
+    expect(say(money!, { payments: week, listing: listing('BTC', { funding: 0.0002 }) })).toBeNull();
+    expect(say(money!, { payments: week, listing: listing('BTC', { funding: -0.0002 }) })).toBeNull();
+    // Rare, but small change.
+    expect(say(money!, { payments: week, listing: listing('BTC', { funding: -0.000004 }) })).toBe('usual');
+    expect(say(money!, { changes: [{ hours: 24, open: 0.03, price: 0 }, { hours: 4, open: 0.01, price: 0 }] })).toBe('usual');
+    expect(say(money!, { changes: [{ hours: 4, open: -0.03, price: 0 }] })).toBeNull();
+    const loud = bars(quiet).map((h, i) => (i >= quiet.length - 5 ? { ...h, v: 300, n: 150 } : h));
+    expect(say(money!, { hours: loud })).toBeNull();
+    const large = bars(quiet).map((h, i) => (i >= quiet.length - 5 ? { ...h, n: 20 } : h));
+    expect(say(money!, { hours: large })).toBeNull();
+  });
+
+  it('Odds and mood: only with clear odds, an extreme mood or a record of its own', () => {
+    expect(say(odds!)).toBe('chance');
+    expect(say(odds!, {}, '18 of 100 (extreme fear)')).toBeNull();
+    expect(say(odds!, {}, '81 of 100 (extreme greed)')).toBeNull();
+    // The mood of the holders of coins says nothing about oil.
+    expect(say(odds!, { listing: listing('xyz:CL', { category: 'commodities' }) }, '18 of 100 (extreme fear)')).toBe('chance');
+    expect(say(odds!, {}, '')).toBe('chance');
+    expect(say(odds!, { past: pastTrades('BTC', [1, 1, 1, 1]) })).toBe('chance');
+    expect(say(odds!, { past: pastTrades('BTC', [1, 1, 1, 1, 1]) })).toBeNull();
+    const clear = { ...sheet('BTC'), oddsHere: { cases: 90, up: 0.7, mean: 0.01, typical: 0.01, clear: true } };
+    expect(nothingToSay(odds!, clear, around)).toBeNull();
+  });
+
+  it('News: only with a headline of the last day', () => {
+    const headline = (hours: number | null) => [{ title: 'x', publisher: 'y', at: hours === null ? null : NOW - hours * HOUR }];
+    expect(say(news!)).toBe('no_news');
+    expect(say(news!, { news: headline(30) })).toBe('no_news');
+    expect(say(news!, { news: headline(null) })).toBe('no_news');
+    expect(say(news!, { news: headline(3) })).toBeNull();
   });
 });
 
@@ -298,7 +469,7 @@ describe('one look', () => {
     independent_risk_auditor: () => act('keep'), meta_agent: () => act('buy'), skeptics: () => ({ markets: [{ market: 'BTC', refuse: false, why: 'nothing speaks against it' }] }),
   };
   const input = (over: Partial<LookInput> = {}): LookInput => ({
-    sheets: [sheet('BTC')], breadth: 'crypto: 30 of 40 higher', mood: '34 (fear)', worldNews: '', equity: 1000, past: [], rules: '- never trade against the long trend', language: 'English', priceAt: () => 100, stillWanted: () => true, ...over,
+    sheets: [busy()], breadth: 'crypto: 30 of 40 higher', mood: '34 (fear)', worldNews: '', equity: 1000, past: [], rules: '- never trade against the long trend', language: 'English', priceAt: () => 100, stillWanted: () => true, ...over,
   });
   function team(say: Say = {}) {
     const asked: Question[] = [];
@@ -323,9 +494,9 @@ describe('one look', () => {
 
   it('gives every member data the others do not have, and the leader every word of them', async () => {
     const { made, to } = team();
-    await made.look(input({ sheets: [sheet('BTC', { payments: Array.from({ length: 48 }, (_, i) => ({ at: NOW - i * HOUR, rate: 0.00001, premium: 0.0001 })) })] }));
+    await made.look(input({ sheets: [busy({ payments: Array.from({ length: 48 }, (_, i) => ({ at: NOW - i * HOUR, rate: 0.00001, premium: 0.0001 })) })] }));
     const only: Array<[Analyst, RegExp]> = [
-      ['fractal_momentum_sentinel', /turning points/], ['onchain_whisperer', /hourly payment/], ['rbc_sentiment_analyst', /not clearly different from chance/], ['news_reporter', /headlines/],
+      ['fractal_momentum_sentinel', /turning points/], ['onchain_whisperer', /hourly payment/], ['rbc_sentiment_analyst', /not clearly different from chance/], ['news_reporter', /A fund buys/],
     ];
     for (const [member, own] of only) {
       expect(to(member)).toMatch(own);
@@ -345,10 +516,12 @@ describe('one look', () => {
     expect(result.decisions[0]).toMatchObject({ action: 'hold', stopped: null });
   });
 
-  it('stops a trade the team does not carry before anybody examines it', async () => {
+  it('stops a trade that is against the market or the team before anybody examines it', async () => {
     const { made, asked } = team({ meta_agent: () => act('sell') });
-    const result = await made.look(input());
-    expect(result.decisions[0]).toMatchObject({ action: 'sell', stopped: { by: 'team' } });
+    expect((await made.look(input())).decisions[0]).toMatchObject({ action: 'sell', stopped: { by: 'against' } });
+    // Sideways at the upper edge of its day.
+    const flat = busy({ hours: bars([...quiet, 100.2, 100.4, 100.6, 100.8, 100.9, 101]), days: daysTo(101, 0) });
+    expect((await made.look(input({ sheets: [flat] }))).decisions[0]).toMatchObject({ action: 'sell', stopped: { by: 'team' } });
     expect(asked.some((q) => q.member === 'skeptics')).toBe(false);
   });
 
@@ -362,7 +535,7 @@ describe('one look', () => {
 
   it('examines open trades with the risk member, whose words reach the leader', async () => {
     const { made, to } = team({ meta_agent: () => act('close'), independent_risk_auditor: () => ({ markets: [{ market: 'BTC', action: 'close', strength: 0.7, why: 'the floor at 99 is broken' }] }) });
-    const result = await made.look(input({ sheets: [sheet('BTC', { open: openTrade('BTC') })] }));
+    const result = await made.look(input({ sheets: [busy({ open: openTrade('BTC') })] }));
     expect(to('independent_risk_auditor')).toContain('the floor at 99 held three times');
     expect(to('meta_agent')).toContain('Risk check: close 0.70 the floor at 99 is broken');
     expect(to('skeptics')).toContain('close the open trade');
@@ -370,22 +543,62 @@ describe('one look', () => {
   });
 
   it('closes also when the sceptic does not answer, but not when he shows that only fear speaks', async () => {
-    const open = input({ sheets: [sheet('BTC', { open: openTrade('BTC') })] });
-    const silent = await team({ meta_agent: () => act('close'), skeptics: () => new Error('offline: fetch failed') }).made.look(open);
+    const open = input({ sheets: [busy({ open: openTrade('BTC') })] });
+    const silent = await team({ independent_risk_auditor: () => act('close'), meta_agent: () => act('close'), skeptics: () => new Error('offline: fetch failed') }).made.look(open);
     expect(silent.decisions[0]).toMatchObject({ action: 'close', stopped: null });
-    const fear = await team({ meta_agent: () => act('close'), skeptics: () => ({ markets: [{ market: 'BTC', refuse: true, why: 'only fear' }] }) }).made.look(open);
+    const fear = await team({ independent_risk_auditor: () => act('close'), meta_agent: () => act('close'), skeptics: () => ({ markets: [{ market: 'BTC', refuse: true, why: 'only fear' }] }) }).made.look(open);
     expect(fear.decisions[0]!.stopped).toEqual({ by: 'doubter', why: 'only fear' });
   });
 
-  it('opens nothing when most analysts are silent, and asks nobody else when all are', async () => {
+  it('opens nothing when most analysts are silent, asks nobody else, and leaves the market for the next look', async () => {
     const off = () => new Error('not signed in');
-    const one = await team({ onchain_whisperer: off, rbc_sentiment_analyst: off, news_reporter: off }).made.look(input());
-    expect(one.decisions[0]!.stopped!.by).toBe('data');
+    const one = team({ onchain_whisperer: off, rbc_sentiment_analyst: off, news_reporter: off });
+    expect((await one.made.look(input())).decisions).toEqual([]);
+    expect(one.asked).toHaveLength(4);
     const { made, asked } = team({ fractal_momentum_sentinel: off, onchain_whisperer: off, rbc_sentiment_analyst: () => 'Sorry, no.', news_reporter: off });
     const none = await made.look(input());
     expect(none.decisions).toEqual([]);
     expect(asked).toHaveLength(4);
     expect(none.said.map((s) => s.failure).sort()).toEqual(['signed_out', 'signed_out', 'signed_out', 'unreadable']);
+  });
+
+  it('asks an analyst only about markets in which its own figures say something, and answers the rest itself', async () => {
+    const { made, asked, to, board } = team();
+    const flat = sheet('ETH', { hours: bars([...quiet, ...Array.from({ length: 24 }, (_, i) => 100 + (i % 12) / 12), 100.5]) });
+    const { said, decisions } = await made.look(input({ sheets: [busy(), flat], mood: '49 of 100 (neutral)' }));
+    for (const q of asked) expect(q.user).not.toContain('### ETH');
+    expect(to('news_reporter')).toContain('A fund buys');
+    const words = Object.fromEntries(said.map((s) => [s.member, s.lines.find((l) => l.symbol === 'ETH')]));
+    expect(words).toMatchObject({
+      fractal_momentum_sentinel: { word: 'none', quiet: 'middle' }, onchain_whisperer: { quiet: 'usual' }, rbc_sentiment_analyst: { quiet: 'chance' }, news_reporter: { quiet: 'no_news' },
+    });
+    expect(decisions.map((d) => [d.symbol, d.action, d.clear])).toEqual([['BTC', 'buy', undefined], ['ETH', 'hold', 'no_reason']]);
+    // The leader reads why somebody has nothing to say, and no one is judged by an answer they never gave.
+    const half = team();
+    await half.made.look(input({ sheets: [busy({ changes: [] })], mood: '49 of 100 (neutral)' }));
+    expect(half.to('meta_agent')).toContain('Money flow (weight 1.00): none every figure is usual');
+    board.judge(() => 200, Date.now() + JUDGED_AFTER);
+    expect(board.recordOf('onchain_whisperer', Date.now() + JUDGED_AFTER).judged).toBe(1);
+  });
+
+  it('asks nobody at all when no figure says anything', async () => {
+    const { made, asked } = team();
+    const seen: string[] = [];
+    const flat = sheet('ETH', { hours: bars([...quiet, ...Array.from({ length: 24 }, (_, i) => 100 + (i % 12) / 12), 100.5]) });
+    const result = await made.look(input({ sheets: [flat], mood: '' }), (member, state) => seen.push(state === 'thinking' ? 'thinking' : member));
+    expect(asked).toEqual([]);
+    expect(result).toMatchObject({ questions: 0, decisions: [{ symbol: 'ETH', action: 'hold', clear: 'no_reason' }] });
+    expect(seen).not.toContain('thinking');
+  });
+
+  it('does not trouble the leader where the reason of an open trade stands and nobody speaks against it', async () => {
+    const { made, asked } = team();
+    const result = await made.look(input({ sheets: [busy({ open: openTrade('BTC') })] }));
+    expect(asked.map((q) => q.member)).toEqual([...ANALYSTS, 'independent_risk_auditor']);
+    expect(result.decisions).toMatchObject([{ action: 'hold', clear: 'stands', why: 'the floor at 99.2 held' }]);
+    const doubted = team({ fractal_momentum_sentinel: () => view('down', 0.8), onchain_whisperer: () => view('down') });
+    await doubted.made.look(input({ sheets: [busy({ open: openTrade('BTC') })] }));
+    expect(doubted.asked.map((q) => q.member)).toContain('meta_agent');
   });
 
   it('measures every view, decision and refusal afterwards, and the leader sees the records', async () => {

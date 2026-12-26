@@ -10,7 +10,7 @@ import type { OpenFile } from './edits.ts';
 /** Modules that only calculate: everything in them may be used. */
 const CALCULATING: readonly string[] = ['./conditions.ts', './sheet.ts', './briefs.ts', './types.ts'];
 /** From the others only what the open files use today. */
-const ALSO: readonly string[] = ['./flow.ts meaningOf', './handbook.ts handbook', './handbook.ts whoDoesWhat', './rules.ts teamView'];
+const ALSO: readonly string[] = ['./flow.ts meaningOf', './flow.ts paymentNow', './flow.ts tradingNow', './handbook.ts handbook', './handbook.ts whoDoesWhat', './rules.ts teamView'];
 
 const KNOWN: ReadonlySet<string> = new Set(
   'Math Number String Boolean Array Object Map Set JSON Date Intl Error RegExp Infinity NaN undefined isFinite isNaN parseFloat parseInt'.split(' '),

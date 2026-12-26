@@ -245,18 +245,30 @@ describe('how careful MATS is', () => {
     expect(first.get()).toMatchObject({ risk: 'balanced', leverage: 3, tradeMode: 'paper', dailyReport: false, autoUpgrade: false });
     first.setRisk('calm');
     const second = new Settings(file);
-    expect(second.get()).toMatchObject({ risk: 'calm', positionSizePct: 0.05, leverage: 2, maxPortionPct: 0.2 });
+    expect(second.get()).toMatchObject({ risk: 'calm', positionSizePct: 0.1, leverage: 2, maxPortionPct: 0.2 });
     second.setLeverage(4);
     const third = new Settings(file).get();
-    expect(third).toMatchObject({ leverage: 4, positionSizePct: 0.05 });
+    expect(third).toMatchObject({ leverage: 4, positionSizePct: 0.1 });
     expect(third.risk).toBeUndefined();
+  });
+
+  it('never makes the trades of an owner larger because an update gives a level other amounts', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'risk-')), 'choices.json');
+    // "Balanced" as it was in version 2.1.
+    const before = { tradeMode: 'real', risk: 'balanced', positionSizePct: 0.1, leverage: 3, maxPortionPct: 0.3 };
+    fs.writeFileSync(file, JSON.stringify(before));
+    const settings = new Settings(file);
+    expect(settings.get()).toMatchObject({ positionSizePct: 0.1, leverage: 3, maxPortionPct: 0.3 });
+    expect(settings.get().risk).toBeUndefined();
+    settings.setRisk('balanced');
+    expect(new Settings(file).get()).toMatchObject({ risk: 'balanced', positionSizePct: 0.2 });
   });
 
   it('makes something usable of whatever an older version has left behind', () => {
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'risk-')), 'choices.json');
     fs.writeFileSync(file, JSON.stringify({ tradeMode: 'other', tradingMarkets: ['BTC', 'BTC', 7, ''], leverage: 99, cyclePeriodMinutes: null, positionSizePct: 'x', exchange: 'hyperliquid' }));
     expect(new Settings(file).get()).toEqual({
-      tradeMode: 'paper', tradingMarkets: ['BTC'], positionSizePct: 0.1, maxPortionPct: 0.3, leverage: 10, cyclePeriodMinutes: 5, language: 'en', dailyReport: false, autoUpgrade: false,
+      tradeMode: 'paper', tradingMarkets: ['BTC'], positionSizePct: 0.2, maxPortionPct: 0.3, leverage: 10, cyclePeriodMinutes: 5, language: 'en', dailyReport: false, autoUpgrade: false,
     });
     fs.writeFileSync(file, 'broken');
     expect(new Settings(file).get().risk).toBe('balanced');

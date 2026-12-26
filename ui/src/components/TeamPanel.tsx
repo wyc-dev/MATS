@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { api } from '../api';
-import { pct, readable, sameMarket } from '../format';
+import { pct, pctChange, readable, sameMarket } from '../format';
 import { useI18n, type TextKey } from '../i18n';
 import { hasVoice, isMember, nameOf, ROLES, whyNoAnswer } from '../plain';
 import { useApp, useNow } from '../state';
@@ -84,9 +84,9 @@ function Lines({ said, from = 0, to }: { said: Said; from?: number; to?: number 
     <ul className="lines-said">
       {byWeight(said.lines)
         .slice(from, to)
-        .map(({ symbol, word, why }) => (
+        .map(({ symbol, word, why, quiet }) => (
           <Line key={symbol} market={symbol} word={t(WORDS[word] ?? 'say_none')}>
-            {readable(why)}
+            {quiet ? t(`quiet_${quiet}`) : readable(why)}
           </Line>
         ))}
     </ul>
@@ -234,12 +234,14 @@ function WatchCard() {
     <Card role="market_agent" status={markets.length > 0 ? 'done' : undefined}>
       {markets.length > 0 && (
         <ul className="lines-said">
-          {markets.map(({ symbol, condition, lasting }) => (
+          {markets.map(({ symbol, condition, lasting, long: { month, quarter } }) => (
             <Line
               key={symbol}
               market={symbol}
               word={[t(condition ? `is_${condition}` : 'is_unknown'), condition && lasting > 0 && t('forHours', { n: lasting })].filter(Boolean).join(' · ')}
-            />
+            >
+              {month !== null && quarter !== null && t('longWay', { month: pctChange(100 * month, 1), quarter: pctChange(100 * quarter, 1) })}
+            </Line>
           ))}
         </ul>
       )}

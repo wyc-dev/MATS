@@ -38,6 +38,33 @@ export function conditionAt(hours: readonly Candle[], at = hours.length - 1): Co
   return 'sideways';
 }
 
+/** Where the price stands against 30 and 90 days ago, as fractions; null when that is not known. */
+export interface LongWay {
+  month: number | null;
+  quarter: number | null;
+  /** 1 when both have risen, -1 when both have fallen, 0 when they contradict each other or are not known. */
+  way: -1 | 0 | 1;
+}
+
+/**
+ * The long way. In eleven months of Hyperliquid prices, trades against it did worse than trades with it in every one of
+ * the four conditions (docs/track-record.md).
+ */
+export function longWay(days: readonly Candle[], price: number): LongWay {
+  const since = (count: number) => (days.length > count ? price / days[days.length - 1 - count]!.c - 1 : null);
+  const [month, quarter] = [since(30), since(90)];
+  const agree = month !== null && quarter !== null && month * quarter > 0;
+  return { month, quarter, way: agree ? (month > 0 ? 1 : -1) : 0 };
+}
+
+/** Where the price stands between the low and the high of the last day: 0 at the low, 1 at the high. */
+export function placeInDay(hours: readonly Candle[], price: number): number {
+  const day = hours.slice(-DAY_HOURS);
+  const high = Math.max(price, ...day.map((h) => h.h));
+  const low = Math.min(price, ...day.map((h) => h.l));
+  return high > low ? (price - low) / (high - low) : 0.5;
+}
+
 /** How many hours the present condition has lasted. */
 export function hoursOfCondition(hours: readonly Candle[]): number {
   const now = conditionAt(hours);

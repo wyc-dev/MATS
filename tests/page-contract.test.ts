@@ -55,7 +55,7 @@ describe('what the page asks for', () => {
       ...list('../src/upgrade/improve.ts', 'Stage').map((x) => `upStage_${x}`),
       ...list('../src/upgrade/workshop.ts', 'Obstacle').map((x) => `upNo_${x}`),
     ];
-    expect(texts.length).toBeGreaterThan(24);
+    expect(texts.length).toBeGreaterThan(20);
     expect(texts.filter((text) => !words.includes(`  ${text}: [`))).toEqual([]);
   });
 

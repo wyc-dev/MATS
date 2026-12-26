@@ -26,14 +26,14 @@ beforeEach(() => {
 });
 
 describe('the desk', () => {
-  /** 60 lively days that end at 100. */
+  /** 60 days up and down that end at 100, the upper edge, on three times the usual volume: the chart and the money have something to say. */
   const HOURS = 60 * 24;
-  const closeAt = (i: number) => 100 + 1.6 * Math.sin((2 * Math.PI * (i - HOURS + 1)) / 24);
+  const closeAt = (i: number) => 98.4 + 1.6 * Math.cos((2 * Math.PI * (i - HOURS + 1)) / 24);
   const barsAt = (now: number, price: number) => {
     const last = Math.floor(now / HOUR) * HOUR;
     return Array.from({ length: HOURS }, (_, i) => {
       const [o, c] = i === HOURS - 1 ? [closeAt(i - 1), price] : [closeAt(i - 1), closeAt(i)];
-      return { t: last - (HOURS - 1 - i) * HOUR, o, c, h: Math.max(o, c) * 1.004, l: Math.min(o, c) * 0.996, v: 100, n: 50 };
+      return { t: last - (HOURS - 1 - i) * HOUR, o, c, h: Math.max(o, c) * 1.004, l: Math.min(o, c) * 0.996, v: i >= HOURS - 5 ? 300 : 100, n: 50 };
     });
   };
   const market = (symbol: string, over: Partial<Market> = {}): Market => ({
@@ -46,7 +46,7 @@ describe('the desk', () => {
 
   /** A desk whose prices, news and AI are played. */
   function room() {
-    const state = { now: NOW, price: { BTC: 100, ETH: 100 } as Record<string, number>, news: [] as Headline[], silent: false, running: [] as string[] };
+    const state = { now: NOW, price: { BTC: 100, ETH: 100 } as Record<string, number>, news: [] as Headline[], silent: false, view: 'none', running: [] as string[] };
     const asked: Question[] = [];
     const market4 = (symbol: string) => market(symbol, { price: state.price[symbol] ?? 100 });
     const all = () => ['BTC', 'ETH', 'SOL'].map(market4);
@@ -73,7 +73,7 @@ describe('the desk', () => {
           ? { market: m, refuse: false, why: 'sound' }
           : question.member === 'meta_agent' || question.member === 'independent_risk_auditor'
             ? { market: m, action: state.running.includes(m) ? 'keep' : 'wait', strength: 0.3, why: 'nothing to do', wrongIf: 'x' }
-            : { market: m, view: 'none', strength: 0.2, why: 'nothing to see', wrongIf: 'x' };
+            : { market: m, view: state.view, strength: 0.4, why: 'what the figures say', wrongIf: 'x' };
       return { text: JSON.stringify({ markets: names.map(line) }), model: 'played', latencyMs: 5 };
     };
     const open = () => new Desk(folder, from, answer, () => 'played', () => '1');
@@ -85,7 +85,8 @@ describe('the desk', () => {
     const { state, asked, open } = room();
     const desk = open();
     expect(reasons(await desk.look(standing(), undefined, NOW))).toEqual({ BTC: 'first', ETH: 'first' });
-    expect(new Set(asked.map((q) => q.member))).toEqual(new Set([...ANALYSTS, 'meta_agent']));
+    // Nothing clear in the odds and no headline: only two have something to say, and neither gives the Leader anything to decide.
+    expect(asked.map((q) => q.member)).toEqual(['fractal_momentum_sentinel', 'onchain_whisperer']);
 
     asked.length = 0;
     state.now = NOW + 5 * 60_000;
@@ -107,16 +108,29 @@ describe('the desk', () => {
     await desk.look(standing(), undefined, NOW);
     const later = (minutes: number) => (state.now = NOW + minutes * 60_000);
     state.running = ['BTC', 'ETH'];
-    const both = [trade('BTC', NOW + 60_000), trade('ETH', NOW + 60_000)];
+    const opened = NOW - 2 * HOUR;
+    const both = [trade('BTC', opened), trade('ETH', opened)];
     // The team has only just opened them itself.
     expect(reasons(await desk.look(standing({ open: both }), undefined, later(5)))).toEqual({});
     expect(reasons(await desk.look(standing({ open: both, wanted: true }), undefined, later(10)))).toEqual({ BTC: 'wanted', ETH: 'wanted' });
     state.running = ['BTC'];
-    expect(reasons(await desk.look(standing({ open: [trade('BTC', NOW + 60_000)] }), undefined, later(15)))).toEqual({ ETH: 'trade' });
-    expect(reasons(await desk.look(standing({ open: [trade('BTC', NOW + 60_000)] }), undefined, later(20)))).toEqual({});
+    expect(reasons(await desk.look(standing({ open: [trade('BTC', opened)] }), undefined, later(15)))).toEqual({ ETH: 'trade' });
+    expect(reasons(await desk.look(standing({ open: [trade('BTC', opened)] }), undefined, later(20)))).toEqual({});
     state.news = [1, 2, 3].map((i) => ({ title: `headline ${i}`, publisher: 'x', at: NOW + (20 + i) * 60_000 }));
-    expect(Object.values(reasons(await desk.look(standing({ open: [trade('BTC', NOW + 60_000)] }), undefined, later(25))))).toEqual(['news', 'news']);
-    expect(Object.values(reasons(await desk.look(standing({ open: [trade('BTC', NOW + 60_000)] }), undefined, later(86))))).toEqual(['hour', 'hour']);
+    expect(Object.values(reasons(await desk.look(standing({ open: [trade('BTC', opened)] }), undefined, later(25))))).toEqual(['news', 'news']);
+    expect(Object.values(reasons(await desk.look(standing({ open: [trade('BTC', opened)] }), undefined, later(86))))).toEqual(['hour', 'hour']);
+  });
+
+  it('asks nobody about a trade in its first hour: its stop protects it', async () => {
+    const { state, asked, open } = room();
+    const desk = open();
+    state.running = ['BTC'];
+    const young = [trade('BTC', NOW - 30 * 60_000)];
+    expect(reasons(await desk.look(standing({ chosen: ['BTC'], open: young, wanted: true }), undefined, NOW))).toEqual({});
+    expect(asked).toEqual([]);
+    state.now = NOW + 31 * 60_000;
+    expect(reasons(await desk.look(standing({ chosen: ['BTC'], open: young }), undefined, state.now))).toEqual({ BTC: 'first' });
+    expect(asked.map((q) => q.member)).toContain('independent_risk_auditor');
   });
 
   it('asks nobody about a market in which nothing may be opened and no trade is running', async () => {
@@ -165,8 +179,8 @@ describe('the desk', () => {
     const again = open();
     expect((await again.look(standing(), undefined, state.now)).asked).toEqual([]);
     expect(asked).toEqual([]);
-    expect(again.view().markets.find((m) => m.symbol === 'BTC')!.decision).toMatchObject({ action: 'hold', why: 'nothing to do', at: NOW + 60_000 });
-    expect(again.view().members.map((m) => m.member)).toContain('meta_agent');
+    expect(again.view().markets.find((m) => m.symbol === 'BTC')!.decision).toMatchObject({ action: 'hold', clear: 'no_reason', at: NOW + 60_000 });
+    expect(again.view().members.map((m) => m.member)).toEqual([...ANALYSTS]);
     // A market that was given up and comes back is new.
     await again.look(standing({ chosen: ['BTC'] }), undefined, state.now + 60_000);
     expect(reasons(await again.look(standing(), undefined, state.now + 120_000))).toEqual({ ETH: 'first' });

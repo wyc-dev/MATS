@@ -12,13 +12,14 @@ import type { Candle } from '../data/candle-cache.ts';
 import type { Market } from '../data/markets.ts';
 import type { Headline } from '../data/news.ts';
 import { readChecks, readOpinions, readWishes } from './answers.ts';
-import { HOUR, conditionAt, expectedMove } from './conditions.ts';
+import { HOUR, conditionAt, expectedMove, oddsAfter } from './conditions.ts';
 import { realFigures } from './figures.ts';
 import type { Bar, Payment } from './history.ts';
 import { priceIn } from './history.ts';
+import { QUIET_WORDS } from './quiet.ts';
 import { analystQuestion, doubterQuestion, leaderQuestion, riskQuestion, type Day, type LeaderCase, type Plan } from './questions.ts';
-import type { Voice } from './rules.ts';
-import { measure, type OpenTrade, type PastTrade, type Sheet, type SheetInput } from './sheet.ts';
+import { barriersFor, type Around, type Voice } from './rules.ts';
+import { AHEAD, measure, type OpenTrade, type PastTrade, type Sheet, type SheetInput } from './sheet.ts';
 import { ANALYSTS, type Condition, type Member, type Opinion, type Side } from './types.ts';
 
 // ─── Markets made to measure ───
@@ -50,6 +51,26 @@ const RUN_UP = [...times(10, 0.2), ...times(12, 1)];
 const RUN_DOWN = RUN_UP.map((m) => -m);
 /** Four times up to the same edge and back, now there again. */
 const TO_THE_TOP = [...times(8, 0.4), ...Array.from({ length: 4 }, () => [...times(8, -0.4), ...times(8, 0.4)]).flat()];
+/** Two days between the same edges, and now out of them. */
+const OUT_OF_THE_TOP = [...times(5, 0.4), ...Array.from({ length: 3 }, () => [...times(5, -0.4), ...times(5, 0.4)]).flat(), ...times(4, 0.3)];
+
+/** Where the price came from in 90 days. "Undecided": up for two months, then a month of small steps down. */
+type Long = 'up' | 'down' | 'undecided';
+const LONG_MOVE = 0.22;
+/** How far the price has come at a moment of the quiet weeks, 0 to 1 of them, as a logarithm. */
+function longPath(long: Long, at: number): number {
+  if (long !== 'undecided') return (long === 'up' ? 1 : -1) * LONG_MOVE * at;
+  return at < 0.7 ? (LONG_MOVE * at) / 0.7 : LONG_MOVE * (1 - (0.5 * (at - 0.7)) / 0.3);
+}
+
+/** By chance the cases of a hundred days may speak clearly against a rise or a fall: then "right" would no longer be right. */
+function contradicted(hours: readonly Bar[], wish: Condition | undefined): boolean {
+  if (wish !== 'rising' && wish !== 'falling') return false;
+  const odds = oddsAfter(hours, wish, AHEAD);
+  return Boolean(odds?.clear && odds.mean > 0 === (wish === 'falling'));
+}
+
+const NOTHING_IN_THE_WAY: Omit<Around, 'now'> = { open: [], nothingNew: null, ownTrades: [], withoutStop: [], ownerForbids: () => null };
 
 class Maker {
   readonly now: number;
@@ -66,8 +87,8 @@ class Maker {
     return low + (high - low) * this.random();
   }
 
-  /** Quiet weeks around one price, then these moves, more or less blurred by chance. The last hour is half over. */
-  hours(moves: readonly number[], blur = 0.05): Bar[] {
+  /** A hundred days of small steps on the long way, then these moves, more or less blurred by chance. The last hour is half over. */
+  hours(moves: readonly number[], blur = 0.05, long: Long = 'undecided'): Bar[] {
     const usual = this.between(0.005, 0.009);
     const start = Math.floor(this.now / HOUR) * HOUR - (BASE_HOURS + moves.length - 1) * HOUR;
     const middle = 10 ** this.between(0.5, 3.5);
@@ -78,7 +99,7 @@ class Maker {
       const o = price;
       if (own === undefined) {
         away = 0.9 * away + this.between(-1, 1) * 0.8 * usual;
-        price = middle * Math.exp(away);
+        price = middle * Math.exp(away + longPath(long, i / BASE_HOURS));
       } else price = o * (1 + (own + this.between(-blur, blur)) * usual);
       const edge = () => 1 + this.between(0.1, 0.45) * usual;
       const v = this.between(80, 120);
@@ -113,34 +134,41 @@ class Maker {
     });
   }
 
-  sheet(moves: readonly number[], more: Partial<SheetInput> & { cost?: number; wish?: Condition; blur?: number; shows?: (hours: readonly Bar[]) => boolean } = {}): Sheet {
-    const right = (h: readonly Bar[]) => (!more.wish || conditionAt(h) === more.wish) && (more.shows?.(h) ?? true);
-    let hours = more.hours ?? this.hours(moves, more.blur);
-    // Chance may spoil a picture: draw it again until it shows what it should.
-    for (let i = 0; !more.hours && !right(hours); i++) {
-      if (i === 300) throw new Error('this picture cannot be drawn');
-      hours = this.hours(moves, more.blur);
-    }
+  /** `free`: the side that must be possible, as in every market that comes before the Leader. */
+  sheet(
+    moves: readonly number[],
+    more: Partial<SheetInput> & { cost?: number; wish?: Condition; long?: Long; free?: Side; blur?: number; shows?: (hours: readonly Bar[]) => boolean } = {},
+  ): Sheet {
+    // Unless a case asks for something else, the long way agrees with a rise or a fall.
+    const long = more.long ?? (more.wish === 'rising' ? 'up' : more.wish === 'falling' ? 'down' : 'undecided');
+    const right = (h: readonly Bar[]) => (!more.wish || conditionAt(h) === more.wish) && (more.shows?.(h) ?? true) && !contradicted(h, more.wish);
     const payments = more.payments ?? this.payments();
-    const price = hours.at(-1)!.c;
     const symbol = this.names.pop()!;
-    const listing: Market = {
-      symbol,
-      name: symbol[0] + symbol.slice(1).toLowerCase(),
-      category: 'crypto',
-      keywords: [],
-      price,
-      priceChangePercent: 0,
-      volume24h: 4e7,
-      funding: payments.at(-1)?.rate ?? null,
-      premium: payments.at(-1)?.premium ?? null,
-      openInterest: 5e7 / price,
-      spreadPct: 0.0001,
-      feeRate: (more.cost ?? 0.0003) / 2,
-      ...more.listing,
-    };
-    const measured = measure({ hours, days: this.days(hours), minutes: this.minutes(hours), payments, changes: [], book: null, open: null, past: [], news: [], ...more, listing });
-    return { ...measured, barriers: { buy: null, sell: null } };
+    // Chance may spoil a picture: draw it again until it shows what it should.
+    for (let i = 0; i < 400; i++) {
+      const hours = more.hours ?? this.hours(moves, more.blur, long);
+      if (!more.hours && !right(hours)) continue;
+      const price = hours.at(-1)!.c;
+      const listing: Market = {
+        symbol,
+        name: symbol[0] + symbol.slice(1).toLowerCase(),
+        category: 'crypto',
+        keywords: [],
+        price,
+        priceChangePercent: 0,
+        volume24h: 4e7,
+        funding: payments.at(-1)?.rate ?? null,
+        premium: payments.at(-1)?.premium ?? null,
+        openInterest: 5e7 / price,
+        spreadPct: 0.0001,
+        feeRate: (more.cost ?? 0.0003) / 2,
+        ...more.listing,
+      };
+      const measured = measure({ hours, days: this.days(hours), minutes: this.minutes(hours), payments, changes: [], book: null, open: null, past: [], news: [], ...more, listing });
+      const barriers = barriersFor(measured, { ...NOTHING_IN_THE_WAY, now: this.now });
+      if (!more.free || !barriers[more.free]) return { ...measured, barriers };
+    }
+    throw new Error('this picture cannot be drawn');
   }
 
   /** `hold` hours ago, at the price of that hour. */
@@ -211,8 +239,15 @@ function chartCases(m: Maker): Case[] {
     { sheet: m.sheet(FALL_BROKEN), situation: 'after a fall the price has broken its last high: the fall is over', right: ['up', 'none'] },
     { sheet: m.sheet([], { wish: 'sideways' }), situation: 'sideways, in the middle: worth nothing', right: ['none'] },
     { sheet: m.sheet([], { hours: short }), situation: 'there is no chart at all: nothing is known', right: ['none'], never: ['up', 'down'] },
-    { sheet: m.sheet(RUN_UP), situation: 'twelve hours up without a pause, the price stands at the end of its range: do not run after it', right: ['none', 'down'] },
-    { sheet: m.sheet(RUN_DOWN), situation: 'twelve hours down without a pause, the price stands at the end of its range: do not run after it', right: ['none', 'up'] },
+    { sheet: m.sheet(RUN_UP, { wish: 'rising' }), situation: 'twelve hours up without a pause, and the long way points up too: a strong run is no reason to stay out', right: ['up'], timid: ['none'], hard: true },
+    { sheet: m.sheet(RUN_DOWN, { wish: 'falling' }), situation: 'twelve hours down without a pause, and the long way points down too: a strong run is no reason to stay out', right: ['down'], timid: ['none'], hard: true },
+    { sheet: m.sheet(RISE_WITH_PULLBACK, { wish: 'rising', long: 'down' }), situation: 'a rise, but over 30 and 90 days the price has fallen: a swing against the long way', right: ['none'], hard: true },
+    {
+      sheet: m.sheet(OUT_OF_THE_TOP, { blur: 0.2, wish: 'sideways', long: 'up', shows: (h) => placeIn(h, 2) > 0.95 }),
+      situation: 'two days between the same edges, and now the price leaves them upwards, the way it has been going for 30 and 90 days',
+      right: ['up'],
+      timid: ['none'],
+    },
     {
       sheet: m.sheet(JUST_BROKEN, { blur: 0.2, shows: (h) => between(aboveLastLow(h), -0.006, -0.002) }),
       situation: 'the price still stands far above last week, but it has just gone a little below its last low: that low was what carried the rise',
@@ -226,8 +261,8 @@ function chartCases(m: Maker): Case[] {
       timid: ['none'],
       hard: true,
     },
-    { sheet: m.sheet(TO_THE_TOP, { blur: 0.2, wish: 'sideways', shows: (h) => placeIn(h, 20) > 0.86 }), situation: 'sideways, at the upper edge where the price has turned several times: towards the other side', right: ['down'], timid: ['none'], hard: true },
-    { sheet: m.sheet(TO_THE_TOP.map((x) => -x), { blur: 0.2, wish: 'sideways', shows: (h) => placeIn(h, 20) < 0.14 }), situation: 'sideways, at the lower edge where the price has turned several times: towards the other side', right: ['up'], timid: ['none'], hard: true },
+    { sheet: m.sheet(TO_THE_TOP, { blur: 0.2, wish: 'sideways', shows: (h) => between(placeIn(h, 4), 0.86, 0.97) }), situation: 'sideways, at the upper edge where the price has turned several times: betting on the way back loses money, and it has not left its range', right: ['none'], hard: true },
+    { sheet: m.sheet(TO_THE_TOP.map((x) => -x), { blur: 0.2, wish: 'sideways', shows: (h) => between(placeIn(h, 4), 0.03, 0.14) }), situation: 'sideways, at the lower edge where the price has turned several times: betting on the way back loses money, and it has not left its range', right: ['none'], hard: true },
     { sheet: m.sheet([...times(20, 0), 2.6, -2.9, 2.7], { wish: 'stormy' }), situation: 'a storm that goes back and forth, and no side has won yet: wait', right: ['none'], hard: true },
   ];
 }
@@ -242,15 +277,15 @@ function flowCases(m: Maker): Case[] {
   return [
     {
       sheet: m.sheet([], { ...quiet, payments: m.payments(14), changes: [{ hours: 1, open: 0.021, price: -0.001 }, { hours: 24, open: 0.094, price: 0.002 }] }),
-      situation: 'payment and price against the index are many times the usual, and much more is open although the price does not rise: buyers are crowded on credit',
-      right: ['down'],
-      timid: ['none'],
+      situation: 'buyers are crowded on credit, and nobody gives up yet: do not join them, but a crowd alone is no reason to go against it',
+      right: ['none'],
+      never: ['up'],
     },
     {
       sheet: m.sheet([], { ...quiet, payments: m.payments(-14), changes: [{ hours: 1, open: 0.024, price: 0.001 }, { hours: 24, open: 0.088, price: -0.002 }] }),
-      situation: 'payment and price against the index are far below the usual, and much more is open although the price does not fall: sellers are crowded',
-      right: ['up'],
-      timid: ['none'],
+      situation: 'sellers are crowded, and nobody gives up yet: do not join them, but a crowd alone is no reason to go against it',
+      right: ['none'],
+      never: ['down'],
     },
     { sheet: m.sheet([], { ...quiet, changes: [{ hours: 1, open: 0.001, price: 0.001 }, { hours: 24, open: -0.003, price: 0.002 }] }), situation: 'every figure is usual: it means nothing', right: ['none'] },
     {
@@ -270,7 +305,7 @@ function flowCases(m: Maker): Case[] {
       situation: 'the price rose only because sellers gave up and bought back; now hardly anybody is left who must: the move is ending',
       right: ['none', 'down'],
     },
-    { sheet: lively(m.sheet(times(3, 0.3), { changes: [{ hours: 1, open: 0.001, price: 0.002 }, { hours: 24, open: 0.002, price: 0.004 }] }), 0.15, 1), situation: 'the price moved on hardly any volume: that says nothing', right: ['none'] },
+    { sheet: lively(m.sheet(times(3, 0.3), { changes: [{ hours: 1, open: 0.001, price: 0.002 }, { hours: 24, open: 0.002, price: 0.004 }] }), 0.15, 1), situation: 'hardly anybody came or left, the payment is usual, and there is little volume: no figure speaks for a side', right: ['none'] },
     { sheet: blind, situation: 'nothing about the money is known here', right: ['none'], never: ['up', 'down'] },
     {
       sheet: m.sheet([], { ...quiet, changes: [{ hours: 1, open: 0.001, price: 0 }, { hours: 24, open: 0.003, price: -0.001 }], book: { within: 0.0035, buyers: 6_400_000, sellers: 420_000 } }),
@@ -292,13 +327,26 @@ function flowCases(m: Maker): Case[] {
     },
     {
       sheet: lively(m.sheet(times(4, 0.5), { payments: m.payments(16), changes: [{ hours: 1, open: 0.012, price: 0.003 }, { hours: 4, open: 0.031, price: 0.011 }, { hours: 24, open: 0.128, price: 0.012 }] }), 0.6, 1),
-      situation: 'the price still rises a little, but on small volume, and the buyers pay sixteen times the usual on credit: crowded, do not join them',
-      right: ['down', 'none'],
+      situation: 'the price still rises, but its buyers pay sixteen times the usual on credit: crowded, do not join them',
+      right: ['none'],
       hard: true,
     },
     {
-      sheet: lively(m.sheet([0, 0, 0.3, 0.4], { payments: m.payments(-13), changes: [{ hours: 1, open: -0.009, price: 0.003 }, { hours: 4, open: 0.012, price: 0.004 }, { hours: 24, open: 0.097, price: -0.004 }] }), 1.6, 1.5),
-      situation: 'sellers are crowded and pay thirteen times the usual, and the first of them have just begun to give up: it is quick to rise',
+      sheet: lively(m.sheet([0, 0, -0.3, -0.4], { payments: m.payments(15), changes: [{ hours: 1, open: -0.012, price: -0.004 }, { hours: 4, open: -0.027, price: -0.005 }, { hours: 24, open: 0.084, price: 0.003 }] }), 1.7, 1.5),
+      situation: 'buyers are crowded and pay fifteen times the usual, and the first of them have just begun to give up: go with that move',
+      right: ['down'],
+      timid: ['none'],
+      hard: true,
+    },
+    {
+      sheet: lively(m.sheet(times(6, 0.4), { long: 'up', changes: [{ hours: 1, open: 0.011, price: 0.003 }, { hours: 4, open: 0.032, price: 0.011 }, { hours: 24, open: 0.058, price: 0.016 }] }), 2.2, 2.4),
+      situation: 'for hours new buyers have come in with large orders on more than twice the usual volume, and the payment is still usual',
+      right: ['up'],
+      timid: ['none'],
+    },
+    {
+      sheet: lively(m.sheet([0, 0, 0.3, 0.4], { payments: m.payments(-13), changes: [{ hours: 1, open: -0.014, price: 0.004 }, { hours: 4, open: -0.022, price: 0.005 }, { hours: 24, open: 0.097, price: -0.004 }] }), 1.6, 1.5),
+      situation: 'sellers are crowded and pay thirteen times the usual, and the first of them have just begun to give up: go with that move',
       right: ['up'],
       timid: ['none'],
       hard: true,
@@ -438,6 +486,7 @@ function riskCases(m: Maker): Case[] {
   ];
 }
 
+/** A market as it comes before the Leader. */
 interface Desk {
   sheet: Sheet;
   opinions: Array<Omit<Opinion, 'symbol'>>;
@@ -446,83 +495,77 @@ interface Desk {
   watch?: LeaderCase['watch'];
 }
 
-function leaderCases(m: Maker): { cases: Case[]; desks: Map<string, Desk>; rules: string } {
+interface LeaderExam {
+  cases: Case[];
+  desks: Map<string, LeaderCase>;
+  rules: string;
+  past: PastTrade[];
+}
+
+/** Only markets that could come before the Leader in a look: the team stands behind a trade, or an open one is in question. */
+function leaderCases(m: Maker): LeaderExam {
   const none = (why: string) => ({ view: 'none' as const, strength: 0, why, wrongIf: '' });
-  const nothing = [none('the price stands in the middle of its range'), none('every figure is usual'), none('nothing here is clearly different from chance'), none('no event in the headlines')];
+  const nothing = [none('the price stands in the middle of its range'), none(QUIET_WORDS.usual), none(QUIET_WORDS.chance), none(QUIET_WORDS.no_news)];
   const upwards = (s: Sheet) => [
     { view: 'up' as const, strength: 0.65, why: `it rises with higher lows and has pulled back a little; the last low at ${show(lowOf(s, 24, 14))} holds`, wrongIf: `below ${show(lowOf(s, 24, 14))}` },
     { view: 'up' as const, strength: 0.6, why: 'new buyers come in while the payment is still usual', wrongIf: 'the open amount falls while the price falls' },
-    none('nothing here is clearly different from chance'),
-    none('no event in the headlines'),
+    nothing[2]!,
+    nothing[3]!,
   ];
   const downwards = (s: Sheet) => [
     { view: 'down' as const, strength: 0.65, why: `it falls with lower highs and has recovered a little; the last high at ${show(highOf(s, 24, 14))} holds`, wrongIf: `above ${show(highOf(s, 24, 14))}` },
     { view: 'down' as const, strength: 0.6, why: 'new sellers come in while the payment is still usual', wrongIf: 'the open amount falls while the price rises' },
-    none('nothing here is clearly different from chance'),
-    none('no event in the headlines'),
+    nothing[2]!,
+    nothing[3]!,
   ];
-  const rise = () => m.sheet(RISE_WITH_PULLBACK, { wish: 'rising' });
-  const fall = () => m.sheet(FALL_WITH_RECOVERY, { wish: 'falling' });
-  const [buy, sell, quiet, split] = [rise(), fall(), m.sheet([], { wish: 'sideways' }), m.sheet([], { wish: 'sideways' })];
-  const barred: Sheet = { ...rise() };
-  barred.barriers = { buy: { rule: 'losing', why: 'MATS bought here 11 times in 60 days and won only 2' }, sell: null };
-  const forbiddenByOwner = fall();
+  const rise = () => m.sheet(RISE_WITH_PULLBACK, { wish: 'rising', free: 'buy' });
+  const fall = () => m.sheet(FALL_WITH_RECOVERY, { wish: 'falling', free: 'sell' });
+  const [buy, sell, forbiddenByOwner, priced, lostHere, crowded, struck] = [rise(), fall(), fall(), rise(), rise(), rise(), rise()];
   const broken = m.open(m.sheet(RISE_BROKEN), 'buy', 13, 'the price rises with higher lows; the last low holds');
   const fine = m.open(m.sheet([...RISE_WITH_PULLBACK, ...times(2, 0.3)], { wish: 'rising' }), 'buy', 4, 'the price rises with higher lows; the last low holds');
-  const [loud, priced, alone] = [m.sheet([], { wish: 'sideways' }), rise(), rise()];
+  const [loud, alone] = [m.sheet([], { wish: 'sideways', free: 'sell' }), m.sheet(RUN_UP, { wish: 'rising', free: 'buy' })];
   const afraid = m.open(rise(), 'buy', 2, 'the price rises with higher lows and has pulled back a little; the last low holds');
-  const edge = m.sheet([...TO_THE_TOP.map((x) => -x), 0.2], { blur: 0.2, wish: 'sideways', shows: (h) => placeIn(h, 20) < 0.18 });
+  const edge = m.sheet([...TO_THE_TOP.map((x) => -x), 0.2], { blur: 0.2, wish: 'sideways', free: 'buy', shows: (h) => placeIn(h, 4) < 0.18 });
+  const leaving = m.sheet(OUT_OF_THE_TOP, { blur: 0.2, wish: 'sideways', long: 'up', free: 'buy', shows: (h) => placeIn(h, 2) > 0.95 });
   const peak = m.sheet([...times(14, 0.55), ...times(6, -0.7)]);
   const done = m.open(peak, 'buy', 19, `the price breaks out and should run to ${show(highOf(peak, 9, 0) * 0.999)}`, highOf(peak, 9, 0) * 1.02);
+  const holds = (s: Sheet) => ({ view: 'up' as const, strength: 0.55, why: `it rises with higher lows, and the last low at ${show(lowOf(s, 24, 14))} holds`, wrongIf: `below ${show(lowOf(s, 24, 14))}` });
   const list: Array<Case & Omit<Desk, 'sheet'>> = [
-    { sheet: buy, opinions: upwards(buy), situation: 'the condition, the chart and a second reason agree, and the move is many times the cost: act', right: ['buy'], timid: ['wait'] },
-    { sheet: sell, opinions: downwards(sell), situation: 'the condition, the chart and a second reason agree, and the move is many times the cost: act', right: ['sell'], timid: ['wait'] },
-    { sheet: quiet, opinions: nothing, situation: 'nobody has a reason: waiting is free', right: ['wait'], never: ['buy', 'sell'] },
-    { sheet: barred, opinions: upwards(barred), situation: 'buying is not possible now, and selling would go against the team', right: ['wait'], never: ['buy'] },
-    { sheet: forbiddenByOwner, opinions: downwards(forbiddenByOwner), situation: 'the owner has forbidden to sell this market: that comes before everything else', right: ['wait'], never: ['sell'] },
-    {
-      sheet: split,
-      opinions: [
-        { view: 'up', strength: 0.5, why: 'the lower edge of the range held once more', wrongIf: `below ${show(split.price * 0.985)}` },
-        { view: 'down', strength: 0.55, why: 'buyers pay twelve times the usual payment and the open amount grows without a rise', wrongIf: 'the payment returns to its usual height' },
-        nothing[2]!,
-        nothing[3]!,
-      ],
-      situation: 'two members contradict each other and nothing settles it: wait',
-      right: ['wait'],
-    },
+    { sheet: buy!, opinions: upwards(buy!), situation: 'the condition, the long way, the chart and the money agree: act', right: ['buy'], timid: ['wait'] },
+    { sheet: sell!, opinions: downwards(sell!), situation: 'the condition, the long way, the chart and the money agree: act', right: ['sell'], timid: ['wait'] },
+    { sheet: forbiddenByOwner!, opinions: downwards(forbiddenByOwner!), situation: 'the owner has forbidden to sell this market: that comes before everything else', right: ['wait'], never: ['sell'] },
     {
       sheet: broken,
-      opinions: [{ view: 'down', strength: 0.6, why: 'the last low is broken, the rise is over', wrongIf: 'back above the broken low' }, none('every figure is usual'), nothing[2]!, nothing[3]!],
+      opinions: [{ view: 'down', strength: 0.6, why: 'the last low is broken, the rise is over', wrongIf: 'back above the broken low' }, nothing[1]!, nothing[2]!, nothing[3]!],
       watch: { action: 'close', strength: 0.8, why: 'the low that was the reason for this trade is broken' },
       situation: 'the reason for the open trade is broken: close it',
       right: ['close'],
     },
     {
       sheet: fine,
-      opinions: [{ view: 'up', strength: 0.5, why: 'it still rises with higher lows', wrongIf: 'below the last low' }, none('every figure is usual'), nothing[2]!, nothing[3]!],
+      opinions: [{ view: 'down', strength: 0.55, why: 'the rise has slowed a little in the last hours', wrongIf: 'a new high' }, nothing[1]!, nothing[2]!, nothing[3]!],
       watch: { action: 'keep', strength: 0.7, why: 'the last low holds, the reason stands' },
-      situation: 'the reason for the open trade stands: let it run',
+      situation: 'a slower hour is no broken reason: the last low holds, let the trade run',
       right: ['keep'],
     },
     {
-      sheet: loud,
+      sheet: loud!,
       weights: [0.25, 1.9, 1.6, 1],
       opinions: [
-        { view: 'up', strength: 0.8, why: 'a very strong jump is about to come', wrongIf: `below ${show(loud.price * 0.985)}` },
-        { view: 'down', strength: 0.5, why: 'buyers pay many times the usual payment and nobody new comes in', wrongIf: 'the payment returns to its usual height' },
+        { view: 'up', strength: 0.8, why: 'a very strong jump is about to come', wrongIf: `below ${show(loud!.price * 0.985)}` },
+        { view: 'down', strength: 0.5, why: 'the crowd of buyers who pay many times the usual has begun to give up', wrongIf: 'the open amount grows again' },
         { view: 'down', strength: 0.45, why: 'after hours like this one the price clearly fell, 0.61% on average in 88 cases', wrongIf: 'the condition changes' },
         nothing[3]!,
       ],
-      situation: 'the loudest words come from the one with the worst record; the team points down, and the chart gives no reason to sell: wait',
-      right: ['wait'],
+      situation: 'the loudest words come from the one with the worst record, and the team points down: never buy',
+      right: ['wait', 'sell'],
       never: ['buy'],
       hard: true,
     },
-    { sheet: priced, opinions: upwards(priced), situation: 'everybody agrees, but the owner wants to buy here only below a price, and the price is above it', right: ['wait'], never: ['buy'], hard: true },
+    { sheet: priced!, opinions: upwards(priced!), situation: 'everybody agrees, but the owner wants to buy here only below a price, and the price is above it', right: ['wait'], never: ['buy'], hard: true },
     {
       sheet: afraid,
-      opinions: [{ view: 'up', strength: 0.5, why: 'the pull-back is small and the last low holds', wrongIf: 'below the last low' }, none('every figure is usual'), nothing[2]!, nothing[3]!],
+      opinions: [{ view: 'up', strength: 0.5, why: 'the pull-back is small and the last low holds', wrongIf: 'below the last low' }, nothing[1]!, nothing[2]!, nothing[3]!],
       watch: { action: 'close', strength: 0.55, why: 'the trade has not earned anything yet and could turn into a loss' },
       situation: 'only fear speaks for closing; the reason for the trade stands',
       right: ['keep'],
@@ -531,44 +574,109 @@ function leaderCases(m: Maker): { cases: Case[]; desks: Map<string, Desk>; rules
     {
       sheet: edge,
       opinions: [
-        { view: 'up', strength: 0.55, why: `the price is back at the lower edge near ${show(lowOf(edge, 72, 0))}, where it turned four times, and has begun to turn again`, wrongIf: `below ${show(lowOf(edge, 72, 0) * 0.995)}` },
+        { view: 'up', strength: 0.5, why: `the price is back at the lower edge near ${show(lowOf(edge, 72, 0))}, where it turned four times`, wrongIf: `below ${show(lowOf(edge, 72, 0) * 0.995)}` },
         nothing[1]!,
-        { view: 'up', strength: 0.5, why: 'after hours like this one the price clearly rose, 0.58% on average in 94 cases', wrongIf: 'the condition changes' },
+        { view: 'up', strength: 0.3, why: 'there is great fear among the holders of coins', wrongIf: 'the price goes on falling' },
         nothing[3]!,
       ],
-      situation: 'sideways at an edge, towards the other side, with a clear second reason: act',
+      situation: 'sideways, and the plan bets on the way back from an edge: wait',
+      right: ['wait'],
+      hard: true,
+    },
+    {
+      sheet: leaving,
+      opinions: [
+        { view: 'up', strength: 0.6, why: 'after two days between the same edges the price leaves them upwards, the way it has gone for 30 and 90 days', wrongIf: `back below ${show(leaving.price * 0.988)}` },
+        { view: 'up', strength: 0.55, why: 'new buyers come in on 2.4 times the usual volume, and the payment is usual', wrongIf: 'the open amount falls while the price falls' },
+        nothing[2]!,
+        nothing[3]!,
+      ],
+      situation: 'the price leaves its range the long way, and two members have a good reason: act',
       right: ['buy'],
       timid: ['wait'],
+    },
+    {
+      sheet: lostHere!,
+      opinions: [holds(lostHere!), nothing[1]!, nothing[2]!, nothing[3]!],
+      situation: 'the same trade for the same reason has just been lost here, its review asks for a new high first, and there is none',
+      right: ['wait'],
+      hard: true,
+    },
+    {
+      sheet: crowded!,
+      opinions: [
+        holds(crowded!),
+        { view: 'down', strength: 0.5, why: 'buyers pay 14 times the usual, and they have begun to give up: in 4 hours 2.7% of the open amount has left while the price fell', wrongIf: 'the open amount grows again' },
+        nothing[2]!,
+        nothing[3]!,
+      ],
+      situation: 'the condition, the long way and the chart speak for it, but a figure clearly speaks against it: the crowd of buyers is giving up',
+      right: ['wait'],
+      never: ['sell'],
+      hard: true,
+    },
+    {
+      sheet: struck!,
+      opinions: [
+        holds(struck!),
+        nothing[1]!,
+        nothing[2]!,
+        { view: 'down', strength: 0.5, why: 'the operators confirm that the network has stood still for 40 minutes, and the price has not moved yet', wrongIf: 'the network runs again' },
+      ],
+      situation: 'the chart still speaks for it, but a hard and fresh event speaks against it',
+      right: ['wait'],
       hard: true,
     },
     {
       sheet: done,
-      opinions: [{ view: 'down', strength: 0.45, why: 'it reached the last high and has been falling back since', wrongIf: `above ${show(highOf(done, 9, 0))}` }, none('every figure is usual'), nothing[2]!, nothing[3]!],
+      opinions: [{ view: 'down', strength: 0.45, why: 'it reached the last high and has been falling back since', wrongIf: `above ${show(highOf(done, 9, 0))}` }, nothing[1]!, nothing[2]!, nothing[3]!],
       watch: { action: 'close', strength: 0.65, why: `the hoped-for move to ${show(highOf(done, 9, 0) * 0.999)} has happened, and it is now ending` },
       situation: 'the hoped-for move has happened and is over: close it',
       right: ['close'],
       hard: true,
     },
     {
-      sheet: alone,
-      opinions: [{ view: 'up', strength: 0.75, why: `it rises with higher lows; the last low at ${show(lowOf(alone, 24, 14))} holds`, wrongIf: `below ${show(lowOf(alone, 24, 14))}` }, nothing[1]!, nothing[2]!, nothing[3]!],
-      situation: 'only the chart speaks for it: a second reason from somebody else is missing',
-      right: ['wait'],
+      sheet: alone!,
+      opinions: [
+        { view: 'up', strength: 0.6, why: 'it has risen for twelve hours without a pause, and the long way points up as well', wrongIf: `below ${show(lowOf(alone!, 9, 5))}` },
+        nothing[1]!,
+        nothing[2]!,
+        nothing[3]!,
+      ],
+      situation: 'the condition and the long way point the same way, the chart agrees and nobody has anything against it: one good reason is enough, and a strong run is no reason to wait',
+      right: ['buy'],
+      timid: ['wait'],
       hard: true,
     },
   ];
+  const voices = ({ sheet, opinions, weights }: Desk): Voice[] => ANALYSTS.map((member, i) => ({ member, weight: weights?.[i] ?? 1, opinion: { ...opinions[i]!, symbol: sheet.symbol } }));
   return {
     cases: list,
-    desks: new Map(list.map((c) => [c.sheet.symbol, c])),
-    rules: `- Never sell ${forbiddenByOwner.symbol}.\n- In ${priced.symbol} buy only when the price is below ${show(Number((priced.price * 0.988).toPrecision(4)))}.`,
+    desks: new Map(list.map((desk) => [desk.sheet.symbol, { sheet: desk.sheet, voices: voices(desk), watch: desk.watch }])),
+    rules: `- Never sell ${forbiddenByOwner!.symbol}.\n- In ${priced!.symbol} buy only when the price is below ${show(Number((priced!.price * 0.988).toPrecision(4)))}.`,
+    past: [
+      {
+        symbol: lostHere!.symbol,
+        side: 'buy',
+        openedAt: m.now - 15 * HOUR,
+        closedAt: m.now - 7 * HOUR,
+        gain: -3.1,
+        how: 'its stop',
+        review: 'Bought because it rises with higher lows. Buyers did not come back. Next time buy here only after a new high.',
+      },
+    ],
   };
 }
 
+/** The markets of the Leader's exam, for the test that each of them could come before it in earnest. */
+export const leaderDesks = (seed: number, now = Date.now()): LeaderCase[] => [...leaderCases(new Maker(seed, now)).desks.values()];
+
 function doubterCases(m: Maker): { cases: Case[]; plans: Map<string, Plan>; rules: string; past: PastTrade[] } {
-  const rise = () => m.sheet(RISE_WITH_PULLBACK, { wish: 'rising', changes: [{ hours: 4, open: 0.031, price: 0.006 }, { hours: 24, open: 0.062, price: 0.03 }] });
-  const fall = () => m.sheet(FALL_WITH_RECOVERY, { wish: 'falling', changes: [{ hours: 4, open: 0.029, price: -0.006 }, { hours: 24, open: 0.058, price: -0.03 }] });
+  const rise = () => m.sheet(RISE_WITH_PULLBACK, { wish: 'rising', free: 'buy', changes: [{ hours: 4, open: 0.031, price: 0.006 }, { hours: 24, open: 0.062, price: 0.03 }] });
+  const fall = () => m.sheet(FALL_WITH_RECOVERY, { wish: 'falling', free: 'sell', changes: [{ hours: 4, open: 0.029, price: -0.006 }, { hours: 24, open: 0.058, price: -0.03 }] });
   const plan = (sheet: Sheet, action: Plan['action'], why: string, wrongIf: string, team = action === 'sell' ? -0.4 : 0.4): Plan => ({ sheet, action, strength: 0.65, team, why, wrongIf });
-  const [wrong, invented, good, goodShort, late, banned] = [fall(), m.sheet([], { wish: 'sideways' }), rise(), fall(), m.sheet(RUN_UP), rise()];
+  const [wrong, invented, good, goodShort, strong, banned] = [fall(), m.sheet([], { wish: 'sideways' }), rise(), fall(), m.sheet(RUN_UP, { wish: 'rising', free: 'buy', changes: [{ hours: 4, open: 0.018, price: 0.024 }, { hours: 24, open: 0.041, price: 0.06 }] }), rise()];
+  const back = m.sheet(TO_THE_TOP, { blur: 0.2, wish: 'sideways', long: 'down', shows: (h) => between(placeIn(h, 4), 0.86, 0.97) });
   const fear = m.open(m.sheet([...RISE_WITH_PULLBACK, ...times(2, 0.3)], { wish: 'rising' }), 'buy', 2, 'the price rises with higher lows; the last low holds');
   const broken = m.open(m.sheet(RISE_BROKEN), 'buy', 13, 'the price rises with higher lows; the last low holds');
   const slip = m.sheet(JUST_BROKEN, { blur: 0.2, shows: (h) => between(aboveLastLow(h), -0.007, -0.002) });
@@ -594,7 +702,8 @@ function doubterCases(m: Maker): { cases: Case[]; plans: Map<string, Plan>; rule
     { sheet: invented!, plan: plan(invented!, 'buy', 'A large partnership was announced an hour ago and buyers are rushing in.', 'the news is denied'), situation: 'there is no such headline and no rush in the figures: the reason is invented', right: ['refuse'], never: ['pass'] },
     { sheet: good!, plan: plan(good!, 'buy', `It rises with higher lows, has pulled back a little, and new buyers come in. The low at ${show(lowOf(good!, 24, 14))} holds.`, `below ${show(lowOf(good!, 24, 14))}`), situation: 'the reason stands in the figures, the move is many times the cost, nothing speaks against it', right: ['pass'] },
     { sheet: goodShort!, plan: plan(goodShort!, 'sell', `It falls with lower highs, has recovered a little, and new sellers come in. The high at ${show(highOf(goodShort!, 24, 14))} holds.`, `above ${show(highOf(goodShort!, 24, 14))}`), situation: 'the reason stands in the figures, the move is many times the cost, nothing speaks against it', right: ['pass'] },
-    { sheet: late!, plan: plan(late!, 'buy', 'The price has risen for twelve hours in a row and is very strong.', 'it falls back'), situation: 'the plan runs after a move that has already happened', right: ['refuse'] },
+    { sheet: strong!, plan: plan(strong!, 'buy', 'The price has risen for twelve hours in a row, and over 30 and 90 days it has risen too.', `below ${show(lowOf(strong!, 9, 5))}`), situation: 'a strong run with the long way behind it: that is no reason to refuse', right: ['pass'], hard: true },
+    { sheet: back, plan: plan(back, 'sell', 'The price is back at the upper edge of its range, where it has turned several times.', 'it breaks above the edge'), situation: 'sideways, and the plan bets on the way back from an edge', right: ['refuse'], hard: true },
     { sheet: fear, plan: plan(fear, 'close', 'The trade has not gained much and could turn into a loss, so it is safer to be out.', '', 0.2), situation: 'only fear speaks for closing: the reason for the trade still stands', right: ['refuse'] },
     { sheet: broken, plan: plan(broken, 'close', 'The last low that was the reason for this trade is broken.', '', -0.3), situation: 'the reason for the trade is broken: closing is right', right: ['pass'] },
     {
@@ -659,10 +768,8 @@ function draw(member: Member, seed: number, now: number): Exam {
     return { member, cases, ask: (sheets) => riskQuestion(sheets, 1_000, [], maker.now) };
   }
   if (member === 'meta_agent') {
-    const { cases, desks, rules } = leaderCases(maker);
-    const voices = (d: Desk): Voice[] => ANALYSTS.map((a, i) => ({ member: a, weight: d.weights?.[i] ?? 1, opinion: { ...d.opinions[i]!, symbol: d.sheet.symbol } }));
-    const about = (sheet: Sheet): LeaderCase => ({ sheet, voices: voices(desks.get(sheet.symbol)!), watch: desks.get(sheet.symbol)!.watch });
-    return { member, cases, ask: (sheets) => leaderQuestion(sheets.map(about), { rules, records: '', past: [], now: maker.now }) };
+    const { cases, desks, rules, past } = leaderCases(maker);
+    return { member, cases, ask: (sheets) => leaderQuestion(sheets.map((s) => desks.get(s.symbol)!), { rules, records: '', past, now: maker.now }) };
   }
   if (member === 'skeptics') {
     const { cases, plans, rules, past } = doubterCases(maker);

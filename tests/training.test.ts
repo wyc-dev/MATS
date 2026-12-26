@@ -5,11 +5,12 @@ import { mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { makeExam, mark } from '../src/team/exam.ts';
+import { leaderDesks, makeExam, mark } from '../src/team/exam.ts';
 import { realFigures } from '../src/team/figures.ts';
 import { Fit, MOST_AT_ONCE } from '../src/team/fit.ts';
 import { ROLES, editionFor, handbook, readHandbook } from '../src/team/handbook.ts';
 import { instructionsFor } from '../src/team/instructions.ts';
+import { undecided } from '../src/team/rules.ts';
 import { AHEAD } from '../src/team/sheet.ts';
 import { PASS, passed, readNotes, train } from '../src/team/training.ts';
 import { MEMBERS, type Member } from '../src/team/types.ts';
@@ -180,6 +181,13 @@ describe('the exam', () => {
       const careful = sitAlone(member, seed, timid(member));
       expect(careful.score).toBeLessThanOrEqual(0.8);
       expect(passed(careful)).toBe(false);
+    }
+  });
+
+  it('puts nothing before the Leader that could not come before it in a look', () => {
+    for (let seed = 1; seed <= 8; seed++) {
+      const never = leaderDesks(seed).filter(({ sheet, voices, watch }) => !undecided(sheet, voices, watch));
+      expect(never.map((c) => c.sheet.symbol)).toEqual([]);
     }
   });
 

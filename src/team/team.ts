@@ -1,14 +1,15 @@
 // ─── One look of the team ───
 //
-//   1. The analysts study, each with figures nobody else has. When trades are
-//      open, Risk check examines whether their reasons still hold. All at once.
+//   1. The analysts study, each with figures nobody else has, and only the
+//      markets in which its own figures say something (quiet.ts). When trades
+//      are open, Risk check examines whether their reasons still hold. All at once.
 //   2. The Leader reads every opinion in full, with the record of its author,
-//      and decides.
-//   3. Arithmetic takes out what cannot pay (rules.ts).
+//      and decides wherever more than one answer is possible.
+//   3. Arithmetic takes out what may not be done (rules.ts).
 //   4. The Doubter examines what is left, with all the figures, and can stop it.
 //
-// Four to seven questions for all markets together. A step that has nothing to
-// do is not asked. Who does what stands in TEAM.md.
+// At most seven questions for all markets together, and none when nothing
+// speaks for a trade. Who does what stands in TEAM.md.
 
 import { failureOf, type AiFailure } from '../llm/provider-health.ts';
 import type { LLMProviderType } from '../llm/provider.ts';
@@ -18,8 +19,9 @@ import { realFigures } from './figures.ts';
 import type { Fit } from './fit.ts';
 import { handbook } from './handbook.ts';
 import { instructionsFor } from './instructions.ts';
+import { QUIET_WORDS, quiet, type Quiet } from './quiet.ts';
 import { analystQuestion, doubterQuestion, leaderQuestion, riskQuestion, type Day, type LeaderCase, type Plan } from './questions.ts';
-import { forbidden, teamView, tooEarlyToClose, type Barrier, type Rule, type Voice } from './rules.ts';
+import { forbidden, teamView, undecided, type Barrier, type Rule, type Voice } from './rules.ts';
 import { blockOf, type Call, type Scoreboard } from './scoreboard.ts';
 import type { PastTrade, Sheet } from './sheet.ts';
 import { ANALYSTS, type Analyst, type Heard, type Member, type Opinion, type Side, type View } from './types.ts';
@@ -63,6 +65,8 @@ export interface Decision {
   team: number;
   /** The leader wanted to act, but may not. */
   stopped: { by: Rule | 'doubter'; why: string; figures?: Barrier['figures'] } | null;
+  /** Nobody had to be asked: no member has a good enough reason to trade here, or the reason of the open trade stands. */
+  clear?: 'no_reason' | 'stands';
 }
 
 export interface Line {
@@ -70,6 +74,8 @@ export interface Line {
   word: string;
   strength: number;
   why: string;
+  /** Given by the program without a question. */
+  quiet?: Quiet;
 }
 
 /** What a member said in this look, for the page. */
@@ -89,13 +95,21 @@ export interface LookResult {
 
 export type Progress = (member: Member, state: 'thinking' | Said) => void;
 
-/** One question to one member, or several when its model cannot keep so many markets apart. */
+interface Study {
+  /** Those who were asked: all but the ones at rest. */
+  awake: readonly Analyst[];
+  opinions: Map<Analyst, Opinion[]>;
+  money: Wish[] | null;
+}
+
+/** One question to one member, or several when its model cannot keep so many markets apart. `known`: what the program could say by itself. */
 type Hear = <T extends { symbol: string; why: string; wrongIf?: string }>(
   member: Member,
   sheets: readonly Sheet[],
   ask: (sheets: readonly Sheet[]) => string,
   read: (text: string, symbols: readonly string[]) => T[] | null,
   line: (entry: T) => { word: string; strength: number },
+  known?: readonly Line[],
 ) => Promise<T[] | null>;
 
 const symbolsOf = (sheets: readonly Sheet[]) => sheets.map((s) => s.symbol);
@@ -120,8 +134,14 @@ export class Team {
     let questions = 0;
 
     /** Null when no usable answer came; the reason is then in `said`. */
-    const hear: Hear = async (member, sheets, question, read, line) => {
+    const hear: Hear = async (member, sheets, question, read, line, known = []) => {
       type Part = { entries: NonNullable<ReturnType<typeof read>>; model: string; latencyMs: number } | { failure: AiFailure; detail: string };
+      if (sheets.length === 0) {
+        const entry: Said = { member, at: Date.now(), model: null, latencyMs: 0, lines: [...known] };
+        said.push(entry);
+        progress(member, entry);
+        return [];
+      }
       progress(member, 'thinking');
       const { notes, atOnce, temperature, patience } = this.fit.of(member);
       const system = instructionsFor(member, input.language, notes);
@@ -154,7 +174,7 @@ export class Team {
         at: Date.now(),
         model: good[0]?.model ?? null,
         latencyMs: Math.max(0, ...good.map((a) => a.latencyMs)) || Date.now() - asked,
-        lines: entries.map((e) => ({ symbol: e.symbol, why: e.why, ...line(e) })),
+        lines: [...entries.map((e) => ({ symbol: e.symbol, why: e.why, ...line(e) })), ...known],
         ...(good.length === 0 && bad && { failure: bad.failure, detail: bad.detail }),
       };
       said.push(entry);
@@ -163,8 +183,8 @@ export class Team {
     };
 
     const day: Day = { now: started, breadth: input.breadth, mood: input.mood, worldNews: input.worldNews, priceAt: input.priceAt };
-    const opinions = await this.study(input, day, hear);
-    const decisions = input.stillWanted() ? await this.decide(input, opinions, hear, started) : [];
+    const study = await this.study(input, day, hear);
+    const decisions = input.stillWanted() ? await this.decide(input, study, hear, started) : [];
     return { decisions, said, questions, durationMs: Date.now() - started };
   }
 
@@ -180,17 +200,28 @@ export class Team {
   }
 
   /** The analysts and, when trades are open, the one who watches the money. */
-  private async study({ sheets, equity, past }: LookInput, day: Day, hear: Hear): Promise<{ analysts: Map<Analyst, Opinion[]>; money: Wish[] | null }> {
+  private async study({ sheets, equity, past }: LookInput, day: Day, hear: Hear): Promise<Study> {
     const { now } = day;
-    const analysts = new Map<Analyst, Opinion[]>();
-    // When no newspaper could be reached there is nothing to read.
-    const canStudy = (a: Analyst) => a !== 'news_reporter' || day.worldNews.length > 0 || sheets.some((s) => s.news.length > 0);
-    const awake = ANALYSTS.filter((a) => canStudy(a) && (!this.scoreboard.isResting(a, now) || blockOf(this.lastAsked.get(a) ?? 0) !== blockOf(now)));
+    const opinions = new Map<Analyst, Opinion[]>();
+    const awake = ANALYSTS.filter((a) => !this.scoreboard.isResting(a, now) || blockOf(this.lastAsked.get(a) ?? 0) !== blockOf(now));
     const asked = awake.map(async (analyst) => {
-      this.lastAsked.set(analyst, now);
+      const silent = new Map(sheets.flatMap((s): Array<[string, Quiet]> => {
+        const reason = quiet(analyst, s, day);
+        return reason ? [[s.symbol, reason]] : [];
+      }));
+      const its = sheets.filter((s) => !silent.has(s.symbol));
       const record = this.recordFor(analyst, now);
-      const answer = await hear(analyst, sheets, (part) => analystQuestion(analyst, part, day, record), readOpinions, (o) => ({ word: o.view, strength: o.strength }));
-      if (answer) analysts.set(analyst, answer);
+      if (its.length > 0) this.lastAsked.set(analyst, now);
+      const answer = await hear(
+        analyst,
+        its,
+        (part) => analystQuestion(analyst, part, day, record),
+        readOpinions,
+        (o) => ({ word: o.view, strength: o.strength }),
+        [...silent].map(([symbol, reason]) => ({ symbol, word: 'none', strength: 0, why: '', quiet: reason })),
+      );
+      const known = [...silent].map(([symbol, reason]): Opinion => ({ symbol, view: 'none', strength: 0, why: QUIET_WORDS[reason], wrongIf: '', quiet: reason }));
+      opinions.set(analyst, [...(answer ?? []), ...known]);
     });
     const open = sheets.filter((s) => s.open);
     const watched =
@@ -207,7 +238,7 @@ export class Team {
     const money = (await watched) ?? null;
     this.scoreboard.note(
       [
-        ...[...analysts].flatMap(([member, views]) => views.map((o) => this.call(sheets, member, o.symbol, o.view, o.strength, o.why, now))),
+        ...[...opinions].flatMap(([member, views]) => views.map((o) => this.call(sheets, member, o.symbol, o.view, o.strength, o.why, now))),
         ...(money ?? []).map((w) => {
           const { side } = open.find((s) => s.symbol === w.symbol)!.open!;
           return this.call(sheets, 'independent_risk_auditor', w.symbol, w.action === 'close' ? opposite[side] : along[side], w.strength, w.why, now);
@@ -215,31 +246,39 @@ export class Team {
       ],
       now,
     );
-    return { analysts, money };
+    return { awake, opinions, money };
   }
 
-  private async decide(input: LookInput, { analysts, money }: { analysts: Map<Analyst, Opinion[]>; money: Wish[] | null }, hear: Hear, now: number): Promise<Decision[]> {
+  private async decide(input: LookInput, { awake, opinions, money }: Study, hear: Hear, now: number): Promise<Decision[]> {
     const { sheets } = input;
-    // Nothing to decide: nobody has answered, and no trade is running.
-    if (analysts.size === 0 && !sheets.some((s) => s.open)) return [];
     const voicesOf = (sheet: Sheet): Voice[] =>
-      ANALYSTS.map((member) => ({
-        member,
-        weight: this.scoreboard.weightOf(member, sheet.condition, now),
-        opinion: analysts.get(member)?.find((o) => o.symbol === sheet.symbol),
-      }));
+      ANALYSTS.map((member) => {
+        const opinion = opinions.get(member)?.find((o) => o.symbol === sheet.symbol);
+        return { member, weight: this.scoreboard.weightOf(member, sheet.condition, now), opinion, unheard: awake.includes(member) && !opinion };
+      });
     const cases = new Map(sheets.map((sheet): [string, LeaderCase] => [sheet.symbol, { sheet, voices: voicesOf(sheet), watch: money?.find((w) => w.symbol === sheet.symbol) }]));
     const records = [...ANALYSTS, ...(money ? (['independent_risk_auditor'] as const) : [])]
       .map((a) => `- ${handbook().cards[a].name}: ${trackWords(this.scoreboard.recordOf(a, now))}`)
       .join('\n');
+    const toDecide = sheets.filter((s) => {
+      const { voices, watch } = cases.get(s.symbol)!;
+      return undecided(s, voices, watch);
+    });
+    const clear = sheets.flatMap((s): Decision[] => {
+      const { voices, watch } = cases.get(s.symbol)!;
+      // An answer that is missing is no "no": such a market comes up again at the next look.
+      if (toDecide.includes(s) || (!s.open && voices.some((v) => v.unheard))) return [];
+      return [{ symbol: s.symbol, action: 'hold', strength: 0, why: watch?.why ?? '', wrongIf: '', team: teamView(voices), stopped: null, clear: s.open ? 'stands' : 'no_reason' }];
+    });
+    if (toDecide.length === 0) return clear;
     const wishes = await hear(
       'meta_agent',
-      sheets,
+      toDecide,
       (part) => leaderQuestion(part.map((s) => cases.get(s.symbol)!), { rules: input.rules, records, past: input.past, now }),
       (text, symbols) => readWishes(text, symbols, new Set(symbolsOf(sheets.filter((s) => s.open)))),
       (w) => ({ word: w.action, strength: w.strength }),
     );
-    if (!wishes) return [];
+    if (!wishes) return clear;
 
     // A leader who has clearly been wrong for a long time goes on deciding and being measured, but not with money.
     const own = this.scoreboard.recordOf('meta_agent', now);
@@ -253,8 +292,7 @@ export class Team {
     const decisions = wishes.map((w): Decision => {
       const { sheet, voices } = cases.get(w.symbol)!;
       const action = w.action === 'wait' || w.action === 'keep' ? 'hold' : w.action;
-      const barred =
-        action === 'buy' || action === 'sell' ? (learning ?? forbidden(sheet, action, voices)) : action === 'close' ? tooEarlyToClose(sheet, now) : null;
+      const barred = action === 'buy' || action === 'sell' ? (learning ?? forbidden(sheet, action, voices)) : null;
       return {
         symbol: w.symbol,
         action,
@@ -276,7 +314,7 @@ export class Team {
     );
     if (!input.stillWanted()) return [];
     await this.question(input, decisions, hear, now);
-    return decisions;
+    return [...decisions, ...clear];
   }
 
   /** The Doubter sees all the figures of the markets in which something is to happen. */
