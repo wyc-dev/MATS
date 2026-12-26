@@ -1,28 +1,35 @@
 // ─── One look of the team ───
 //
-//   1. The analysts study, each with data nobody else has. When trades are open,
-//      the risk member examines whether their reasons still hold. All at once.
-//   2. The leader reads every opinion in full, with the record of its author,
+//   1. The analysts study, each with figures nobody else has. When trades are
+//      open, Risk check examines whether their reasons still hold. All at once.
+//   2. The Leader reads every opinion in full, with the record of its author,
 //      and decides.
 //   3. Arithmetic takes out what cannot pay (rules.ts).
-//   4. The sceptic examines what is left, with all the data, and can stop it.
+//   4. The Doubter examines what is left, with all the figures, and can stop it.
 //
 // Four to seven questions for all markets together. A step that has nothing to
-// do is not asked.
+// do is not asked. Who does what stands in TEAM.md.
 
-import { failureOf } from '../llm/provider-health.ts';
+import { failureOf, type AiFailure } from '../llm/provider-health.ts';
 import { readChecks, readOpinions, readWishes, type Wish } from './answers.ts';
-import { chartBrief, flowBrief, headline, lessons, newsBrief, oddsBrief, riskBrief, trackWords } from './briefs.ts';
+import { mistakesBrief, trackWords } from './briefs.ts';
+import { realFigures } from './figures.ts';
+import type { Fit } from './fit.ts';
+import { handbook } from './handbook.ts';
 import { instructionsFor } from './instructions.ts';
+import { analystQuestion, doubterQuestion, leaderQuestion, riskQuestion, type Day, type LeaderCase, type Plan } from './questions.ts';
 import { forbidden, teamView, tooEarlyToClose, type Barrier, type Rule, type Voice } from './rules.ts';
 import { blockOf, type Call, type Scoreboard } from './scoreboard.ts';
 import type { PastTrade, Sheet } from './sheet.ts';
-import { ANALYSTS, type Analyst, type Heard, type Member, type Opinion } from './types.ts';
+import { ANALYSTS, type Analyst, type Heard, type Member, type Opinion, type Side, type View } from './types.ts';
 
 export interface Question {
   member: Member;
   system: string;
   user: string;
+  temperature: number;
+  /** How much longer than usual this model may think. */
+  patience: number;
 }
 
 export interface Answer {
@@ -31,32 +38,26 @@ export interface Answer {
   latencyMs: number;
 }
 
-export interface LookInput {
+export interface LookInput extends Omit<Day, 'now'> {
   sheets: readonly Sheet[];
-  /** How the different kinds of markets stand today. */
-  breadth: string;
-  /** Fear and greed among the holders of coins; empty when not known. */
-  mood: string;
-  worldNews: string;
   equity: number;
   past: readonly PastTrade[];
   /** What the owner has told MATS to do or not to do. */
   rules: string;
   /** The language the owner reads. */
   language: string;
-  priceAt: (symbol: string, at: number) => number | null;
 }
 
 export interface Decision {
   symbol: string;
-  action: 'buy' | 'sell' | 'hold' | 'close';
+  action: Side | 'hold' | 'close';
   strength: number;
   why: string;
   wrongIf: string;
   /** From -1, everybody expects a fall, to +1, everybody expects a rise. */
   team: number;
   /** The leader wanted to act, but may not. */
-  stopped: { by: Rule | 'sceptic'; why: string; figures?: Barrier['figures'] } | null;
+  stopped: { by: Rule | 'doubter'; why: string; figures?: Barrier['figures'] } | null;
 }
 
 /** What a member said in this look, for the page. */
@@ -76,16 +77,29 @@ export interface LookResult {
 
 export type Progress = (member: Member, state: 'thinking' | Said) => void;
 
-const join = (parts: ReadonlyArray<string | false | null | undefined>) => parts.filter(Boolean).join('\n\n');
+/** One question to one member, or several when its model cannot keep so many markets apart. */
+type Hear = <T extends { symbol: string; why: string; wrongIf?: string }>(
+  member: Member,
+  sheets: readonly Sheet[],
+  ask: (sheets: readonly Sheet[]) => string,
+  read: (text: string, symbols: readonly string[]) => T[] | null,
+  line: (entry: T) => { word: string; strength: number },
+) => Promise<T[] | null>;
+
+const symbolsOf = (sheets: readonly Sheet[]) => sheets.map((s) => s.symbol);
+const opposite: Record<Side, View> = { buy: 'down', sell: 'up' };
+const along: Record<Side, View> = { buy: 'up', sell: 'down' };
 
 export class Team {
   private readonly ask: (question: Question) => Promise<Answer>;
   private readonly scoreboard: Scoreboard;
+  private readonly fit: Fit;
   private readonly lastAsked = new Map<Analyst, number>();
 
-  constructor(ask: (question: Question) => Promise<Answer>, scoreboard: Scoreboard) {
+  constructor(ask: (question: Question) => Promise<Answer>, scoreboard: Scoreboard, fit: Fit) {
     this.ask = ask;
     this.scoreboard = scoreboard;
+    this.fit = fit;
   }
 
   async look(input: LookInput, progress: Progress = () => undefined): Promise<LookResult> {
@@ -94,116 +108,121 @@ export class Team {
     let questions = 0;
 
     /** Null when no usable answer came; the reason is then in `said`. */
-    const hear = async <T extends { symbol: string; why: string }>(
-      member: Member,
-      user: string,
-      read: (text: string) => T[] | null,
-      line: (entry: T) => { word: string; strength: number },
-    ): Promise<T[] | null> => {
+    const hear: Hear = async (member, sheets, question, read, line) => {
+      type Part = { entries: NonNullable<ReturnType<typeof read>>; model: string; latencyMs: number } | { failure: AiFailure; detail: string };
       progress(member, 'thinking');
-      questions++;
+      const { notes, atOnce, temperature, patience } = this.fit.of(member);
+      const system = instructionsFor(member, input.language, notes);
+      const parts = Array.from({ length: Math.ceil(sheets.length / atOnce) }, (_, i) => sheets.slice(i * atOnce, (i + 1) * atOnce));
       const asked = Date.now();
-      const report = (words: Omit<Said, 'member' | 'at'>) => {
-        const entry = { member, at: Date.now(), ...words };
-        said.push(entry);
-        progress(member, entry);
+      const answers = await Promise.all(
+        parts.map(async (part): Promise<Part> => {
+          questions++;
+          const user = question(part);
+          try {
+            const answer = await this.ask({ member, system, user, temperature, patience });
+            const entries = read(answer.text, symbolsOf(part));
+            const words = (entries ?? []).map((e) => `${e.why} ${e.wrongIf ?? ''}`).join('\n');
+            this.fit.served(member, { readable: entries !== null, asked: part.length, answered: entries?.length ?? 0, ...realFigures(words, user) });
+            if (!entries) throw new Error(`the answer holds no readable JSON: ${answer.text.slice(0, 200)}`);
+            return { entries, model: answer.model, latencyMs: answer.latencyMs };
+          } catch (err) {
+            const detail = err instanceof Error ? err.message : String(err);
+            const failure = failureOf(detail);
+            if (failure === 'timeout') this.fit.served(member, { readable: false, timedOut: true, asked: part.length, answered: 0, named: 0, real: 0 });
+            return { failure, detail };
+          }
+        }),
+      );
+      const good = answers.filter((a) => 'entries' in a);
+      const bad = answers.find((a) => 'failure' in a);
+      const entries = good.flatMap((a) => a.entries);
+      const entry: Said = {
+        member,
+        at: Date.now(),
+        model: good[0]?.model ?? null,
+        latencyMs: Math.max(0, ...good.map((a) => a.latencyMs)) || Date.now() - asked,
+        lines: entries.map((e) => ({ symbol: e.symbol, why: e.why, ...line(e) })),
+        ...(good.length === 0 && bad && { failure: bad.failure, detail: bad.detail }),
       };
-      try {
-        const answer = await this.ask({ member, system: instructionsFor(member, input.language), user });
-        const entries = read(answer.text);
-        if (!entries) throw new Error(`the answer holds no readable JSON: ${answer.text.slice(0, 200)}`);
-        report({ model: answer.model, latencyMs: answer.latencyMs, lines: entries.map((e) => ({ symbol: e.symbol, why: e.why, ...line(e) })) });
-        return entries;
-      } catch (err) {
-        const detail = err instanceof Error ? err.message : String(err);
-        report({ model: null, latencyMs: Date.now() - asked, lines: [], failure: failureOf(detail), detail });
-        return null;
-      }
+      said.push(entry);
+      progress(member, entry);
+      return good.length > 0 ? entries : null;
     };
 
-    const opinions = await this.study(input, hear, started);
+    const day: Day = { now: started, breadth: input.breadth, mood: input.mood, worldNews: input.worldNews, priceAt: input.priceAt };
+    const opinions = await this.study(input, day, hear);
     const decisions = await this.decide(input, opinions, hear, started);
     return { decisions, said, questions, durationMs: Date.now() - started };
   }
 
+  /** What an analyst is told about itself: how often it was right, and where it went wrong. */
+  private recordFor(analyst: Analyst, now: number): string {
+    const mistakes = this.scoreboard.mistakes(analyst);
+    return [
+      `Your record: ${trackWords(this.scoreboard.recordOf(analyst, now))}.`,
+      mistakes.length > 0 && `Your last mistakes (one alone means nothing, a pattern does):\n${mistakesBrief(mistakes, now)}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+
   /** The analysts and, when trades are open, the one who watches the money. */
-  private async study(input: LookInput, hear: Hear, now: number): Promise<{ analysts: Map<Analyst, Opinion[]>; money: Wish[] | null }> {
-    const { sheets } = input;
-    const symbols = sheets.map((s) => s.symbol);
-    const perMarket = (brief: (sheet: Sheet) => string) => sheets.map((s) => `### ${headline(s, now)}\n${brief(s)}`).join('\n\n');
-    const questions: Record<Analyst, () => string> = {
-      fractal_momentum_sentinel: () => perMarket((s) => chartBrief(s, now)),
-      onchain_whisperer: () => join([`Higher or lower than a day ago:\n${input.breadth}`, perMarket(flowBrief)]),
-      rbc_sentiment_analyst: () => join([input.mood && `Fear and greed among the holders of coins: ${input.mood}`, perMarket((s) => oddsBrief(s, now))]),
-      news_reporter: () =>
-        join([input.worldNews && `The world:\n${input.worldNews}`, perMarket((s) => newsBrief(s, now, (at) => input.priceAt(s.symbol, at)))]),
-    };
+  private async study({ sheets, equity, past }: LookInput, day: Day, hear: Hear): Promise<{ analysts: Map<Analyst, Opinion[]>; money: Wish[] | null }> {
+    const { now } = day;
     const analysts = new Map<Analyst, Opinion[]>();
     const awake = ANALYSTS.filter((a) => !this.scoreboard.isResting(a, now) || blockOf(this.lastAsked.get(a) ?? 0) !== blockOf(now));
     const asked = awake.map(async (analyst) => {
       this.lastAsked.set(analyst, now);
-      const record = `Your record: ${trackWords(this.scoreboard.recordOf(analyst, now))}.`;
-      const answer = await hear(analyst, join([questions[analyst](), record]), (text) => readOpinions(text, symbols), (o) => ({ word: o.view, strength: o.strength }));
+      const record = this.recordFor(analyst, now);
+      const answer = await hear(analyst, sheets, (part) => analystQuestion(analyst, part, day, record), readOpinions, (o) => ({ word: o.view, strength: o.strength }));
       if (answer) analysts.set(analyst, answer);
     });
     const open = sheets.filter((s) => s.open);
-    const names = open.map((s) => s.symbol);
-    const money =
+    const watched =
       open.length > 0
         ? hear(
             'independent_risk_auditor',
-            join([
-              riskBrief(sheets, input.equity),
-              open.map((s) => `### ${headline(s, now)}\n${chartBrief(s, now)}\n${flowBrief(s)}`).join('\n\n'),
-              input.past.length > 0 && `The last trades:\n${lessons(input.past, now)}`,
-            ]),
-            (text) => readWishes(text, names, new Set(names)),
+            open,
+            (part) => riskQuestion(part, equity, past, now),
+            (text, symbols) => readWishes(text, symbols, new Set(symbols)),
             (w) => ({ word: w.action, strength: w.strength }),
           )
         : null;
     await Promise.all(asked);
+    const money = (await watched) ?? null;
     this.scoreboard.note(
-      [...analysts].flatMap(([member, views]) => views.map((o) => this.call(sheets, member, o.symbol, o.view, now))),
+      [
+        ...[...analysts].flatMap(([member, views]) => views.map((o) => this.call(sheets, member, o.symbol, o.view, o.strength, o.why, now))),
+        ...(money ?? []).map((w) => {
+          const { side } = open.find((s) => s.symbol === w.symbol)!.open!;
+          return this.call(sheets, 'independent_risk_auditor', w.symbol, w.action === 'close' ? opposite[side] : along[side], w.strength, w.why, now);
+        }),
+      ],
       now,
     );
-    return { analysts, money: await money };
+    return { analysts, money };
   }
 
-  private async decide(
-    input: LookInput,
-    { analysts, money }: { analysts: Map<Analyst, Opinion[]>; money: Wish[] | null },
-    hear: Hear,
-    now: number,
-  ): Promise<Decision[]> {
+  private async decide(input: LookInput, { analysts, money }: { analysts: Map<Analyst, Opinion[]>; money: Wish[] | null }, hear: Hear, now: number): Promise<Decision[]> {
     const { sheets } = input;
-    const symbols = sheets.map((s) => s.symbol);
+    // Nothing to decide: nobody has answered, and no trade is running.
+    if (analysts.size === 0 && !sheets.some((s) => s.open)) return [];
     const voicesOf = (sheet: Sheet): Voice[] =>
       ANALYSTS.map((member) => ({
         member,
         weight: this.scoreboard.weightOf(member, sheet.condition, now),
         opinion: analysts.get(member)?.find((o) => o.symbol === sheet.symbol),
       }));
-    const views = new Map(sheets.map((s) => [s.symbol, teamView(voicesOf(s))]));
-    // Nothing to decide: nobody has answered, and no trade is running.
-    if (analysts.size === 0 && !sheets.some((s) => s.open)) return [];
-
-    const heard = (sheet: Sheet) => {
-      const lines = voicesOf(sheet)
-        .filter((v) => v.opinion)
-        .map(({ member, weight, opinion: o }) => `- ${TITLES[member]} (weight ${weight.toFixed(2)}): ${o!.view} ${o!.view === 'none' ? '' : o!.strength.toFixed(2)} ${o!.why}${o!.wrongIf ? ` Wrong if: ${o!.wrongIf}` : ''}`);
-      const watch = money?.find((w) => w.symbol === sheet.symbol);
-      if (watch) lines.push(`- ${TITLES.independent_risk_auditor}: ${watch.action} ${watch.strength.toFixed(2)} ${watch.why}`);
-      const reason = sheet.open?.thesis && `reason of the open trade: ${sheet.open.thesis}`;
-      const barred = sheet.open ? [] : (['buy', 'sell'] as const).map((side) => sheet.barriers[side] && `${side} is not possible now: ${sheet.barriers[side].why}`);
-      return [`### ${headline(sheet, now)}`, reason, ...barred, ...lines, `the team: ${views.get(sheet.symbol)!.toFixed(2)}`].filter(Boolean).join('\n');
-    };
-    const records = ANALYSTS.map((a) => `- ${TITLES[a]}: ${trackWords(this.scoreboard.recordOf(a, now))}`);
-    const rules = input.rules && `The owner's own rules:\n${input.rules}`;
-    const past = input.past.length > 0 && `The last trades:\n${lessons(input.past, now)}`;
+    const cases = new Map(sheets.map((sheet): [string, LeaderCase] => [sheet.symbol, { sheet, voices: voicesOf(sheet), watch: money?.find((w) => w.symbol === sheet.symbol) }]));
+    const records = [...ANALYSTS, ...(money ? (['independent_risk_auditor'] as const) : [])]
+      .map((a) => `- ${handbook().cards[a].name}: ${trackWords(this.scoreboard.recordOf(a, now))}`)
+      .join('\n');
     const wishes = await hear(
       'meta_agent',
-      join([rules, sheets.map(heard).join('\n\n'), `Records of the members:\n${records.join('\n')}`, past]),
-      (text) => readWishes(text, symbols, new Set(sheets.filter((s) => s.open).map((s) => s.symbol))),
+      sheets,
+      (part) => leaderQuestion(part.map((s) => cases.get(s.symbol)!), { rules: input.rules, records, past: input.past, now }),
+      (text, symbols) => readWishes(text, symbols, new Set(symbolsOf(sheets.filter((s) => s.open)))),
       (w) => ({ word: w.action, strength: w.strength }),
     );
     if (!wishes) return [];
@@ -218,95 +237,65 @@ export class Team {
         }
       : null;
     const decisions = wishes.map((w): Decision => {
-      const sheet = sheets.find((s) => s.symbol === w.symbol)!;
+      const { sheet, voices } = cases.get(w.symbol)!;
       const action = w.action === 'wait' || w.action === 'keep' ? 'hold' : w.action;
       const barred =
-        action === 'buy' || action === 'sell' ? (learning ?? forbidden(sheet, action, voicesOf(sheet))) : action === 'close' ? tooEarlyToClose(sheet, now) : null;
+        action === 'buy' || action === 'sell' ? (learning ?? forbidden(sheet, action, voices)) : action === 'close' ? tooEarlyToClose(sheet, now) : null;
       return {
         symbol: w.symbol,
         action,
         strength: w.strength,
         why: w.why,
         wrongIf: w.wrongIf,
-        team: views.get(w.symbol)!,
+        team: teamView(voices),
         stopped: barred && { by: barred.rule, why: barred.why, ...(barred.figures && { figures: barred.figures }) },
       };
     });
     this.scoreboard.note(
-      decisions.flatMap((d) => (d.action === 'buy' || d.action === 'sell' ? [this.call(sheets, 'meta_agent', d.symbol, d.action === 'buy' ? 'up' : 'down', now)] : [])),
+      decisions.flatMap((d) => {
+        const open = cases.get(d.symbol)!.sheet.open;
+        if (d.action === 'hold' || (d.action === 'close' && !open)) return [];
+        const view = d.action === 'close' ? opposite[open!.side] : along[d.action];
+        return [this.call(sheets, 'meta_agent', d.symbol, view, d.strength, d.why, now)];
+      }),
       now,
     );
     await this.question(input, decisions, hear, now);
     return decisions;
   }
 
-  /** The sceptic sees all the data of the markets in which something is to happen. */
+  /** The Doubter sees all the figures of the markets in which something is to happen. */
   private async question(input: LookInput, decisions: Decision[], hear: Hear, now: number): Promise<void> {
-    const plans = decisions.filter((d) => d.action !== 'hold' && !d.stopped);
-    if (plans.length === 0) return;
-    const text = plans.map((d) => {
-      const s = input.sheets.find((x) => x.symbol === d.symbol)!;
-      return [
-        `### ${headline(s, now)}`,
-        `THE PLAN: ${d.action === 'close' ? 'close the open trade' : `${d.action} now`} (strength ${d.strength.toFixed(2)}, the team ${d.team.toFixed(2)}). Reason: ${d.why} Wrong if: ${d.wrongIf || 'not said'}`,
-        s.open?.thesis && `reason of the open trade: ${s.open.thesis}`,
-        chartBrief(s, now),
-        flowBrief(s),
-        oddsBrief(s, now),
-        `headlines:\n${newsBrief(s, now, (at) => input.priceAt(s.symbol, at))}`,
-      ]
-        .filter(Boolean)
-        .join('\n');
-    });
-    const { refused, passed, binding } = this.scoreboard.sceptic(now);
+    const planned = decisions.filter((d) => d.action !== 'hold' && !d.stopped);
+    if (planned.length === 0) return;
+    const plans = new Map(planned.map((d): [string, Plan] => [d.symbol, { ...d, action: d.action as Plan['action'], sheet: input.sheets.find((s) => s.symbol === d.symbol)! }]));
+    const { refused, passed, binding } = this.scoreboard.doubter(now);
+    const record = `Your record: trades you refused would have been ${trackWords(refused)}; trades you let pass were ${trackWords(passed)}.`;
     const checks = await hear(
       'skeptics',
-      join([
-        input.rules && `The owner's own rules:\n${input.rules}`,
-        text.join('\n\n'),
-        input.past.length > 0 && `The last trades:\n${lessons(input.past, now)}`,
-        `Your record: trades you refused would have been ${trackWords(refused)}; trades you let pass were ${trackWords(passed)}.`,
-      ]),
-      (answer) => readChecks(answer, plans.map((d) => d.symbol)),
+      [...plans.values()].map((p) => p.sheet),
+      (part) => doubterQuestion(part.map((s) => plans.get(s.symbol)!), { rules: input.rules, record, past: input.past, now, priceAt: input.priceAt }),
+      readChecks,
       (c) => ({ word: c.refuse ? 'refuse' : 'pass', strength: 1 }),
     );
-    for (const plan of plans) {
+    for (const plan of planned) {
       const check = checks?.find((c) => c.symbol === plan.symbol);
-      if (plan.action === 'close') {
-        // Without an answer a trade may still be closed, but none may be opened.
-        if (check?.refuse && binding) plan.stopped = { by: 'sceptic', why: check.why };
-      } else if (!check) plan.stopped = { by: 'sceptic', why: 'the sceptic gave no answer, and nothing is opened unexamined' };
-      else if (check.refuse && binding) plan.stopped = { by: 'sceptic', why: check.why };
+      // Without an answer a trade may still be closed, but none may be opened.
+      if (!check && plan.action !== 'close') plan.stopped = { by: 'doubter', why: 'the Doubter gave no answer, and nothing is opened unexamined' };
+      else if (check?.refuse && binding) plan.stopped = { by: 'doubter', why: check.why };
     }
     this.scoreboard.note(
-      plans.flatMap((d) => {
+      planned.flatMap((d) => {
         const check = checks?.find((c) => c.symbol === d.symbol);
-        if (!check || d.action === 'close') return [];
-        return [{ ...this.call(input.sheets, 'skeptics', d.symbol, d.action === 'buy' ? 'up' : 'down', now), refused: check.refuse }];
+        if (!check || d.action === 'close' || d.action === 'hold') return [];
+        return [{ ...this.call(input.sheets, 'skeptics', d.symbol, along[d.action], 1, check.why, now), refused: check.refuse }];
       }),
       now,
     );
   }
 
-  private call(sheets: readonly Sheet[], member: Call['member'], symbol: string, view: Call['view'], at: number): Call {
+  private call(sheets: readonly Sheet[], member: Member, symbol: string, view: View, strength: number, why: string, at: number): Call {
     const { condition, price, expected, cost } = sheets.find((s) => s.symbol === symbol)!;
-    return { at, symbol, member, view, condition, price, expected: expected ?? 0, cost };
+    return { at, symbol, member, view, strength, why, condition, price, expected: expected ?? 0, cost };
   }
 }
-
-type Hear = <T extends { symbol: string; why: string }>(
-  member: Member,
-  user: string,
-  read: (text: string) => T[] | null,
-  line: (entry: T) => { word: string; strength: number },
-) => Promise<T[] | null>;
-
-const TITLES: Record<Member, string> = {
-  fractal_momentum_sentinel: 'Chart',
-  onchain_whisperer: 'Money flow',
-  rbc_sentiment_analyst: 'Odds and mood',
-  news_reporter: 'News',
-  independent_risk_auditor: 'Risk',
-  meta_agent: 'Leader',
-  skeptics: 'Sceptic',
-};

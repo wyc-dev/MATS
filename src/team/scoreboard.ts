@@ -2,12 +2,13 @@
 // Every view is held against the price four hours later, whether MATS traded or
 // not. That costs nothing, and after some days it shows who reads which kind of
 // market well. A good record gets a louder voice, a bad one is put to rest and
-// tried again from time to time.
+// tried again from time to time. A record belongs to an agent together with the
+// AI model behind it: with another model it begins anew.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { HOUR } from './conditions.ts';
-import type { Condition, Judged, View } from './types.ts';
+import type { Condition, Member, View } from './types.ts';
 
 export const JUDGED_AFTER = 4 * HOUR;
 const KEPT_MS = 60 * 24 * HOUR;
@@ -17,12 +18,22 @@ const HALF_LIFE = 14 * 24 * HOUR;
 const DOUBT = 20;
 const LARGEST = 3;
 
+/** The reasons are kept this long, so that a mistake can be shown to the one who made it. */
+const REASONS_KEPT_MS = 3 * 24 * HOUR;
+const UNJUDGED_KEPT_MS = 7 * 24 * HOUR;
+/** From this strength on a member calls itself sure. */
+const SURE = 0.6;
+
 export interface Call {
   at: number;
   symbol: string;
-  member: Judged;
+  member: Member;
+  /** The AI that gave it. */
+  model?: string;
   view: View;
-  /** For the sceptic: was the trade refused? */
+  strength?: number;
+  why?: string;
+  /** For the Doubter: was the trade refused? */
   refused?: boolean;
   condition: Condition | null;
   price: number;
@@ -44,15 +55,18 @@ export interface Track {
 }
 
 export const blockOf = (at: number) => Math.floor(at / JUDGED_AFTER);
-/** A trade the sceptic let pass or stopped would also have cost its fees; a view costs nothing. */
+/** A trade the Doubter let pass or stopped would also have cost its fees; a view costs nothing. */
 const valueOf = (c: Call) => c.result! - (c.member === 'skeptics' ? c.cost / c.expected : 0);
 
 export class Scoreboard {
   private readonly file: string;
+  /** The model that answers for a member now. */
+  private readonly modelOf: (member: Member) => string;
   private calls: Call[] = [];
 
-  constructor(file: string) {
+  constructor(file: string, modelOf: (member: Member) => string = () => '') {
     this.file = file;
+    this.modelOf = modelOf;
     if (!existsSync(file)) return;
     try {
       const saved: unknown = JSON.parse(readFileSync(file, 'utf8'));
@@ -63,16 +77,19 @@ export class Scoreboard {
   }
 
   private save(now: number): void {
-    this.calls = this.calls.filter((c) => now - c.at < KEPT_MS);
+    // What could not be judged within a week never will be: its market is gone.
+    this.calls = this.calls.filter((c) => now - c.at < (c.result === undefined ? UNJUDGED_KEPT_MS : KEPT_MS));
+    for (const c of this.calls) if (now - c.at > REASONS_KEPT_MS) delete c.why;
     mkdirSync(dirname(this.file), { recursive: true });
     writeFileSync(this.file, JSON.stringify(this.calls));
   }
 
   /** One call per member, market and four hours: repeating a view within that time proves nothing new. */
   note(calls: readonly Call[], now = Date.now()): void {
-    for (const call of calls) {
-      if (call.view === 'none' || !(call.price > 0) || !(call.expected > 0)) continue;
-      const known = this.calls.some((c) => c.member === call.member && c.symbol === call.symbol && blockOf(c.at) === blockOf(call.at));
+    for (const c of calls) {
+      if (c.view === 'none' || !(c.price > 0) || !(c.expected > 0)) continue;
+      const call = { ...c, model: c.model ?? this.modelOf(c.member) };
+      const known = this.calls.some((o) => o.member === call.member && o.model === call.model && o.symbol === call.symbol && blockOf(o.at) === blockOf(call.at));
       if (!known) this.calls.push(call);
     }
     this.save(now);
@@ -94,14 +111,19 @@ export class Scoreboard {
     this.save(now);
   }
 
-  private read(member: Judged, only: (c: Call) => boolean, now: number): Track {
+  private judgedCalls(member: Member): Call[] {
+    const model = this.modelOf(member);
+    return this.calls.filter((c) => c.member === member && c.model === model && c.result !== undefined);
+  }
+
+  private read(member: Member, only: (c: Call) => boolean, now: number): Track {
     let weight = 0;
     let sum = 0;
     let squares = 0;
     let judged = 0;
     let right = 0;
-    for (const c of this.calls) {
-      if (c.member !== member || c.result === undefined || !only(c)) continue;
+    for (const c of this.judgedCalls(member)) {
+      if (!only(c)) continue;
       const w = 0.5 ** ((now - c.at) / HALF_LIFE);
       const value = valueOf(c);
       weight += w;
@@ -116,28 +138,46 @@ export class Scoreboard {
     return { judged, right, skill, sure: (skill * Math.sqrt(all)) / scatter };
   }
 
-  recordOf(member: Judged, now = Date.now()): Track {
+  recordOf(member: Member, now = Date.now()): Track {
     return this.read(member, () => true, now);
   }
 
-  recordIn(member: Judged, condition: Condition, now = Date.now()): Track {
+  recordIn(member: Member, condition: Condition, now = Date.now()): Track {
     return this.read(member, (c) => c.condition === condition, now);
   }
 
+  /** Only the calls it was sure of: is its word worth more then? */
+  recordWhenSure(member: Member, now = Date.now()): Track {
+    return this.read(member, (c) => (c.strength ?? 0) >= SURE, now);
+  }
+
+  /** Since a moment, for example since an agent works by new notes. */
+  recordSince(member: Member, since: number, now = Date.now()): Track {
+    return this.read(member, (c) => c.at >= since, now);
+  }
+
+  /** Its last calls that went clearly wrong, newest first, with the reasons it gave. */
+  mistakes(member: Member, most = 2): Call[] {
+    return this.judgedCalls(member)
+      .filter((c) => c.why && valueOf(c) <= -0.5)
+      .slice(-most)
+      .reverse();
+  }
+
   /** How loud a member's voice is in this condition: 1 without a record, up to 2.5, down to 0.25. */
-  weightOf(member: Judged, condition: Condition | null, now = Date.now()): number {
+  weightOf(member: Member, condition: Condition | null, now = Date.now()): number {
     const all = this.recordOf(member, now).sure;
     const here = condition ? this.recordIn(member, condition, now).sure : all;
     return Math.max(0.25, Math.min(2.5, Math.exp(0.25 * (all + here))));
   }
 
   /** Clearly wrong for a long time: such a member is only asked once in four hours, to see whether that has changed. */
-  isResting(member: Judged, now = Date.now()): boolean {
+  isResting(member: Member, now = Date.now()): boolean {
     return this.recordOf(member, now).sure <= -2;
   }
 
-  /** What became of the trades the sceptic refused, and of those it let pass, after costs. */
-  sceptic(now = Date.now()): { refused: Track; passed: Track; binding: boolean } {
+  /** What became of the trades the Doubter refused, and of those it let pass, after costs. */
+  doubter(now = Date.now()): { refused: Track; passed: Track; binding: boolean } {
     const refused = this.read('skeptics', (c) => c.refused === true, now);
     const passed = this.read('skeptics', (c) => c.refused === false, now);
     // It keeps its veto unless the trades it stopped would clearly have earned money.

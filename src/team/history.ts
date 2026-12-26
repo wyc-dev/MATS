@@ -53,6 +53,13 @@ function joined<T>(old: readonly T[], fresh: readonly T[], timeOf: (x: T) => num
   return [...old.filter((x) => timeOf(x) < from), ...fresh].filter((x) => timeOf(x) >= oldest);
 }
 
+/** The price at a past moment, between the open and the close of its hour. */
+export function priceIn(hours: readonly Candle[], at: number): number | null {
+  const bar = hours.findLast((b) => b.t <= at);
+  if (!bar || at >= bar.t + HOUR) return null;
+  return bar.o + (bar.c - bar.o) * ((at - bar.t) / HOUR);
+}
+
 export class MarketHistory {
   private readonly known = new Map<string, Known>();
   private readonly ask: AskHyperliquid;
@@ -109,10 +116,7 @@ export class MarketHistory {
     return this.known.get(coin)?.payments ?? [];
   }
 
-  /** The price at a past moment, between the open and the close of its hour. */
   priceAt(coin: string, at: number): number | null {
-    const bar = this.hours(coin).findLast((b) => b.t <= at);
-    if (!bar || at >= bar.t + HOUR) return null;
-    return bar.o + (bar.c - bar.o) * ((at - bar.t) / HOUR);
+    return priceIn(this.hours(coin), at);
   }
 }

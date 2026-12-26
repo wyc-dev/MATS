@@ -7,7 +7,7 @@ import type { Headline } from '../data/news.ts';
 import { HOUR, turns, type Turn } from './conditions.ts';
 import { meaningOf } from './flow.ts';
 import type { Bar } from './history.ts';
-import type { Track } from './scoreboard.ts';
+import type { Call, Track } from './scoreboard.ts';
 import { AHEAD, conditionWhen, togetherness, type OpenTrade, type PastTrade, type Sheet } from './sheet.ts';
 import type { Condition } from './types.ts';
 
@@ -188,7 +188,7 @@ export function riskBrief(sheets: readonly Sheet[], equity: number): string {
   for (let i = 0; i < open.length; i++) {
     for (let j = i + 1; j < open.length; j++) {
       const same = togetherness(open[i]!.hours, open[j]!.hours);
-      if (same !== null) lines.push(`${open[i]!.symbol} and ${open[j]!.symbol} moved together ${same.toFixed(2)} in the last month (1 = the same bet)`);
+      if (same !== null && Math.abs(same) >= 0.5) lines.push(`${open[i]!.symbol} and ${open[j]!.symbol} moved together ${same.toFixed(2)} in the last month (1 = the same bet, -1 = the opposite one)`);
     }
   }
   return `account ${dollars(equity)}, open trades together ${dollars(open.reduce((sum, s) => sum + s.open!.gain, 0))}\n${lines.join('\n')}`;
@@ -197,6 +197,13 @@ export function riskBrief(sheets: readonly Sheet[], equity: number): string {
 export function trackWords(track: Track): string {
   if (track.judged < 5) return 'no record yet';
   return `right in ${track.right} of ${track.judged} views, on average ${track.skill >= 0 ? '+' : ''}${track.skill.toFixed(2)} probable moves`;
+}
+
+/** The last views of a member that went wrong, shown to itself. */
+export function mistakesBrief(calls: readonly Call[], now: number): string {
+  return calls
+    .map((c) => `- ${c.symbol}, ${hoursOf(now - c.at)} ago: you said ${c.view} ${(c.strength ?? 0).toFixed(2)} because "${c.why!.slice(0, 200)}". The price went ${pct(Math.abs(c.result! * c.expected))} the other way.`)
+    .join('\n');
 }
 
 /** The last trades and what the reviews said about them, newest first. */

@@ -12,9 +12,9 @@ export type View = 'up' | 'down' | 'none';
 
 export const ANALYSTS = ['fractal_momentum_sentinel', 'onchain_whisperer', 'rbc_sentiment_analyst', 'news_reporter'] as const;
 export type Analyst = (typeof ANALYSTS)[number];
-/** Everybody whose views are measured against the price. */
-export type Judged = Analyst | 'meta_agent' | 'skeptics' | 'independent_risk_auditor';
-export type Member = Judged;
+/** The seven who ask an AI in a look, in the order in which they speak. */
+export const MEMBERS = [...ANALYSTS, 'independent_risk_auditor', 'meta_agent', 'skeptics'] as const;
+export type Member = (typeof MEMBERS)[number];
 
 export interface Opinion {
   symbol: string;

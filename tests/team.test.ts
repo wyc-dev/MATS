@@ -10,11 +10,12 @@ import { readChecks, readOpinions, readWishes } from '../src/team/answers.ts';
 import { HOUR, conditionAt, expectedMove, hoursOfCondition, oddsAfter, turningLevels, turns } from '../src/team/conditions.ts';
 import { FlowRecord, meaningOf } from '../src/team/flow.ts';
 import { MarketHistory, type Bar } from '../src/team/history.ts';
-import { forbidden, teamView, type Voice } from '../src/team/risk.ts';
+import { barriersFor, forbidden, teamView, type Around, type Voice } from '../src/team/rules.ts';
+import { Fit } from '../src/team/fit.ts';
 import { JUDGED_AFTER, Scoreboard, type Call } from '../src/team/scoreboard.ts';
-import { makeSheet, readBook, togetherness, type OpenTrade, type Sheet } from '../src/team/sheet.ts';
+import { measure, readBook, togetherness, type OpenTrade, type PastTrade, type Sheet, type SheetInput } from '../src/team/sheet.ts';
 import { Team, type LookInput, type Question } from '../src/team/team.ts';
-import { ANALYSTS, type Analyst, type Judged, type Member } from '../src/team/types.ts';
+import { ANALYSTS, type Analyst, type Member } from '../src/team/types.ts';
 
 const NOW = Date.UTC(2026, 11, 20, 12, 30);
 const START = NOW - 30 * 60_000;
@@ -38,13 +39,15 @@ const then = (...moves: number[]) => {
   return closes;
 };
 const listing = (symbol: string, over: Partial<Sheet['listing']> = {}): Sheet['listing'] => ({
-  symbol, name: symbol.split(':').pop()!, category: 'crypto', price: 100, funding: 0.00001, premium: 0.0002, openInterest: 1000, spreadPct: 0.0001, feeRate: 0.0001, volume24h: 1e6, ...over,
+  symbol, name: symbol.split(':').pop()!, category: 'crypto', keywords: [], price: 100, priceChangePercent: 0, funding: 0.00001, premium: 0.0002, openInterest: 1000, spreadPct: 0.0001, feeRate: 0.0001, volume24h: 1e6, ...over,
 });
-function sheet(symbol: string, over: Partial<Parameters<typeof makeSheet>[0]> = {}): Sheet {
+const everything: Around = { now: NOW, open: [], nothingNew: null, ownTrades: [], allows: () => true };
+function sheet(symbol: string, over: Partial<SheetInput> = {}, around: Partial<Around> = {}): Sheet {
   const hours = over.hours ?? bars(quiet);
-  return makeSheet({
-    listing: listing(symbol, { price: hours.at(-1)!.c }), hours, days: bars(quiet.slice(0, 400)), minutes: [], payments: [], changes: [], book: null, open: null, past: [], news: null, ...over,
+  const measured = measure({
+    listing: listing(symbol, { price: hours.at(-1)!.c }), hours, days: bars(quiet.slice(0, 400)), minutes: [], payments: [], changes: [], book: null, open: null, past: [], news: [], ...over,
   });
+  return { ...measured, barriers: barriersFor(measured, { ...everything, ...around }) };
 }
 const openTrade = (symbol: string, over: Partial<OpenTrade> = {}): OpenTrade => ({
   symbol, side: 'buy', entry: 99, openedAt: NOW - 5 * HOUR, gain: 1.5, stop: 97, target: 106, thesis: 'the floor at 99 held three times', ...over,
@@ -213,6 +216,7 @@ describe('what binds the leader', () => {
     expect(forbidden(sheet('NEW', { hours: bars(quiet.slice(0, 30)) }), 'buy', all('up', 'up', 'up', 'up'))).toMatchObject({ rule: 'data' });
     expect(forbidden(sheet('DEAR', { listing: listing('DEAR', { feeRate: 0.002 }) }), 'buy', all('up', 'up', 'up', 'up'))).toMatchObject({ rule: 'cost' });
     const against = { ...good, oddsHere: { cases: 90, up: 0.2, mean: -0.01, typical: 0.01, clear: true } };
+    against.barriers = barriersFor(against, everything);
     expect(forbidden(against, 'buy', all('up', 'up', 'up', 'up'))).toMatchObject({ rule: 'odds' });
     expect(forbidden(against, 'sell', all('down', 'down', 'none', 'none'))).toBeNull();
   });
@@ -221,7 +225,7 @@ describe('what binds the leader', () => {
 describe('the scoreboard', () => {
   const call = (over: Partial<Call>): Call => ({ at: NOW, symbol: 'BTC', member: 'news_reporter', view: 'up', condition: 'rising', price: 100, expected: 0.01, cost: 0.001, ...over });
   /** `n` views, four hours apart; the price then goes by `move` in the direction of the view. */
-  function history(board: Scoreboard, member: Judged, n: number, move: (i: number) => number, over: Partial<Call> = {}) {
+  function history(board: Scoreboard, member: Member, n: number, move: (i: number) => number, over: Partial<Call> = {}) {
     for (let i = n; i >= 1; i--) board.note([call({ member, at: NOW - i * JUDGED_AFTER, ...over })], NOW);
     board.judge((_, at) => 100 * (1 + move(Math.round((NOW - at) / JUDGED_AFTER))), NOW);
   }
@@ -277,11 +281,11 @@ describe('the scoreboard', () => {
     expect(board.weightOf('news_reporter', 'rising', NOW)).toBeGreaterThan(1.3 * board.weightOf('news_reporter', 'stormy', NOW));
   });
 
-  it('takes the veto from a sceptic who refuses trades that would have earned money', () => {
+  it('takes the veto from a Doubter who refuses trades that would have earned money', () => {
     const board = new Scoreboard(join(folder, 's.json'));
-    expect(board.sceptic(NOW).binding).toBe(true);
+    expect(board.doubter(NOW).binding).toBe(true);
     history(board, 'skeptics', 50, (i) => (i % 5 === 0 ? -0.01 : 0.012), { refused: true });
-    expect(board.sceptic(NOW).binding).toBe(false);
+    expect(board.doubter(NOW).binding).toBe(false);
   });
 });
 
@@ -299,13 +303,14 @@ describe('one look', () => {
   function team(say: Say = {}) {
     const asked: Question[] = [];
     const board = new Scoreboard(join(folder, `${Math.random()}.json`));
+    const fit = new Fit(join(folder, `${Math.random()}.json`), () => 'm', () => '1');
     const made = new Team((q) => {
       asked.push(q);
       const answer = ({ ...agree, ...say }[q.member] as (q: Question) => unknown)(q);
       if (answer instanceof Error) return Promise.reject(answer);
       return Promise.resolve({ text: typeof answer === 'string' ? answer : JSON.stringify(answer), model: 'm', latencyMs: 5 });
-    }, board);
-    return { made, asked, board, to: (member: Member) => asked.find((q) => q.member === member)?.user };
+    }, board, fit);
+    return { made, asked, board, fit, to: (member: Member) => asked.find((q) => q.member === member)?.user };
   }
 
   it('asks six questions for a new trade, and lets it through when everybody agrees', async () => {
@@ -326,7 +331,7 @@ describe('one look', () => {
       expect(to(member)).toMatch(own);
       for (const [other] of only) if (other !== member) expect(to(other)).not.toMatch(own);
     }
-    expect(to('meta_agent')).toContain('Chart (weight 1.00): up 0.60 up because of 100.4 Wrong if: 99');
+    expect(to('meta_agent')).toContain('Price trend (weight 1.00): up 0.60 up because of 100.4 Wrong if: 99');
     expect(to('meta_agent')).toContain('the team: 0.30');
     for (const own of [/turning points/, /hourly payment/, /different from chance/, /headlines/]) expect(to('skeptics')).toMatch(own);
     expect(to('meta_agent')).toContain('never trade against the long trend');
@@ -349,9 +354,9 @@ describe('one look', () => {
 
   it('lets the sceptic stop a trade; without his answer nothing is opened', async () => {
     const no = await team({ skeptics: () => ({ markets: [{ market: 'BTC', refuse: true, why: 'it already rose 3%' }] }) }).made.look(input());
-    expect(no.decisions[0]!.stopped).toEqual({ by: 'sceptic', why: 'it already rose 3%' });
+    expect(no.decisions[0]!.stopped).toEqual({ by: 'doubter', why: 'it already rose 3%' });
     const silent = await team({ skeptics: () => new Error('timed out') }).made.look(input());
-    expect(silent.decisions[0]!.stopped!.by).toBe('sceptic');
+    expect(silent.decisions[0]!.stopped!.by).toBe('doubter');
     expect(silent.said.find((s) => s.member === 'skeptics')).toMatchObject({ failure: 'timeout', lines: [] });
   });
 
@@ -359,7 +364,7 @@ describe('one look', () => {
     const { made, to } = team({ meta_agent: () => act('close'), independent_risk_auditor: () => ({ markets: [{ market: 'BTC', action: 'close', strength: 0.7, why: 'the floor at 99 is broken' }] }) });
     const result = await made.look(input({ sheets: [sheet('BTC', { open: openTrade('BTC') })] }));
     expect(to('independent_risk_auditor')).toContain('the floor at 99 held three times');
-    expect(to('meta_agent')).toContain('Risk: close 0.70 the floor at 99 is broken');
+    expect(to('meta_agent')).toContain('Risk check: close 0.70 the floor at 99 is broken');
     expect(to('skeptics')).toContain('close the open trade');
     expect(result).toMatchObject({ questions: 7, decisions: [{ action: 'close', stopped: null }] });
   });
@@ -369,7 +374,7 @@ describe('one look', () => {
     const silent = await team({ meta_agent: () => act('close'), skeptics: () => new Error('offline: fetch failed') }).made.look(open);
     expect(silent.decisions[0]).toMatchObject({ action: 'close', stopped: null });
     const fear = await team({ meta_agent: () => act('close'), skeptics: () => ({ markets: [{ market: 'BTC', refuse: true, why: 'only fear' }] }) }).made.look(open);
-    expect(fear.decisions[0]!.stopped).toEqual({ by: 'sceptic', why: 'only fear' });
+    expect(fear.decisions[0]!.stopped).toEqual({ by: 'doubter', why: 'only fear' });
   });
 
   it('opens nothing when most analysts are silent, and asks nobody else when all are', async () => {
@@ -392,7 +397,7 @@ describe('one look', () => {
     expect(board.recordOf('news_reporter', later).judged).toBe(0);
     asked.length = 0;
     await made.look(input());
-    expect(to('meta_agent')).toContain('Records of the members:\n- Chart: no record yet');
+    expect(to('meta_agent')).toContain('Records of the members:\n- Price trend: no record yet');
   });
 
   it('puts a member with a bad record to rest and stops trading when the leader himself is clearly wrong', async () => {
