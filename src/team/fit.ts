@@ -114,6 +114,11 @@ export class Fit {
     atomicWriteFileSafe(this.file, JSON.stringify(this.known, null, 2));
   }
 
+  startOver(): void {
+    this.known = {};
+    this.save();
+  }
+
   /** For the model that answers for this member now. */
   of(member: Member, now = Date.now()): ModelFit {
     const key = `${member} ${this.modelOf(member)}`;

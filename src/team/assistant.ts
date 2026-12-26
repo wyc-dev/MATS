@@ -3,7 +3,7 @@
 // it looks back on every closed trade: the next look reads what it found.
 
 import { readJsonAnswer } from '../llm/json-answer.ts';
-import type { TradeRecord } from '../trading/types.ts';
+import type { CloseReason, TradeRecord } from '../trading/types.ts';
 import { handbook } from './handbook.ts';
 import { readCheck, type OwnerRule } from './owner-rules.ts';
 
@@ -63,15 +63,40 @@ Write text and reply in the language of the owner's message; if that is not clea
 const pct = (x: number) => `${x >= 0 ? '+' : ''}${(100 * x).toFixed(2)}%`;
 const lasted = (ms: number) => (ms >= 2 * HOUR ? `${(ms / HOUR).toFixed(1)} hours` : `${Math.max(1, Math.round(ms / 60_000))} minutes`);
 
+/** From `reconciliation` on they are words of earlier versions. */
+const ENDINGS: Record<CloseReason, string> = {
+  sl_tp: 'its stop',
+  tp_hit: 'its target',
+  turned: 'MATS, because the market had turned against a losing trade',
+  spike: 'MATS, which took the gain of a sudden run',
+  consensus: 'the team',
+  manual: 'the owner, by hand',
+  exchange_closed: 'the exchange or the owner, outside of MATS',
+  reconciliation: 'the exchange or the owner, outside of MATS',
+  consensus_reversal: 'the team, which had changed its mind',
+  thesis_invalidation: 'MATS, because its reason was gone',
+  exit_price_lock: 'MATS, to keep a small gain',
+  regime_reversal_lock: 'MATS, to keep a small gain',
+  reversal_point: 'MATS, at a turning point',
+  reversal_point_exit: 'MATS, at a turning point',
+  profit_lock: 'MATS, to keep a small gain',
+};
+
+/** Who or what ended a trade, for the team. */
+export function howItEnded({ closeReason, originalStopLossPrice: first, finalStopLossPrice: last }: TradeRecord): string {
+  if (closeReason === 'sl_tp' && first && last && first !== last) return 'its stop, which had been moved to the entry before';
+  return closeReason ? ENDINGS[closeReason] : 'not known';
+}
+
 /** What is known about a closed trade, in words. Moves are those of the price, in the direction of the trade. */
-export function storyOf(trade: TradeRecord, how: string): string {
+export function storyOf(trade: TradeRecord): string {
   const way = trade.side === 'buy' ? 1 : -1;
   const move = (price: number | undefined) => (price ? pct(way * (price / trade.entryPrice - 1)) : 'not known');
   return [
     `${trade.symbol}, ${trade.side === 'buy' ? 'bought' : 'sold'} and closed after ${lasted(trade.closedAt - trade.openedAt)}`,
     `the price moved ${move(trade.exitPrice)} in its direction; at best ${move(trade.bestPrice)}, at worst ${move(trade.worstPrice)}; the first stop stood at ${move(trade.originalStopLossPrice)}`,
     `result after all costs: ${pct(trade.pnl / (trade.entryPrice * trade.quantity))} of its size`,
-    `ended by: ${how}${trade.exitThesis ? ` (${trade.exitThesis})` : ''}`,
+    `ended by: ${howItEnded(trade)}${trade.exitThesis ? ` (${trade.exitThesis})` : ''}`,
     `opened because: ${trade.entryThesis || 'no reason was written down'}`,
     trade.wrongIf && `wrong if: ${trade.wrongIf}`,
   ]
@@ -80,12 +105,12 @@ export function storyOf(trade: TradeRecord, how: string): string {
 }
 
 /** Two or three sentences the next look can learn from. */
-export async function reviewTrade(trade: TradeRecord, how: string, language: string, ask: AskAssistant): Promise<string> {
+export async function reviewTrade(trade: TradeRecord, language: string, ask: AskAssistant): Promise<string> {
   const system = `${who()}
 
 You look back on one closed trade. In two or three short sentences: was the reason right, was it opened and closed at a good moment, and what exactly to do differently next time in a case like this. Name the figures that show it, exactly as they are given; invent none. No dollar amounts. If nothing should be done differently, say so.
 Answer with the sentences only, in ${language}, so that someone who has never traded understands them.`;
-  const text = (await ask({ system, user: storyOf(trade, how), json: false })).replace(/\s+/g, ' ').trim();
+  const text = (await ask({ system, user: storyOf(trade), json: false })).replace(/\s+/g, ' ').trim();
   if (!text) throw new Error('the answer is empty');
   return text.length > LONGEST_REVIEW ? `${text.slice(0, LONGEST_REVIEW)}…` : text;
 }

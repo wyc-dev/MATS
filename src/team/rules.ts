@@ -10,7 +10,9 @@ import type { Analyst, Opinion, Side } from './types.ts';
 
 export type Rule =
   | 'limit'
+  | 'money'
   | 'room'
+  | 'exam'
   | 'owner'
   | 'own'
   | 'rest'
@@ -22,7 +24,8 @@ export type Rule =
   | 'tide'
   | 'team'
   | 'record'
-  | 'young';
+  | 'young'
+  | 'moved';
 
 export interface Barrier {
   rule: Rule;
@@ -77,8 +80,14 @@ function losing(past: readonly PastTrade[], side: Side, now: number): Barrier | 
   return { rule: 'losing', why: `MATS ${word(side)} here ${results.length} times in 60 days and won only ${won}`, figures: { trades: results.length, won } };
 }
 
+/** A trade that is open, with the prices of its market. */
+export interface Beside {
+  trade: Pick<OpenTrade, 'symbol' | 'side'>;
+  hours: Measured['hours'];
+}
+
 /** Two trades in markets that move together are one trade of double size. */
-function sameBet(sheet: Measured, side: Side, open: ReadonlyArray<{ trade: OpenTrade; hours: Measured['hours'] }>): Barrier | null {
+export function sameBet(sheet: Pick<Measured, 'symbol' | 'hours'>, side: Side, open: readonly Beside[]): Barrier | null {
   for (const { trade, hours } of open) {
     if (trade.symbol === sheet.symbol) continue;
     const alike = togetherness(sheet.hours, hours);
@@ -117,7 +126,7 @@ function market(sheet: Measured, side: Side): Barrier | null {
 
 export interface Around {
   now: number;
-  open: ReadonlyArray<{ trade: OpenTrade; hours: Measured['hours'] }>;
+  open: readonly Beside[];
   /** Something that forbids every new trade: a loss limit, no money left. */
   nothingNew: Barrier | null;
   /** Markets in which the owner trades by hand. */

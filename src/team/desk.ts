@@ -19,11 +19,11 @@ import { HOUR, usualHour } from './conditions.ts';
 import { Fit } from './fit.ts';
 import { FlowRecord } from './flow.ts';
 import { MarketHistory, type AskHyperliquid } from './history.ts';
-import { barriersFor, type Barrier, type Barriers } from './rules.ts';
+import { barriersFor, sameBet, type Barrier, type Barriers, type Rule } from './rules.ts';
 import { Scoreboard } from './scoreboard.ts';
 import { measure, readBook, type Measured, type OpenTrade, type PastTrade, type Sheet } from './sheet.ts';
-import { Team, type Answer, type Decision, type LookResult, type Progress, type Question, type Said } from './team.ts';
-import type { Condition, Member, Side } from './types.ts';
+import { Team, type Answer, type Decision, type Line, type LookResult, type Progress, type Question, type Said } from './team.ts';
+import { MEMBERS, type Condition, type Member, type Side } from './types.ts';
 
 const log = createLogger({ phase: 'desk' });
 
@@ -94,6 +94,9 @@ export function reasonToAsk(sheet: Sheet, last: Asked | undefined, now: number):
   return sheet.news.filter((h) => h.at !== null && h.at > last.at).length >= NEW_HEADLINES ? 'news' : null;
 }
 
+/** What became of a decision to act. */
+export type Outcome = { done: true } | { done: false; by: Rule | 'order' | 'paused'; detail: string; figures?: Barrier['figures'] };
+
 /** What the page tells about one market. */
 export interface MarketView {
   symbol: string;
@@ -104,8 +107,13 @@ export interface MarketView {
   at: number;
   /** Why nothing can be opened, for each side; both null: everything is possible. */
   barriers: Barriers;
-  /** The last decision of the team, and when. */
-  decision: (Decision & { at: number }) | null;
+  /** The last decision of the team, and when. The outcome is missing as long as there was nothing to do. */
+  decision: (Decision & { at: number; outcome?: Outcome }) | null;
+}
+
+/** What a member said last about every market: a look often asks about a few of them only. */
+export interface MemberView extends Said {
+  lines: Array<Line & { at: number }>;
 }
 
 export interface DeskLook extends LookResult {
@@ -116,10 +124,16 @@ export interface DeskLook extends LookResult {
 
 interface SavedLook {
   at: number;
+  durationMs: number;
+  questions: number;
   markets: MarketView[];
-  members: Said[];
+  members: MemberView[];
+  /** Markets the team was asked about in the last look, and why. */
+  reasons: DeskLook['asked'];
   asked: Record<string, Asked>;
 }
+
+const NOTHING_YET: SavedLook = { at: 0, durationMs: 0, questions: 0, markets: [], members: [], reasons: [], asked: {} };
 
 export class Desk {
   readonly scoreboard: Scoreboard;
@@ -130,7 +144,7 @@ export class Desk {
   private readonly from: Sources;
   private readonly lookFile: string;
   private readonly loadedAt = new Map<string, number>();
-  private last: SavedLook = { at: 0, markets: [], members: [], asked: {} };
+  private last: SavedLook = NOTHING_YET;
 
   constructor(folder: string, from: Sources, ask: (question: Question) => Promise<Answer>, modelOf: (member: Member) => string, editionOf: (member: Member) => string) {
     this.from = from;
@@ -150,8 +164,43 @@ export class Desk {
 
   /** What the page shows of the last looks. */
   view(): Omit<SavedLook, 'asked'> {
-    const { at, markets, members } = this.last;
-    return { at, markets, members };
+    const { asked: _, ...view } = this.last;
+    return view;
+  }
+
+  /**
+   * Minutes may have passed since the question. Forbids the trade when the price is no longer the one the team has
+   * judged, or when a trade of the same look (`opened`) is the same bet.
+   */
+  tooLate(symbol: string, side: Side, price: number, opened: readonly { symbol: string; side: Side }[]): Barrier | null {
+    const hours = this.history.hours(symbol);
+    const usual = usualHour(hours);
+    const asked = this.last.asked[symbol];
+    const move = asked ? price / asked.price - 1 : 0;
+    if (usual && Math.abs(move) >= MOVED * usual) {
+      return { rule: 'moved', why: `the price has moved ${(100 * move).toFixed(2)}% since the team was asked`, figures: { move } };
+    }
+    return sameBet({ symbol, hours }, side, opened.map((trade) => ({ trade, hours: this.history.hours(trade.symbol) })));
+  }
+
+  /** What became of the last decision for this market. */
+  settle(symbol: string, outcome: Outcome): void {
+    const decision = this.last.markets.find((m) => m.symbol === symbol)?.decision;
+    if (!decision) return;
+    decision.outcome = outcome;
+    this.save();
+  }
+
+  /** Forgets everything the team has said and learned; what it knows about the markets stays. */
+  startOver(): void {
+    this.scoreboard.startOver();
+    this.fit.startOver();
+    this.last = NOTHING_YET;
+    this.save();
+  }
+
+  private save(): void {
+    atomicWriteFileSafe(this.lookFile, JSON.stringify(this.last));
   }
 
   /** Between the looks: prices of the open trades, who came and left, and how the views of four hours ago turned out. */
@@ -193,8 +242,8 @@ export class Desk {
       return reason ? [{ sheet, reason }] : [];
     });
     const result = await this.askTeam(asked.map((a) => a.sheet), standing, past, all, progress);
-    this.remember(sheets, result, now);
     const look: DeskLook = { ...result, at: now, asked: asked.map(({ sheet, reason }) => ({ symbol: sheet.symbol, reason })) };
+    this.remember(sheets, look);
     log.info(
       `Look over ${sheets.length} markets: ${look.asked.map((a) => `${a.symbol} (${a.reason})`).join(', ') || 'nothing has happened, nobody was asked'}; ` +
         `${result.questions} questions, ${Math.round(result.durationMs / 1000)} s`,
@@ -247,7 +296,7 @@ export class Desk {
     );
   }
 
-  private remember(sheets: readonly Sheet[], { decisions, said }: LookResult, now: number): void {
+  private remember(sheets: readonly Sheet[], { decisions, said, at: now, asked: reasons, questions, durationMs }: DeskLook): void {
     const before = this.last;
     const asked = { ...before.asked };
     const markets = sheets.map((s): MarketView => {
@@ -256,10 +305,17 @@ export class Desk {
       const known = before.markets.find((m) => m.symbol === s.symbol)?.decision ?? null;
       return { symbol: s.symbol, condition: s.condition, lasting: s.lasting, at: now, barriers: s.barriers, decision: decision ? { ...decision, at: now } : known };
     });
-    const members = [...before.members.filter((m) => !said.some((s) => s.member === m.member)), ...said];
+    const inPlay = (symbol: string) => sheets.some((s) => s.symbol === symbol);
+    const members = MEMBERS.flatMap((member): MemberView[] => {
+      const known = before.members.find((m) => m.member === member);
+      const fresh = said.find((s) => s.member === member);
+      if (!fresh) return known ? [known] : [];
+      const older = known?.lines.filter((l) => inPlay(l.symbol) && !fresh.lines.some((f) => f.symbol === l.symbol)) ?? [];
+      return [{ ...fresh, lines: [...fresh.lines.map((l) => ({ ...l, at: fresh.at })), ...older] }];
+    });
     // A market nobody trades any more is asked about anew when it comes back.
-    for (const symbol of Object.keys(asked)) if (!sheets.some((s) => s.symbol === symbol)) delete asked[symbol];
-    this.last = { at: now, markets, members, asked };
-    atomicWriteFileSafe(this.lookFile, JSON.stringify(this.last));
+    for (const symbol of Object.keys(asked)) if (!inPlay(symbol)) delete asked[symbol];
+    this.last = { at: now, durationMs, questions, markets, members, reasons, asked };
+    this.save();
   }
 }

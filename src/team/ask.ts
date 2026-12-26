@@ -3,9 +3,10 @@
 // read, the Leader and the Doubter are asked once more: without the first nothing
 // is decided, without the second nothing is opened.
 
-import { getAgentModel } from '../agents/agent-models.ts';
 import { getActiveProvider } from '../llm/index.ts';
 import { readJsonAnswer } from '../llm/json-answer.ts';
+import type { AskAssistant } from './assistant.ts';
+import { modelFor } from './models.ts';
 import type { Answer, Question } from './team.ts';
 import type { Member } from './types.ts';
 
@@ -22,7 +23,7 @@ export async function askMember({ member, system, user, temperature, patience }:
         { role: 'user', content: user },
       ],
       temperature,
-      model: getAgentModel(member),
+      model: modelFor(member),
       agentRole: member,
       responseFormat: 'json',
       timeoutMs: (PATIENCE_MS[member] ?? USUAL_PATIENCE_MS) * patience,
@@ -32,3 +33,21 @@ export async function askMember({ member, system, user, temperature, patience }:
   const first = await ask();
   return ASKED_AGAIN.includes(member) && !readJsonAnswer(first.text, 'markets') ? ask() : first;
 }
+
+/** The Assistant speaks with the owner: it has to be quick. */
+const ASSISTANT_PATIENCE_MS = 90_000;
+
+export const askAssistant: AskAssistant = async ({ system, user, json }) => {
+  const { content } = await getActiveProvider().chat({
+    messages: [
+      { role: 'system', content: system },
+      { role: 'user', content: user },
+    ],
+    temperature: 0.2,
+    model: modelFor('terminal_agent'),
+    agentRole: 'terminal_agent',
+    responseFormat: json ? 'json' : 'text',
+    timeoutMs: ASSISTANT_PATIENCE_MS,
+  });
+  return content;
+};

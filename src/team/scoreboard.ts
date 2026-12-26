@@ -84,6 +84,11 @@ export class Scoreboard {
     writeFileSync(this.file, JSON.stringify(this.calls));
   }
 
+  startOver(): void {
+    this.calls = [];
+    this.save(Date.now());
+  }
+
   /** One call per member, market and four hours: repeating a view within that time proves nothing new. */
   note(calls: readonly Call[], now = Date.now()): void {
     for (const c of calls) {

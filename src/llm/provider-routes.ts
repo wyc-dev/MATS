@@ -54,8 +54,8 @@ export async function handleProviderRoute(
   method: string,
   pathname: string,
   query: URLSearchParams,
-  readBody: () => Promise<Record<string, unknown> | null>,
-): Promise<JsonReply | 'answered' | null> {
+  body: Record<string, unknown>,
+): Promise<JsonReply | null> {
   if (pathname !== '/api/providers' && !pathname.startsWith('/api/providers/')) return null;
   const router = getLLMRouter();
   const action = pathname.slice('/api/providers'.length);
@@ -72,8 +72,6 @@ export async function handleProviderRoute(
   }
   if (method !== 'POST') return refuse(405, 'bad_method', 'Use GET or POST');
 
-  const body = await readBody();
-  if (body === null) return 'answered';
   const id = body['provider'];
   if (!isValidProviderType(id)) return refuse(400, 'bad_provider', 'Invalid provider ID');
 

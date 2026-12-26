@@ -264,16 +264,16 @@ describe('the Assistant', () => {
   } as TradeRecord;
 
   it('looks back on a trade with true figures and without amounts of money', async () => {
-    const story = storyOf(closed, 'the target was reached');
+    const story = storyOf(closed);
     expect(story).toContain('sold and closed after 3.0 hours');
     expect(story).toContain('the price moved +2.00% in its direction; at best +3.00%, at worst -0.50%; the first stop stood at -1.50%');
     expect(story).toContain('result after all costs: +1.90% of its size');
     expect(story).toContain('buyers were leaving');
     expect(story).not.toMatch(/\$/);
-    const text = await reviewTrade(closed, 'the target was reached', 'English', async () => `  The reason held.\n\nNext time ${'x'.repeat(600)}`);
+    const text = await reviewTrade(closed, 'English', async () => `  The reason held.\n\nNext time ${'x'.repeat(600)}`);
     expect(text).toMatch(/^The reason held\. Next time x+…$/);
     expect(text.length).toBeLessThanOrEqual(501);
-    await expect(reviewTrade(closed, 'x', 'English', async () => ' \n')).rejects.toThrow('empty');
+    await expect(reviewTrade(closed, 'English', async () => ' \n')).rejects.toThrow('empty');
   });
 });
 

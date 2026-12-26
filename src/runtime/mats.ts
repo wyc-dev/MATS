@@ -1,0 +1,217 @@
+// ─── MATS, put together ───
+// Every part is made once, here, and handed to those who need it. Nothing in
+// this file decides anything:
+//
+//   the team            src/team      who thinks, and how it learns
+//   the orders          src/trading   practice and real money, stops, limits
+//   the data            src/data      Hyperliquid, news
+//   the round           trader.ts     what happens every few minutes
+//   the page            routes.ts     what it may ask, live-data.ts what it shows
+
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { config } from '../config/index.ts';
+import { Settings, type Language } from '../config/settings.ts';
+import { candleCache } from '../data/candle-cache.ts';
+import { LiveFeed } from '../data/live-feed.ts';
+import { askHyperliquid, markets as everyMarket, type Markets } from '../data/markets.ts';
+import { coinMood, newsAbout, worldNews } from '../data/news.ts';
+import { PLAIN_LANGUAGES } from '../llm/plain-words.ts';
+import { createLogger } from '../observability/logger.ts';
+import { askAssistant, askMember } from '../team/ask.ts';
+import type { AskAssistant } from '../team/assistant.ts';
+import { Desk, type Sources } from '../team/desk.ts';
+import { editionFor, handbook } from '../team/handbook.ts';
+import { assignmentOf } from '../team/models.ts';
+import { OwnerRules } from '../team/owner-rules.ts';
+import { Reviews } from '../team/reviews.ts';
+import { School } from '../team/school.ts';
+import type { Answer, Question } from '../team/team.ts';
+import type { Member } from '../team/types.ts';
+import { AccountDesk } from '../trading/account-desk.ts';
+import { Books } from '../trading/books.ts';
+import { PracticeTrades } from '../trading/practice-trades.ts';
+import { RealMoneyGuard } from '../trading/real-money-guard.ts';
+import { RealTrades, type Account } from '../trading/real-trades.ts';
+import { loadBooks, saveBooks } from '../trading/saved-books.ts';
+import type { Position, TradeRecord } from '../trading/types.ts';
+import { liveData, type LiveData } from './live-data.ts';
+import { RunState } from './run-state.ts';
+import { Telegram } from './telegram.ts';
+import { Trader } from './trader.ts';
+import { Trades } from './trades.ts';
+
+const log = createLogger({ phase: 'mats' });
+
+/** The message about a closed trade waits so long for its review. */
+const REVIEW_PATIENCE_MS = 90_000;
+/** After an execution the exchange needs a moment until its lists show it. */
+const AFTER_FILL_MS = 2_000;
+
+/** Everything outside of this program; the tests play it. */
+export interface Outside {
+  markets: Markets;
+  sources: Omit<Sources, 'markets'>;
+  askMember(question: Question): Promise<Answer>;
+  askAssistant: AskAssistant;
+  modelOf(member: Member): string;
+  account: Account;
+}
+
+const theRealOne = (): Outside => ({
+  markets: everyMarket,
+  sources: {
+    ask: askHyperliquid,
+    minutes: (symbol) => candleCache.getCandles(symbol, '5m', 36),
+    news: newsAbout,
+    worldNews,
+    mood: coinMood,
+  },
+  askMember,
+  askAssistant,
+  modelOf: (member) => {
+    const { provider, model } = assignmentOf(member);
+    return `${provider}/${model}`;
+  },
+  account: { walletAddress: config.realTrading.hyperliquidWalletAddress, privateKey: config.realTrading.hyperliquidPrivateKey },
+});
+
+export class Mats {
+  readonly markets: Markets;
+  readonly settings: Settings;
+  readonly run: RunState;
+  readonly books: Books;
+  readonly real: RealTrades;
+  readonly trades: Trades;
+  readonly guard: RealMoneyGuard;
+  readonly account: AccountDesk;
+  readonly desk: Desk;
+  readonly school: School;
+  readonly rules: OwnerRules;
+  readonly reviews: Reviews;
+  readonly telegram: Telegram;
+  readonly feed: LiveFeed;
+  readonly trader: Trader;
+  readonly askAssistant: AskAssistant;
+  /** The page should see something new. */
+  readonly tell: () => void;
+  private readonly booksFile: string;
+  private afterFill: NodeJS.Timeout | null = null;
+
+  constructor(folder: string, tell: () => void, outside: Outside = theRealOne()) {
+    mkdirSync(folder, { recursive: true });
+    const file = (name: string) => join(folder, name);
+    this.tell = tell;
+    this.markets = outside.markets;
+    this.askAssistant = outside.askAssistant;
+    this.settings = new Settings(file('market-agent-config.json'));
+    this.run = new RunState(folder, this.settings.get().tradingMarkets.length > 0);
+    this.rules = new OwnerRules(file('root-command-prompt.json'));
+    this.telegram = new Telegram(file('tg-signal-settings.json'));
+    this.desk = new Desk(folder, { ...outside.sources, markets: this.markets }, outside.askMember, outside.modelOf, (member) => editionFor(handbook(), member));
+
+    this.booksFile = file('portfolio-state.json');
+    this.books = new Books(loadBooks(this.booksFile), { gap: (symbol) => this.markets.find(symbol)?.spreadPct ?? 0, held: (trade, until) => this.paidForHolding(trade, until) });
+    this.books.onClosed((trade) => this.closed(trade));
+    this.guard = new RealMoneyGuard(file('real-money.json'), { dailyLossPct: config.paper.dailyLossLimitPct, fallPct: config.paper.maxDrawdownPct });
+    const choices = () => this.settings.get();
+    this.real = new RealTrades(this.books, choices, outside.account, this.guard);
+    if (choices().tradeMode === 'real' && !this.real.engine) {
+      log.warn('Real money was on, but there is no key for the account any more: MATS goes back to practice money.');
+      this.settings.setTradeMode('paper');
+    }
+    this.account = new AccountDesk(this.real);
+
+    this.feed = new LiveFeed({
+      price: (symbol, price) => {
+        this.books.price(symbol, price);
+        void this.real.watch(symbol, price);
+      },
+      fill: () => this.somethingFilled(),
+    });
+    this.trades = new Trades(this.books, this.real, new PracticeTrades(this.books, choices), (symbol) => this.feed.priceOf(symbol));
+
+    const language = () => this.languageName(choices().language);
+    this.reviews = new Reviews(this.books, outside.askAssistant, language, () => this.changed());
+    this.school = new School(outside.askMember, this.desk.fit, this.desk.scoreboard, () => this.trader.free(), tell);
+    this.trader = new Trader({
+      settings: this.settings,
+      run: this.run,
+      trades: this.trades,
+      guard: this.guard,
+      markets: this.markets,
+      feed: this.feed,
+      desk: this.desk,
+      school: this.school,
+      rules: this.rules,
+      reviews: this.reviews,
+      opened: (trade) => this.telegram.opened(trade, choices().language),
+      changed: () => this.changed(),
+      tell,
+    });
+  }
+
+  start(): void {
+    this.followAccount();
+    this.feed.start();
+    this.feed.watch(this.trades.running().map((t) => this.markets.officialName(t.symbol)));
+    this.trader.start();
+  }
+
+  /** An order on its way still gets its answer and its stop. */
+  async stop(): Promise<void> {
+    this.trader.stop();
+    this.feed.stop();
+    if (this.afterFill) clearTimeout(this.afterFill);
+    await this.real.betweenOrders(() => undefined);
+    saveBooks(this.books, this.booksFile);
+  }
+
+  view(): LiveData {
+    return liveData(this);
+  }
+
+  /** As it is told to an AI. */
+  languageName(language: Language): string {
+    return PLAIN_LANGUAGES[language];
+  }
+
+  /** The books have changed. */
+  changed(): void {
+    saveBooks(this.books, this.booksFile);
+    this.tell();
+  }
+
+  /** The executions of the real account are only of interest while MATS trades with it. */
+  followAccount(): void {
+    this.feed.follow(this.trades.kind === 'real' ? this.real.getHyperliquidAccount().walletAddress : null);
+  }
+
+  /** The hourly payments between buyers and sellers, for the time a trade was open. */
+  private paidForHolding(trade: Position, until: number): number {
+    const payments = this.desk.history.payments(this.markets.officialName(trade.symbol));
+    const rate = payments.filter((p) => p.at > trade.openedAt && p.at <= until).reduce((sum, p) => sum + p.rate, 0);
+    return (trade.side === 'buy' ? 1 : -1) * rate * trade.quantity * trade.averageEntryPrice;
+  }
+
+  private closed(trade: TradeRecord): void {
+    this.changed();
+    const { language } = this.settings.get();
+    // While MATS is paused no AI is asked; the review follows after the next Start.
+    const review = this.run.paused ? null : this.reviews.of(trade);
+    const patience = new Promise<null>((resolve) => setTimeout(() => resolve(null), REVIEW_PATIENCE_MS).unref());
+    void Promise.race([review, patience]).then((text) => this.telegram.closed(trade, text, language));
+  }
+
+  /** A stop, a target or an order was filled on the exchange. */
+  private somethingFilled(): void {
+    if (this.afterFill) clearTimeout(this.afterFill);
+    this.afterFill = setTimeout(() => {
+      this.real.engine?.clearCaches();
+      void this.real
+        .sync()
+        .then(() => this.trader.readAccount())
+        .then(() => this.changed());
+    }, AFTER_FILL_MS);
+  }
+}

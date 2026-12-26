@@ -45,6 +45,8 @@ type Stops = { sl?: number; tp?: number };
 export class RealTrades {
   /** Null without a connected account. */
   engine: HyperliquidEngine | null;
+  /** What Hyperliquid said last about the account; null as long as it has said nothing. */
+  lastBalance: AccountBalance | null = null;
   private readonly books: Books;
   private readonly choices: () => Pick<Choices, 'tradeMode' | 'maxPortionPct'>;
   private readonly guard: Guard | null;
@@ -83,6 +85,7 @@ export class RealTrades {
     this.account = { walletAddress: walletAddress.trim(), privateKey: privateKey.trim() };
     const complete = this.account.walletAddress && this.account.privateKey;
     this.engine = complete ? new HyperliquidEngine(this.account.walletAddress, this.account.privateKey) : null;
+    this.lastBalance = null;
   }
 
   getTradeMode(): Choices['tradeMode'] {
@@ -105,7 +108,7 @@ export class RealTrades {
   async getBalance(): Promise<AccountBalance> {
     const balance = await this.engine?.getBalance();
     if (!balance || !Number.isFinite(balance.total)) throw new Error('The real account balance could not be read');
-    return balance;
+    return (this.lastBalance = balance);
   }
 
   // ─── What is open ───

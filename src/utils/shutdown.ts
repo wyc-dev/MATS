@@ -28,8 +28,12 @@ export function registerShutdownHandler(
   handlers.sort((a, b) => a.priority - b.priority);
 }
 
-/** Saves everything, then ends the program: exit code 0 tells `npm start` not to start it again. */
-export async function gracefulShutdown(signal: string): Promise<void> {
+/** For `npm start` (scripts/start.mjs): stay off, or start again at once. */
+export const EXIT_OFF = 0;
+export const EXIT_AGAIN = 42;
+
+/** Saves everything, then ends the program. */
+export async function gracefulShutdown(signal: string, exitCode = EXIT_OFF): Promise<void> {
   if (shuttingDown) {
     rootLogger.warn(`Shutdown already in progress, ignoring signal: ${signal}`);
     return;
@@ -57,7 +61,7 @@ export async function gracefulShutdown(signal: string): Promise<void> {
 
   const elapsed = Date.now() - startTime;
   rootLogger.info(`✅ Graceful shutdown complete (${elapsed}ms). Goodbye.`);
-  process.exit(0);
+  process.exit(exitCode);
 }
 
 export function setupShutdownHandlers(): void {

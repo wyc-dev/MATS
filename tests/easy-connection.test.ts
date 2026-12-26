@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { Settings } from '../src/config/settings.ts';
 import { AccountDesk } from '../src/trading/account-desk.ts';
 import { addressOfPrivateKey } from '../src/trading/hyperliquid-account.ts';
 import { readRealResult, RealMoneyGuard, type RealResult } from '../src/trading/real-money-guard.ts';
@@ -54,9 +55,10 @@ function desk(accounts = [ACCOUNT], account = { walletAddress: '', privateKey: '
     setHyperliquidAccount: (walletAddress: string, privateKey: string) => (account = { walletAddress, privateKey }),
     getTradeMode: () => mode,
     hasRealTrades: () => trades,
-    getEngineForExchange: () => ({ getBalance: async () => ({ total: 123 }) }),
+    engine: { getBalance: async () => ({ total: 123 }) },
+    lastBalance: null,
   };
-  const view = new AccountDesk(manager as never, () => null, exchange.fetchImpl, (values) => Object.assign(saved, values), async () => undefined);
+  const view = new AccountDesk(manager, exchange.fetchImpl, (values) => Object.assign(saved, values), async () => undefined);
   return { ...exchange, desk: view, saved, setMode: (m: 'paper' | 'real') => (mode = m), setTrades: (open: boolean) => (trades = open) };
 }
 
@@ -237,25 +239,31 @@ describe('the loss limit for real money', () => {
 });
 
 describe('how careful MATS is', () => {
-  it('remembers the level, and forgets it when an amount is set by hand', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'risk-'));
-    vi.stubEnv('MATS_DATA_DIR', dir);
-    const fresh = async () => {
-      vi.resetModules();
-      const { MarketAgent } = await import('../src/market-agent/index.ts');
-      return new MarketAgent();
-    };
-    try {
-      const first = await fresh();
-      expect(first.getConfig()).toMatchObject({ risk: 'balanced', leverage: 3 });
-      first.setRisk('calm');
-      const second = await fresh();
-      expect(second.getConfig()).toMatchObject({ risk: 'calm', positionSizePct: 0.05, leverage: 2, maxPortionPct: 0.2 });
-      second.setLeverage(4);
-      expect((await fresh()).getConfig()).toMatchObject({ risk: undefined, leverage: 4, positionSizePct: 0.05 });
-    } finally {
-      vi.unstubAllEnvs();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+  it('remembers the level, and forgets it when an amount is set by hand', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'risk-')), 'choices.json');
+    const first = new Settings(file);
+    expect(first.get()).toMatchObject({ risk: 'balanced', leverage: 3, tradeMode: 'paper', dailyReport: false });
+    first.setRisk('calm');
+    const second = new Settings(file);
+    expect(second.get()).toMatchObject({ risk: 'calm', positionSizePct: 0.05, leverage: 2, maxPortionPct: 0.2 });
+    second.setLeverage(4);
+    const third = new Settings(file).get();
+    expect(third).toMatchObject({ leverage: 4, positionSizePct: 0.05 });
+    expect(third.risk).toBeUndefined();
+  });
+
+  it('makes something usable of whatever an older version has left behind', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'risk-')), 'choices.json');
+    fs.writeFileSync(file, JSON.stringify({ tradeMode: 'other', tradingMarkets: ['BTC', 'BTC', 7, ''], leverage: 99, cyclePeriodMinutes: null, positionSizePct: 'x', exchange: 'hyperliquid' }));
+    expect(new Settings(file).get()).toEqual({
+      tradeMode: 'paper', tradingMarkets: ['BTC'], positionSizePct: 0.1, maxPortionPct: 0.3, leverage: 10, cyclePeriodMinutes: 5, language: 'en', dailyReport: false,
+    });
+    fs.writeFileSync(file, 'broken');
+    expect(new Settings(file).get().risk).toBe('balanced');
+    // One trade is never larger than everything together.
+    const settings = new Settings(file);
+    settings.setMaxPortion(0.2);
+    settings.setSize(0.5);
+    expect(settings.get()).toMatchObject({ maxPortionPct: 0.2, positionSizePct: 0.2 });
   });
 });

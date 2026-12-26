@@ -14,7 +14,7 @@ import type { Fit, ModelFit } from './fit.ts';
 import type { Scoreboard } from './scoreboard.ts';
 import type { Answer, Question } from './team.ts';
 import { learnFromRecord, passed, train, type Training } from './training.ts';
-import { MEMBERS, type Member } from './types.ts';
+import { ANALYSTS, type Member } from './types.ts';
 
 const log = createLogger({ phase: 'school' });
 
@@ -26,6 +26,8 @@ const LEAST_CHECKS = 200;
 /** So many judged views are needed before notes are changed because of them, or judged themselves. */
 const ENOUGH_VIEWS = 40;
 const WEEK = 7 * DAY;
+/** Who decides comes first: with real money nothing is opened before these two have passed. */
+const ORDER: readonly Member[] = ['meta_agent', 'skeptics', ...ANALYSTS, 'independent_risk_auditor'];
 
 export type Lesson = 'exam' | 'record' | 'back';
 
@@ -82,7 +84,7 @@ export class School {
 
   private async teach(now: number): Promise<void> {
     const { fit } = this.training;
-    for (const member of MEMBERS) {
+    for (const member of ORDER) {
       const lesson = lessonFor(member, fit.of(member), this.scoreboard, now);
       if (!lesson) continue;
       this.now = { member, at: Date.now() };

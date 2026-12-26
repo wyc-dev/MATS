@@ -289,8 +289,12 @@ export class Books {
     return false;
   }
 
-  forgetPractice(): void {
+  /** The practice account begins anew: its first money, no trades. */
+  startOver(): void {
+    this.practice.clear();
     this.practiceClosed.length = 0;
+    this.balance = this.start;
+    this.clearLosses();
   }
 
   /** Older versions can read this too. */

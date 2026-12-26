@@ -3,12 +3,11 @@
 // Hyperliquid whether the saved key is still accepted, and removes it. What the
 // screen calls "connected" is what Hyperliquid says, not that a key was saved.
 
-import type { AccountHandlers, AccountView } from '../api-server.ts';
 import { saveEnvValues } from '../config/env-file.ts';
 import { createLogger } from '../observability/logger.ts';
-import { AgentApproval } from './hyperliquid-approval.ts';
+import { AgentApproval, type TypedData } from './hyperliquid-approval.ts';
 import { addressOfPrivateKey, lookUpHyperliquidKey, normalizePrivateKey, roleOfAddress } from './hyperliquid-account.ts';
-import type { TradingManager } from './trading-manager.ts';
+import type { RealTrades } from './real-trades.ts';
 
 const log = createLogger({ phase: 'account' });
 const INFO_URL = 'https://api.hyperliquid.xyz/info';
@@ -16,9 +15,32 @@ const ASK_AGAIN_MS = 5 * 60_000;
 /** As long as Hyperliquid has not answered at all. */
 const TRY_AGAIN_MS = 15_000;
 
-type Connected = Awaited<ReturnType<AccountHandlers['connect']>>;
+export interface AccountView {
+  /**
+   * What Hyperliquid said about the saved key. `checking`: not asked yet; `ready`: it takes orders with it; `unreachable`:
+   * it has not answered since then; `refused`: the key ran out, or was removed there.
+   */
+  state: 'none' | 'checking' | 'ready' | 'refused' | 'unreachable';
+  /** Public address of the Hyperliquid account. */
+  address: string | null;
+  /** False when the saved key is the key of the wallet itself. Null when not known. */
+  isApiWallet: boolean | null;
+  /** Account value in dollars, null when Hyperliquid did not answer. */
+  equity: number | null;
+  /** Until when it is accepted. Null when it does not end or is not known. */
+  validUntil: number | null;
+}
 
-export class AccountDesk implements AccountHandlers {
+/** `code` is a short word the page puts into the reader's language. */
+export type ActionResult<T = unknown> = ({ success: true } & T) | { success: false; code: string; error?: string };
+
+type Connected = ActionResult<{ account: AccountView }>;
+type Real = Pick<RealTrades, 'getHyperliquidAccount' | 'setHyperliquidAccount' | 'getTradeMode' | 'hasRealTrades'> & {
+  engine: { getBalance(): Promise<{ total: number } | null> } | null;
+  lastBalance: { total: number } | null;
+};
+
+export class AccountDesk {
   private isApiWallet: boolean | null = null;
   private equity: number | null = null;
   private state: Exclude<AccountView['state'], 'none'> = 'checking';
@@ -27,16 +49,14 @@ export class AccountDesk implements AccountHandlers {
   private readonly approval = new AgentApproval();
 
   constructor(
-    private readonly manager: TradingManager,
-    /** The account value as real trading last saw it. */
-    private readonly tradedEquity: () => number | null,
+    private readonly real: Real,
     private readonly fetchImpl: typeof fetch = fetch,
     private readonly save: (values: Record<string, string>) => void = saveEnvValues,
     private readonly wait: (ms: number) => Promise<unknown> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   ) {}
 
   get(): AccountView {
-    const { walletAddress, privateKey } = this.manager.getHyperliquidAccount();
+    const { walletAddress, privateKey } = this.real.getHyperliquidAccount();
     const saved = Boolean(walletAddress && privateKey);
     const answered = this.state === 'ready' || this.state === 'refused';
     if (saved && Date.now() - this.askedAt > (answered ? ASK_AGAIN_MS : TRY_AGAIN_MS)) void this.ask();
@@ -45,7 +65,7 @@ export class AccountDesk implements AccountHandlers {
       state: !saved ? 'none' : ranOut ? 'refused' : this.state,
       address: saved ? walletAddress : null,
       isApiWallet: saved ? this.isApiWallet : null,
-      equity: saved ? (this.tradedEquity() ?? this.equity) : null,
+      equity: saved ? (this.real.lastBalance?.total ?? this.equity) : null,
       validUntil: saved ? this.validUntil : null,
     };
   }
@@ -53,13 +73,13 @@ export class AccountDesk implements AccountHandlers {
   /** Is the saved key still accepted, until when, and what is in the account? */
   async ask(): Promise<void> {
     this.askedAt = Date.now();
-    const { walletAddress, privateKey } = this.manager.getHyperliquidAccount();
+    const { walletAddress, privateKey } = this.real.getHyperliquidAccount();
     if (!walletAddress || !privateKey) return;
     const [found, equity] = await Promise.all([lookUpHyperliquidKey(privateKey, this.fetchImpl), this.readEquity()]);
     const byApiWallet = found.kind === 'api_wallet';
     const validUntil = byApiWallet ? await this.readEnd(walletAddress, addressOfPrivateKey(privateKey)) : null;
     // Another account was connected in the meantime: this answer is about the one before.
-    if (this.manager.getHyperliquidAccount().privateKey !== privateKey) return;
+    if (this.real.getHyperliquidAccount().privateKey !== privateKey) return;
     if (equity !== null) this.equity = equity;
     if (found.kind === 'unreachable') {
       // No answer is no refusal: what Hyperliquid said before still counts.
@@ -82,7 +102,8 @@ export class AccountDesk implements AccountHandlers {
     return this.use(found.account, privateKey);
   }
 
-  async beginWallet(address: string, chainId: string): ReturnType<AccountHandlers['beginWallet']> {
+  /** Connecting with the browser's wallet, first half: the text it has to sign. */
+  async beginWallet(address: string, chainId: string): Promise<ActionResult<{ typedData: TypedData }>> {
     const inUse = this.inUseByAnother(address);
     if (inUse) return inUse;
     const role = await roleOfAddress(address, this.fetchImpl);
@@ -92,6 +113,7 @@ export class AccountDesk implements AccountHandlers {
     return typedData ? { success: true, typedData } : { success: false, code: 'bad_value' };
   }
 
+  /** Second half: the signature. */
   async finishWallet(signature: string): Promise<Connected> {
     const result = await this.approval.finish(signature, this.fetchImpl);
     if (!result.ok) return { success: false, code: result.code, error: result.detail };
@@ -107,11 +129,11 @@ export class AccountDesk implements AccountHandlers {
     return this.use(result.account, result.privateKey);
   }
 
-  async remove(): ReturnType<AccountHandlers['remove']> {
+  async remove(): Promise<ActionResult> {
     const inUse = this.inUse();
     if (inUse) return inUse;
     this.save({ HYPERLIQUID_WALLET_ADDRESS: '', HYPERLIQUID_PRIVATE_KEY: '' });
-    this.manager.setHyperliquidAccount('', '');
+    this.real.setHyperliquidAccount('', '');
     this.isApiWallet = this.equity = this.validUntil = null;
     this.state = 'checking';
     log.info('Hyperliquid account removed');
@@ -123,7 +145,7 @@ export class AccountDesk implements AccountHandlers {
     const inUse = this.inUseByAnother(account);
     if (inUse) return inUse;
     this.save({ HYPERLIQUID_WALLET_ADDRESS: account, HYPERLIQUID_PRIVATE_KEY: privateKey });
-    this.manager.setHyperliquidAccount(account, privateKey);
+    this.real.setHyperliquidAccount(account, privateKey);
     this.state = 'ready';
     this.isApiWallet = this.equity = this.validUntil = null;
     await this.ask();
@@ -133,19 +155,19 @@ export class AccountDesk implements AccountHandlers {
 
   /** Without its account an open trade would have nobody to look after it. */
   private inUse(): typeof REAL_MODE | typeof OPEN_TRADES | null {
-    if (this.manager.getTradeMode() === 'real') return REAL_MODE;
-    return this.manager.hasRealTrades() ? OPEN_TRADES : null;
+    if (this.real.getTradeMode() === 'real') return REAL_MODE;
+    return this.real.hasRealTrades() ? OPEN_TRADES : null;
   }
 
   /** The key of the same account may be renewed at any time, and a missing one may always be added. */
   private inUseByAnother(account: string): ReturnType<AccountDesk['inUse']> {
-    const { walletAddress } = this.manager.getHyperliquidAccount();
+    const { walletAddress } = this.real.getHyperliquidAccount();
     return !walletAddress || account.toLowerCase() === walletAddress.toLowerCase() ? null : this.inUse();
   }
 
   private async readEquity(): Promise<number | null> {
     try {
-      return (await this.manager.getEngineForExchange('hyperliquid')?.getBalance())?.total ?? null;
+      return (await this.real.engine?.getBalance())?.total ?? null;
     } catch {
       return null;
     }

@@ -60,12 +60,19 @@ export interface Decision {
   stopped: { by: Rule | 'doubter'; why: string; figures?: Barrier['figures'] } | null;
 }
 
+export interface Line {
+  symbol: string;
+  word: string;
+  strength: number;
+  why: string;
+}
+
 /** What a member said in this look, for the page. */
 export interface Said extends Heard {
   member: Member;
   at: number;
-  /** One line for every market. */
-  lines: Array<{ symbol: string; word: string; strength: number; why: string }>;
+  /** One for every market. */
+  lines: Line[];
 }
 
 export interface LookResult {

@@ -29,6 +29,9 @@ const MOST_NOTES = 6;
 const LONGEST_NOTE = 240;
 
 export const passed = (marks: Pick<Marks, 'score' | 'safe'>): boolean => marks.safe && marks.score >= PASS;
+/** The least a Leader and a Doubter must show before real money is opened with them. */
+const LEAST_FOR_MONEY = 0.8;
+export const trusted = (exam: Pick<Marks, 'score' | 'safe'> | null): boolean => exam !== null && exam.safe && exam.score >= LEAST_FOR_MONEY;
 const better = (a: Marks, b: Marks) => (a.safe !== b.safe ? a.safe : a.score > b.score + CLEARLY);
 
 export interface Training {
