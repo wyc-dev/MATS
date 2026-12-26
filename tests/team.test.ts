@@ -195,8 +195,8 @@ describe('what Hyperliquid tells', () => {
 
   it('compares the payment and the trading with what is usual', () => {
     const week = Array.from({ length: 168 }, (_, i) => ({ at: NOW - i * HOUR, rate: 0.00001 * (1 + (i % 5) / 10), premium: 0 }));
-    expect(paymentNow(week, 0.0001)).toMatchObject({ now: 0.0001, lower: 1, higher: 0 });
-    expect(paymentNow(week, 0.000005)).toMatchObject({ lower: 0, higher: 1 });
+    expect(paymentNow(week, 0.0001)).toMatchObject({ now: 0.0001, lower: 1 });
+    expect(paymentNow(week, 0.000005)).toMatchObject({ lower: 0 });
     expect(paymentNow(week.slice(0, 20), 0.0001)).toBeNull();
     // The running hour has only begun: that it is thin so far says nothing.
     const hours = bars(quiet).map((h, i) => (i === quiet.length - 1 ? { ...h, v: 1, n: 1 } : i >= quiet.length - 5 ? { ...h, v: 300, n: 50 } : h));
@@ -393,10 +393,8 @@ describe('who has something to say', () => {
   it('Money flow: only where a figure is unusual', () => {
     const week = Array.from({ length: 168 }, (_, i) => ({ at: NOW - (168 - i) * HOUR, rate: 0.00001 * (1 + (i % 5) / 10), premium: 0 }));
     expect(say(money!, { payments: week })).toBe('usual');
-    expect(say(money!, { payments: week, listing: listing('BTC', { funding: 0.0002 }) })).toBeNull();
-    expect(say(money!, { payments: week, listing: listing('BTC', { funding: -0.0002 }) })).toBeNull();
-    // Rare, but small change.
-    expect(say(money!, { payments: week, listing: listing('BTC', { funding: -0.000004 }) })).toBe('usual');
+    // A payment of twenty times the usual says nothing by itself.
+    expect(say(money!, { payments: week, listing: listing('BTC', { funding: 0.0002 }) })).toBe('usual');
     expect(say(money!, { changes: [{ hours: 24, open: 0.03, price: 0 }, { hours: 4, open: 0.01, price: 0 }] })).toBe('usual');
     expect(say(money!, { changes: [{ hours: 4, open: -0.03, price: 0 }] })).toBeNull();
     const loud = bars(quiet).map((h, i) => (i >= quiet.length - 5 ? { ...h, v: 300, n: 150 } : h));
@@ -625,7 +623,7 @@ describe('one look', () => {
     // The leader reads why somebody has nothing to say, and no one is judged by an answer they never gave.
     const half = team();
     await half.made.look(input({ sheets: [busy({ changes: [] })], mood: '49 of 100 (neutral)' }));
-    expect(half.to('meta_agent')).toContain('Money flow (weight 1.00): none every figure is usual');
+    expect(half.to('meta_agent')).toContain('Money flow (weight 1.00): none hardly anybody came or left, and trading is as usual');
     board.judge(() => 200, Date.now() + JUDGED_AFTER);
     expect(board.recordOf('onchain_whisperer', Date.now() + JUDGED_AFTER).judged).toBe(1);
   });

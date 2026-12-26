@@ -93,7 +93,7 @@ Without a direction every set loses its fees, and version 2 lost them up to seve
 
 ## The rules for opening, compared
 
-Then we asked what the way of the market is worth. 18 Hyperliquid markets, November 2025 to 20 December 2026: at every hour a trade in both directions, closed by the rules of version 3, fees taken off, one trade at a time in each market. Every question was written down before we looked at the answer.
+Then we asked what the way of the market is worth. 18 Hyperliquid markets, November 2025 to 20 December 2026: at every hour a trade in both directions, closed by the rules of version 3, fees taken off, one trade at a time in each market. The hourly payments, about 0.002 % a trade, are left out here. Every question was written down before we looked at the answer.
 
 | A trade is opened | Trades a day in ten markets | Result of a trade |
 |:--|--:|--:|
@@ -109,6 +109,7 @@ Some well-known rules did not hold, and the team does not use them:
 - **"Do not run after a move."** Trades after a strong run in the direction of the market did better than the others, not worse.
 - **"In a sideways market, buy low in the range and sell high."** Going with a price that leaves its range did better.
 - **"Little volume, no trade."** It made no difference.
+- **"Do not join a crowded side."** 1,068 openings on a side that paid the other one far more than usual did about as well as the rest. Going against such a crowd was not clearly better either.
 - **"Do what has worked lately."** How a way of trading had done over 100 days said nothing about its next five days.
 
 ## Why a trade has this size
@@ -117,13 +118,13 @@ With the same prices and the same rules, still without a team, we played one acc
 
 | Level | Value of a trade | Deepest fall, ten markets | Deepest fall, the other eight |
 |:--|--:|--:|--:|
-| Careful | 10 % of the account | −4.7 % | −3.8 % |
-| Balanced | 20 % | −9.2 % | −7.6 % |
-| Bold | 30 % | −13.5 % | −11.2 % |
+| Careful | 10 % of the account | −4.6 % | −3.8 % |
+| Balanced | 20 % | −9.1 % | −7.6 % |
+| Bold | 30 % | −13.4 % | −11.2 % |
 | the most you can set by hand | 50 % | −20 %, where MATS stops itself | −18.0 % |
 
-All three levels ended the time higher than they began it, by 2 to 15 %. That figure flatters, because the rules had been chosen on the same prices, and the hourly payments for holding a trade are not in it.
+All three levels ended the time higher than they began it, by 1 to 14 %, with 1.4 to 1.5 trades a day, and after all fees and hourly payments. The figure still flatters, because the rules had been chosen on the same prices.
 
-One more rule comes from here. Two trades in markets that move together are one bet of double size. Version 3 counts them as one from a likeness of 0.5; with 0.8 the Balanced account fell by 12.6 and 9.1 % instead of 9.2 and 7.6 %.
+One more rule comes from here. Two trades in markets that move together are one bet of double size. Version 3 counts them as one from a likeness of 0.5; with 0.8 the Balanced account fell by 12.6 and 9.2 % instead of 9.1 and 7.6 %.
 
 Prices for the last two parts: Hyperliquid, from the minute candles of [Hydromancer / Reservoir](https://huggingface.co/datasets/Hydromancer/hyperliquid-reservoir), CC BY 4.0. SanDisk split its shares on 20 November 2026; its prices before that day are divided by eight.

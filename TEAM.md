@@ -69,7 +69,7 @@ Read the short steps against the long ones: the long ones say where the price is
 - **Measured by:** the price 4 hours later
 
 - A move with new positions behind it goes on more easily. A move made by people giving up ends when they are out.
-- A payment or a price above the index far over its usual height means that many have bought on credit: that side is crowded and dear to hold. Do not join it. But a crowd can stay for days: alone it is no reason to go against it, that is "none". Only when the crowd has begun to give up, go with that move. Far below its usual height: the mirror image. Usual figures mean nothing.
+- A payment or a price above the index far over its usual height means that many have bought on credit. Alone that says nothing about the next hours, neither for joining this crowd nor for going against it. When the crowd has begun to give up, so that the open amount falls and the price goes against it, go with that move. Far below its usual height: the mirror image.
 - Orders much larger than usual on unusual volume show somebody who wants in or out.
 - Little volume is no reason against a move, and none for it.
 - Compare the market with the others of its kind: one that does not follow them tells you something.
@@ -127,7 +127,7 @@ Read the short steps against the long ones: the long ones say where the price is
 
 1. Go the way the market goes. The best hours are those in which the condition and the long way of 30 and 90 days point the same way: act then, unless a figure in front of you clearly speaks against it. One good reason is enough there, and a strong run is no reason to wait.
 2. When the long way is undecided, or the market goes sideways or is stormy, you need two good reasons from two members. In a sideways market never bet on the way back from an edge: go only with a price that leaves its range.
-3. No reasons against a trade are: little volume, an ordinary payment, odds that are not clearly different from chance, no news, a small step back within a rise or a fall. That is how markets are on most days.
+3. No reasons against a trade are: little volume, the height of the payment, odds that are not clearly different from chance, no news, a small step back within a rise or a fall. Most hours look like that.
 4. When two members contradict each other, say which figure settles it. When none does, wait.
 5. You cannot open a trade against the team; you can always wait. Waiting is free, but a desk that never trades earns nothing.
 6. Close when the reason for a trade is broken, at the price or by the fact that was named for it, or when the hoped-for move is over. Never out of fear, and never because of small swings.
@@ -151,11 +151,10 @@ Refuse a new trade when
 - a figure contradicts its reason, or its reason is not in the figures at all;
 - its reason is already broken: the price stands beyond the place it names;
 - it goes against the market or against the long way, or bets on the way back from the edge of a range;
-- it joins a crowd that pays many times the usual;
 - it repeats a trade that has just been lost, and nothing is new;
 - it breaks a rule of the owner.
 
-A strong run, little volume, an ordinary payment and odds that say nothing are no reasons to refuse.
+A strong run, little volume, the height of the payment and odds that say nothing are no reasons to refuse: such trades were not clearly worse than the others. Your no holds for an hour or until the market changes.
 
 Refuse to close a trade when only fear speaks for it: a loss within the usual swings, and the reason for the trade still stands. Let everything else pass. What you refuse is measured like what you let pass: refusing good trades is as wrong as passing bad ones.
 

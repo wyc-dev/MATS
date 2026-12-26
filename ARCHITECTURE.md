@@ -75,7 +75,7 @@ One look covers all chosen markets together, up to ten. It takes seven questions
 | | Is not asked about a market |
 |:--|:--|
 | Price trend | that goes sideways and stands in the middle of its day, not in the outer 15 % |
-| Money flow | whose payments, open amount, volume and size of orders are all usual |
+| Money flow | whose open amount, volume and size of orders are all usual. An unusual hourly payment alone brings no question: over 13 months it told nothing reliable about the next hours |
 | Odds and mood | where nothing differs clearly from chance, MATS has fewer than five trades of its own, and, for crypto, there is neither great fear nor great greed |
 | News | without a headline of the last 24 hours |
 | Risk check | whose trade is less than an hour old, unless the market has turned: the stop and the closing rules look after it |

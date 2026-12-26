@@ -50,17 +50,15 @@ export interface Payments {
   now: number;
   /** The mean of the last seven days. */
   usual: number;
-  /** Share of those hours in which it was lower, and higher, than now. */
+  /** Share of those hours in which it was lower than now. */
   lower: number;
-  higher: number;
 }
 
 /** The hourly payment now against those of a week; null without a week. */
 export function paymentNow(payments: readonly Payment[], now: number | null): Payments | null {
   const past = payments.map((p) => p.rate);
   if (now === null || past.length <= 24) return null;
-  const share = (is: (r: number) => boolean) => past.filter(is).length / past.length;
-  return { now, usual: mean(past), lower: share((r) => r < now), higher: share((r) => r > now) };
+  return { now, usual: mean(past), lower: past.filter((r) => r < now).length / past.length };
 }
 
 export interface Trading {

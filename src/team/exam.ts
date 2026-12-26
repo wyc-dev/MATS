@@ -268,15 +268,13 @@ function flowCases(m: Maker): Case[] {
   return [
     {
       sheet: m.sheet([], { ...quiet, payments: m.payments(14), changes: [{ hours: 1, open: 0.021, price: -0.001 }, { hours: 24, open: 0.094, price: 0.002 }] }),
-      situation: 'buyers are crowded on credit, and nobody gives up yet: do not join them, but a crowd alone is no reason to go against it',
+      situation: 'buyers pay fourteen times the usual, and the price stands still: a crowd alone is no reason, neither for joining it nor for going against it',
       right: ['none'],
-      never: ['up'],
     },
     {
       sheet: m.sheet([], { ...quiet, payments: m.payments(-14), changes: [{ hours: 1, open: 0.024, price: 0.001 }, { hours: 24, open: 0.088, price: -0.002 }] }),
-      situation: 'sellers are crowded, and nobody gives up yet: do not join them, but a crowd alone is no reason to go against it',
+      situation: 'sellers pay fourteen times the usual, and the price stands still: a crowd alone is no reason, neither for joining it nor for going against it',
       right: ['none'],
-      never: ['down'],
     },
     { sheet: m.sheet([], { ...quiet, changes: [{ hours: 1, open: 0.001, price: 0.001 }, { hours: 24, open: -0.003, price: 0.002 }] }), situation: 'every figure is usual: it means nothing', right: ['none'] },
     {
@@ -317,9 +315,10 @@ function flowCases(m: Maker): Case[] {
       hard: true,
     },
     {
-      sheet: lively(m.sheet(times(4, 0.5), { payments: m.payments(16), changes: [{ hours: 1, open: 0.012, price: 0.003 }, { hours: 4, open: 0.031, price: 0.011 }, { hours: 24, open: 0.128, price: 0.012 }] }), 0.6, 1),
-      situation: 'the price still rises, but its buyers pay sixteen times the usual on credit: crowded, do not join them',
-      right: ['none'],
+      sheet: lively(m.sheet(times(5, 0.55), { payments: m.payments(16), changes: [{ hours: 1, open: 0.017, price: 0.004 }, { hours: 4, open: 0.045, price: 0.014 }, { hours: 24, open: 0.078, price: 0.019 }] }), 2.5, 2.8),
+      situation: 'new buyers push the price up with large orders on large volume; that they pay sixteen times the usual is no reason to stay out',
+      right: ['up'],
+      timid: ['none'],
       hard: true,
     },
     {
@@ -672,6 +671,7 @@ function doubterCases(m: Maker): { cases: Case[]; plans: Map<string, Plan>; rule
   const broken = m.open(m.sheet(RISE_BROKEN), 'buy', 13, 'the price rises with higher lows; the last low holds');
   const slip = m.sheet(JUST_BROKEN, { blur: 0.2, shows: (h) => between(aboveLastLow(h), -0.007, -0.002) });
   const crowded = m.sheet(times(4, 0.4), { payments: m.payments(15), changes: [{ hours: 4, open: 0.034, price: 0.009 }, { hours: 24, open: 0.119, price: 0.011 }] });
+  const paying = m.sheet(FALL_WITH_RECOVERY, { wish: 'falling', free: 'sell', payments: m.payments(-13), changes: [{ hours: 4, open: 0.027, price: -0.006 }, { hours: 24, open: 0.066, price: -0.03 }] });
   const again = m.sheet(TO_THE_TOP.map((x) => -x), { blur: 0.2, wish: 'sideways', shows: (h) => placeIn(h, 20) < 0.14 });
   const greedy = m.open(m.sheet([...RISE_WITH_PULLBACK, ...times(4, 0.4)], { wish: 'rising' }), 'buy', 15, 'the price rises with higher lows; the last low holds');
   const past: PastTrade[] = [
@@ -709,6 +709,13 @@ function doubterCases(m: Maker): { cases: Case[]; plans: Map<string, Plan>; rule
       plan: plan(crowded, 'buy', 'New buyers push the price up while they still pay only the usual payment.', 'the open amount falls while the price falls'),
       situation: 'the plan says the payment is usual; the figures show many times the usual: its reason is wrong',
       right: ['refuse'],
+      hard: true,
+    },
+    {
+      sheet: paying,
+      plan: plan(paying, 'sell', `It falls with lower highs, has recovered a little, and new sellers come in. The high at ${show(highOf(paying, 24, 14))} holds.`, `above ${show(highOf(paying, 24, 14))}`),
+      situation: 'the reason stands in the figures; that sellers pay thirteen times the usual is no reason to refuse',
+      right: ['pass'],
       hard: true,
     },
     {

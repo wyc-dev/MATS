@@ -266,7 +266,7 @@ const TEXT = {
   andList: [', ', '、'],
   clear_stands: ['The reason for the trade still stands.', '這筆交易的理由仍然成立。'],
   quiet_middle: ['Sideways, in the middle of the day’s range.', '橫盤，價格在當天區間的中間。'],
-  quiet_usual: ['Its figures are the usual ones here.', '這裡的數字和平常一樣。'],
+  quiet_usual: ['Hardly anybody came or left here.', '這裡進出的人和平常差不多。'],
   quiet_chance: ['What followed hours like this one was only chance.', '過去相似的時刻看不出規律。'],
   quiet_no_news: ['No fresh headline.', '沒有新消息。'],
   fail_signed_out: ['Your AI is no longer signed in.', '你的 AI 已經登出。'],

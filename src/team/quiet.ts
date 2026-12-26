@@ -5,7 +5,7 @@
 // So each analyst reads only the markets in which it has something to say, and
 // in a quiet hour nobody is asked at all.
 
-import { paymentNow, tradingNow } from './flow.ts';
+import { tradingNow } from './flow.ts';
 import { HOUR } from './conditions.ts';
 import type { Sheet } from './sheet.ts';
 import type { Analyst } from './types.ts';
@@ -16,17 +16,13 @@ export type Quiet = 'middle' | 'usual' | 'chance' | 'no_news';
 /** For the Leader and the Doubter. */
 export const QUIET_WORDS: Record<Quiet, string> = {
   middle: 'the price goes sideways in the middle of its day',
-  usual: 'every figure is usual',
+  usual: 'hardly anybody came or left, and trading is as usual',
   chance: 'nothing here is clearly different from chance',
   no_news: 'no fresh headline',
 };
 
 /** The outer parts of a day's range, on both sides. */
 const EDGE = 0.15;
-/** Of the hours of a week. */
-const RARE = 0.95;
-/** Below this an hourly payment is small change, whatever it was before. */
-const SMALL_PAYMENT = 0.00002;
 /** How much must have come or left since so many hours, as a fraction. */
 const COME_OR_LEFT: Record<number, number> = { 1: 0.01, 4: 0.02, 24: 0.05 };
 const LARGE = 2;
@@ -35,13 +31,14 @@ const LARGE_IN_AN_HOUR = 3;
 const OWN_TRADES = 5;
 const FRESH_NEWS_MS = 24 * HOUR;
 
-function unusualFlow({ payments, listing, changes, hours }: Sheet): boolean {
-  const payment = paymentNow(payments, listing.funding);
-  const rare = payment && Math.max(payment.lower, payment.higher) >= RARE && Math.abs(payment.now - payment.usual) >= Math.max(LARGE * Math.abs(payment.usual), SMALL_PAYMENT);
+/**
+ * An unusual payment alone brings no question. Over 13 months, trades that joined the side paying far more than usual
+ * were not clearly worse than the others, and trades against it not clearly better.
+ */
+function unusualFlow({ changes, hours }: Sheet): boolean {
   const trading = tradingNow(hours);
   return Boolean(
-    rare ||
-      changes.some((c) => Math.abs(c.open) >= (COME_OR_LEFT[c.hours] ?? Infinity)) ||
+    changes.some((c) => Math.abs(c.open) >= (COME_OR_LEFT[c.hours] ?? Infinity)) ||
       (trading && (trading.fourHours >= LARGE || trading.lastHour >= LARGE_IN_AN_HOUR || trading.order >= LARGE * trading.usualOrder)),
   );
 }
