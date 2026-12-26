@@ -165,7 +165,7 @@ export class FakeHyperliquid {
           })),
         };
       case 'orderStatus':
-        return this.fills.some((f) => f.oid === question.oid)
+        return this.fills.some((f) => f['oid'] === question.oid)
           ? { status: 'order', order: { order: { oid: question.oid, orderType: this.kinds.get(question.oid!) ?? 'Market' }, status: 'filled' } }
           : { status: 'unknownOid' };
       case 'userFillsByTime':

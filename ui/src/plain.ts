@@ -1,8 +1,11 @@
 // Turns the server's words into sentences on the screen.
 
-import { fullName, ticker } from './format';
+import { nameOf } from '../../src/shared/names.ts';
 import type { I18n, TextKey } from './i18n';
-import type { Barrier, Decision, Figures, MarketView, Member, ProviderState, ProviderStatus, Role, Rule, TradeRecord } from './types';
+import type { Barrier, Decision, Figures, MarketView, Member, ProviderState, ProviderStatus, Role, Rule } from './types';
+
+export { closingWords } from '../../src/shared/closings.ts';
+export { nameOf };
 
 /** A file to double-click on a Mac or on Windows, a command elsewhere. */
 export function howToStart(t: I18n['t']): string {
@@ -25,8 +28,6 @@ export const ROLES: readonly Role[] = [
 export const isMember = (role: Role): role is Member => role !== 'market_agent' && role !== 'terminal_agent';
 /** Their voices are weighed; the others decide or check. */
 export const hasVoice = (role: Role): boolean => ROLES.indexOf(role) >= 1 && ROLES.indexOf(role) <= 4;
-
-export const nameOf = (symbol: string, lang: I18n['lang']): string => fullName(symbol, lang) ?? ticker(symbol);
 
 const FAILURES = ['signed_out', 'quota', 'timeout', 'offline', 'too_long', 'model', 'unreadable'] as const;
 
@@ -107,27 +108,6 @@ export function outcomeOf({ action, stopped, outcome }: Decision, i18n: Pick<I18
 }
 
 // ─── Past trades ───
-
-const CLOSE_REASONS: Array<[RegExp, TextKey]> = [
-  [/^tp_hit$/, 'cr_target'],
-  [/^sl_tp$|stop/, 'cr_stop'],
-  [/^turned$/, 'cr_turn'],
-  [/^spike$/, 'cr_spike'],
-  [/^consensus$/, 'cr_team'],
-  [/^manual$/, 'cr_you'],
-  // Words of earlier versions.
-  [/^consensus_reversal$/, 'cr_mind'],
-  [/reconciliation|exchange_closed/, 'cr_exchange'],
-  [/thesis/, 'cr_reason'],
-  [/reversal|trend_turned/, 'cr_turn'],
-  [/lock/, 'cr_lock'],
-];
-
-export function closeReason({ closeReason: reason, pnl }: Pick<TradeRecord, 'closeReason' | 'pnl'>): TextKey {
-  const key = CLOSE_REASONS.find(([pattern]) => reason && pattern.test(reason))?.[1] ?? 'cr_unknown';
-  // Older records have one word for the stop and the target. With a loss it can only be the stop.
-  return key === 'cr_stop' && pnl > 0 ? 'cr_stop_or_target' : key;
-}
 
 /** Only these closings have a reason that an AI wrote; for the others the badge says it all. */
 export const closedByWords = (reason: string | null | undefined): boolean => reason === 'consensus' || reason === 'thesis_invalidation';

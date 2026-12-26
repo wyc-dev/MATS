@@ -8,6 +8,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import type { Language } from '../config/settings.ts';
 import { createLogger } from '../observability/logger.ts';
+import { closingWords } from '../shared/closings.ts';
+import { nameOf } from '../shared/names.ts';
 import { depositOf } from '../trading/amounts.ts';
 import { REAL_MONEY, type Position, type TradeRecord } from '../trading/types.ts';
 import { atomicWriteFileSafe } from '../utils/concurrency.ts';
@@ -28,7 +30,6 @@ export interface TelegramSettings {
 
 const price = (x: number) => x.toLocaleString('en-US', { maximumFractionDigits: x >= 1000 ? 0 : x >= 1 ? 2 : 6 });
 const pct = (x: number) => `${x >= 0 ? '+' : '−'}${Math.abs(100 * x).toFixed(2)}%`;
-const nameOf = (symbol: string) => symbol.toUpperCase();
 const lasted = (ms: number, zh: boolean) => {
   const minutes = Math.max(1, Math.round(ms / 60_000));
   if (minutes < 120) return zh ? `${minutes} 分鐘` : `${minutes} minutes`;
@@ -40,11 +41,11 @@ export function openedText(t: Position, language: Language): string {
   const lines =
     language === 'zh'
       ? [
-          `MATS 開倉：${t.side === 'buy' ? '買入' : '賣出'} ${nameOf(t.symbol)}，價格 ${price(t.averageEntryPrice)}`,
-          `停損 ${t.stopLossPrice ? price(t.stopLossPrice) : '—'} · 停利 ${t.takeProfitPrice ? price(t.takeProfitPrice) : '—'} · ${t.leverage} 倍 · ${real ? '真錢' : '模擬資金'}`,
+          `MATS 開倉：${t.side === 'buy' ? '看漲' : '看跌'} ${nameOf(t.symbol, 'zh')}，價格 ${price(t.averageEntryPrice)}`,
+          `停損 ${t.stopLossPrice ? price(t.stopLossPrice) : '—'} · 停利 ${t.takeProfitPrice ? price(t.takeProfitPrice) : '—'} · ${t.leverage} 倍 · ${real ? '真錢' : '練習金'}`,
         ]
       : [
-          `MATS opened a trade: ${t.side === 'buy' ? 'bought' : 'sold'} ${nameOf(t.symbol)} at ${price(t.averageEntryPrice)}`,
+          `MATS opened a trade: ${t.side === 'buy' ? 'bought' : 'sold short'} ${nameOf(t.symbol, 'en')} at ${price(t.averageEntryPrice)}`,
           `Stop ${t.stopLossPrice ? price(t.stopLossPrice) : '—'} · target ${t.takeProfitPrice ? price(t.takeProfitPrice) : '—'} · ${t.leverage}× · ${real ? 'real money' : 'practice money'}`,
         ];
   return [...lines, t.entryThesis && `\n${t.entryThesis}`].filter(Boolean).join('\n').slice(0, LONGEST);
@@ -55,13 +56,14 @@ export function closedText(t: TradeRecord, review: string | null, language: Lang
   const real = t.agentId === REAL_MONEY;
   const move = (t.side === 'buy' ? 1 : -1) * (t.exitPrice / t.entryPrice - 1);
   const result = pct(t.pnl / depositOf({ ...t, averageEntryPrice: t.entryPrice }));
+  const why = closingWords(t.closeReason, t.pnl, language);
   const lines = zh
     ? [
-        `MATS 平倉：${nameOf(t.symbol)}（${t.side === 'buy' ? '買入' : '賣出'}）${result}`,
-        `${price(t.entryPrice)} → ${price(t.exitPrice)}（價格 ${pct(move)}，${t.leverage} 倍，已扣費用）· ${lasted(t.closedAt - t.openedAt, true)} · ${real ? '真錢' : '模擬資金'}`,
+        `MATS 平倉：${nameOf(t.symbol, 'zh')}（${t.side === 'buy' ? '看漲' : '看跌'}）${result}，${why}`,
+        `${price(t.entryPrice)} → ${price(t.exitPrice)}（價格 ${pct(move)}，${t.leverage} 倍，已扣費用）· ${lasted(t.closedAt - t.openedAt, true)} · ${real ? '真錢' : '練習金'}`,
       ]
     : [
-        `MATS closed a trade: ${nameOf(t.symbol)} (${t.side === 'buy' ? 'bought' : 'sold'}) ${result}`,
+        `MATS closed a trade: ${nameOf(t.symbol, 'en')} (${t.side === 'buy' ? 'long' : 'short'}) ${result}. ${why}`,
         `${price(t.entryPrice)} → ${price(t.exitPrice)} (price ${pct(move)}, ${t.leverage}×, after fees) · ${lasted(t.closedAt - t.openedAt, false)} · ${real ? 'real money' : 'practice money'}`,
       ];
   const words = review ?? t.entryThesis;

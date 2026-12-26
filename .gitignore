@@ -54,14 +54,8 @@ scripts/loop-engineering-deep.sh
 scripts/*.log
 # v2.0.208: System Engineer feedback log (local-only, records every SE run)
 SYSTEM_ENGINEER_FEEDBACK.md
-# ─── Runtime data (generated state, trade history, backtest results) ───
-data/evolution/
-!data/evolution/.gitkeep
-data/*.backup.json
-# v2.0.138: EXP thesis-experience memory (local-only, contains trade rationales)
-data/exp/
-data/bstocks-x402-count.json
-data/EXP.md
+# ─── What MATS saves: settings, trades, what the team has learned, reports ───
+/data/
 # ─── Temp files ───
 *.tmp
 *.temp
@@ -84,7 +78,6 @@ PNL/
 pitch-deck-private/
 plan-task3-4.md
 investor/Demo.md
-data/evolution/vol-thresholds.json
 # Close gate attack plan (ephemeral — validated then removed)
 PLAN_fix-close-gate-attack.md
 P23-A-B.md
@@ -120,7 +113,6 @@ PLAN_F1-deadweight-realloc.md
 scripts/edge-realloc-experiment/
 PLAN_trade-history-archive.md
 scripts/trade-history-archive/
-data/archive/
 831.md
 PLAN_chase-filter-robustness.md
 PLAN_tri-state-entry-filter.md
@@ -139,4 +131,3 @@ PLAN_*.md
 # 通用 PLAN pattern（任何目錄、任何命名——主神 2026-09-01「唔要有任何 PLAN 外泄」）
 *PLAN*.md
 *plan*.md
-data/sim-cache/

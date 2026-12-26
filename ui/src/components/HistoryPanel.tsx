@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { api } from '../api';
 import { price, usd } from '../format';
 import { useI18n } from '../i18n';
-import { closedByWords, closeReason, nameOf, saysSomething } from '../plain';
+import { closedByWords, closingWords, nameOf, saysSomething } from '../plain';
 import { useApp } from '../state';
 import type { TradeRecord } from '../types';
 import { SideBadge } from './OpenTrades';
@@ -69,7 +69,7 @@ function PastTrade({ trade, onDelete }: { trade: TradeRecord; onDelete: () => vo
             </div>
           </dl>
           <p>
-            <Badge>{t(closeReason(trade))}</Badge>
+            <Badge>{closingWords(trade.closeReason, trade.pnl, lang)}</Badge>
           </p>
           <Words title={t('whyOpened')} text={trade.entryThesis} />
           <Words title={t('whyClosed')} text={exitWords} />

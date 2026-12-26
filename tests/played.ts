@@ -85,7 +85,8 @@ export function playedWorld(now: () => number = Date.now) {
   return { state, script, asked, during, markets: markets as unknown as Markets, sources, askMember };
 }
 
-export const newFolder = () => mkdtempSync(join(tmpdir(), 'mats-played-'));
+/** Like data/evolution: other things, for example the reports, are kept beside it. */
+export const newFolder = () => join(mkdtempSync(join(tmpdir(), 'mats-played-')), 'evolution');
 
 /** The whole program in a new folder, or in one it has worked in before. */
 export async function playedMats(folder = newFolder(), prepare: (outside: Outside) => void = () => undefined) {

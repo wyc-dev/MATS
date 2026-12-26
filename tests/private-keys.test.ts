@@ -85,8 +85,8 @@ describe("the user's keys stay with MATS", () => {
       return { stdout: '{"result":"ok"}', stderr: '' };
     };
     const messages = [{ role: 'user' as const, content: 'hello' }];
-    await new CodexCliProvider(runner).chat({ messages });
-    await new ClaudeCodeCliProvider(runner).chat({ messages });
+    await new CodexCliProvider(runner).chat({ messages, temperature: 0 });
+    await new ClaudeCodeCliProvider(runner).chat({ messages, temperature: 0 });
     expect(asked[0]!.join(' ')).toContain('--sandbox read-only');
     expect(asked[0]!.join(' ')).toContain('-c features.shell_tool=false -c web_search="disabled"');
     expect(asked[1]!.slice(asked[1]!.indexOf('--tools'), asked[1]!.indexOf('--tools') + 3)).toEqual(['--tools', '', '--strict-mcp-config']);

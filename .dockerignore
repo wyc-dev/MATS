@@ -19,3 +19,4 @@ logs/
 .DS_Store
 tests/
 *.md
+!TEAM.md

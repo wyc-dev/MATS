@@ -35,7 +35,10 @@ interface Mark {
   best: number;
 }
 
-export async function readRealResult(account: string, fetchImpl: typeof fetch = fetch): Promise<RealResult | null> {
+type Points = Array<[number, string]>;
+
+/** 'day', 'week', 'month' and 'allTime', each with what the account was worth and what it had won or lost. */
+async function readPortfolio(account: string, fetchImpl: typeof fetch): Promise<Map<string, { accountValueHistory?: Points; pnlHistory?: Points }> | null> {
   try {
     const res = await fetchImpl(INFO_URL, {
       method: 'POST',
@@ -44,13 +47,31 @@ export async function readRealResult(account: string, fetchImpl: typeof fetch = 
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) return null;
-    const windows = new Map((await res.json()) as Array<[string, { pnlHistory?: Array<[number, string]> }]>);
-    const last = (name: string): number => Number(windows.get(name)?.pnlHistory?.at(-1)?.[1] ?? NaN);
-    const result = { day: last('day'), total: last('allTime') };
-    return Number.isFinite(result.day) && Number.isFinite(result.total) ? result : null;
+    return new Map((await res.json()) as Array<[string, { accountValueHistory?: Points; pnlHistory?: Points }]>);
   } catch {
     return null;
   }
+}
+
+export async function readRealResult(account: string, fetchImpl: typeof fetch = fetch): Promise<RealResult | null> {
+  const windows = await readPortfolio(account, fetchImpl);
+  const last = (name: string): number => Number(windows?.get(name)?.pnlHistory?.at(-1)?.[1] ?? NaN);
+  const result = { day: last('day'), total: last('allTime') };
+  return Number.isFinite(result.day) && Number.isFinite(result.total) ? result : null;
+}
+
+/** What the account was worth at a moment, for the daily report; null before its first money. */
+export async function readWorth(account: string, fetchImpl: typeof fetch = fetch): Promise<((at: number) => number | null) | null> {
+  const windows = await readPortfolio(account, fetchImpl);
+  // The short windows are the finest: together they answer for every moment as exactly as Hyperliquid can.
+  const points = [...(windows?.values() ?? [])]
+    .flatMap((w) => w.accountValueHistory ?? [])
+    .map(([at, value]) => ({ at, value: Number(value) }))
+    .filter(({ at, value }) => at > 0 && value > 0)
+    .toSorted((a, b) => a.at - b.at);
+  if (points.length === 0) return null;
+  // An account that was empty at midnight counts from its first money of the day.
+  return (at) => (points.findLast((p) => p.at <= at) ?? points[0]!).value;
 }
 
 export class RealMoneyGuard {

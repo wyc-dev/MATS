@@ -264,6 +264,8 @@ export class Server {
     }
     const said = await handler(asked);
     if (said instanceof Document) {
+      // A document shows itself and nothing else: no program runs in it, nothing is loaded.
+      res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:; frame-ancestors 'none'");
       res.writeHead(200, { 'Content-Type': said.type, ...(said.name && { 'Content-Disposition': `attachment; filename="${said.name}"` }) }).end(said.content);
       return;
     }

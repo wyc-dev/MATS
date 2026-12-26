@@ -12,6 +12,7 @@ import type {
   ProviderId,
   ProvidersReply,
   ProviderStatus,
+  ReportDay,
   Role,
   TelegramSettings,
   TestReply,
@@ -58,7 +59,7 @@ interface Failure {
   message?: string;
 }
 
-async function call<T>(path: string, body?: unknown): Promise<T> {
+async function ask(path: string, body?: unknown): Promise<Response> {
   const headers: Record<string, string> = {};
   const token = readToken();
   if (token) headers['Authorization'] = `Bearer ${token}`;
@@ -78,6 +79,11 @@ async function call<T>(path: string, body?: unknown): Promise<T> {
     window.dispatchEvent(new Event(TOKEN_NEEDED));
     throw new ApiError('token', 'MATS asks for its access token');
   }
+  return res;
+}
+
+async function call<T>(path: string, body?: unknown): Promise<T> {
+  const res = await ask(path, body);
   const reply = (await res.json().catch(() => null)) as (T & Failure) | null;
   // Vite answers 500 without JSON while the MATS server behind it is down.
   if (!reply) throw new ApiError('offline', 'MATS did not answer');
@@ -135,6 +141,15 @@ export const api = {
   setMarkets: (markets: string[]) => post('/markets', { markets }),
   candles: (symbol: string, interval: string) =>
     call<{ candles: Candle[] }>(`/candles?symbol=${encodeURIComponent(symbol)}&interval=${interval}`).then((r) => r.candles),
+
+  reports: () => call<{ days: ReportDay[]; canPrint: boolean }>('/reports'),
+  /** The report of a day as a file of this page: with a token set, a plain link could not open it. */
+  report: async (day: string, as: 'html' | 'pdf', language: Language, look: 'dark' | 'light') => {
+    const res = await ask(`/report?${new URLSearchParams({ day, as, language, look }).toString()}`);
+    if (res.ok) return res.blob();
+    const reply = (await res.json().catch(() => null)) as Failure | null;
+    throw new ApiError(reply?.code ?? 'failed', reply?.error ?? `HTTP ${res.status}`);
+  },
 
   trades: () => call<{ trades: TradeRecord[] }>('/trades').then((r) => r.trades),
   closeTrade: (symbol: string) => post('/trades/close', { symbol }),

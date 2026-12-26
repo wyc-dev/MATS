@@ -2,8 +2,9 @@
 // Plain words only: someone who never traded must understand every line.
 
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import type { Lang } from '../../src/shared/names.ts';
 
-export type Lang = 'en' | 'zh';
+export type { Lang };
 
 const TEXT = {
   // Header
@@ -381,18 +382,6 @@ const TEXT = {
   noLoss: ['No losing trade.', '沒有虧損的交易。'],
   tradesN: ['{n} trades', '{n} 筆'],
   tradesOne: ['1 trade', '1 筆'],
-  cr_stop: ['Stop-loss reached', '觸及停損'],
-  cr_stop_or_target: ['Stop-loss or target reached', '觸及停損或停利'],
-  cr_target: ['Target reached', '達到停利'],
-  cr_team: ['The AI team chose to close', 'AI 團隊決定平倉'],
-  cr_mind: ['The AI team changed its mind', 'AI 團隊改變看法'],
-  cr_you: ['You closed it', '你自己平倉'],
-  cr_exchange: ['Closed at Hyperliquid', '在 Hyperliquid 平倉'],
-  cr_reason: ['The reason for the trade was gone', '開倉的理由不再成立'],
-  cr_lock: ['Profit was secured', '鎖定獲利'],
-  cr_turn: ['The market turned against it', '市場轉向'],
-  cr_spike: ['A sudden run was taken as profit', '急漲急跌時獲利了結'],
-  cr_unknown: ['Reason not recorded', '沒有記錄原因'],
 
   // History
   historyTitle: ['Past trades', '交易紀錄'],
@@ -595,7 +584,16 @@ const TEXT = {
   tgClose: ['When a trade closes', '平倉時通知'],
   tgProfit: ['Only when it closes with a profit', '只在獲利平倉時通知'],
   setReport: ['Daily profit and loss report', '每日損益報告'],
-  setReportText: ['After midnight MATS writes a page about the day before: result, curve and every trade.', '每天午夜之後，MATS 會寫一份前一天的報告：損益、曲線和每筆交易。'],
+  setReportText: [
+    'Soon after midnight MATS saves a report of the day before in the folder data/reports: the result, the curve and every trade, in percent only.',
+    '午夜過後，MATS 會把前一天的報告存進 data/reports 資料夾：損益、曲線和每筆交易，只顯示百分比，不顯示金額。',
+  ],
+  reportsTitle: ['Daily reports', '每日報告'],
+  reportsText: ['Every day as a page to show or to keep. Percent only, no amounts.', '把每一天變成一份可以分享或保存的報告。只有百分比，沒有金額。'],
+  reportsTextOn: ['Saved every night in data/reports. Percent only, no amounts.', '每晚自動存進 data/reports。只有百分比，沒有金額。'],
+  reportCount: ['{n} trades, {won} won', '{n} 筆，{won} 筆獲利'],
+  reportOpen: ['Open', '開啟'],
+  reportSave: ['Save {day} as a PDF', '將 {day} 存成 PDF'],
   setMore: ['More', '更多'],
   setToken: ['MATS access token', 'MATS 存取權杖'],
   setTokenText: ['Only needed when MATS runs on another computer with a token.', '只有當 MATS 在其他電腦上並設有權杖時才需要。'],
@@ -628,7 +626,9 @@ const TEXT = {
   err_real_mode: ['Go back to practice first.', '請先改回練習。'],
   err_open_trades: ['Close the open trades first.', '請先平倉進行中的交易。'],
   err_not_closed: ['Not everything was closed. What is still in the list is open and keeps its stop-loss. Try again.', '沒有全部平倉成功。還在清單裡的交易仍在進行，停損也還在。請再試一次。'],
+  err_cannot_print: ['No browser on this computer could make the PDF. Open the report and print it instead.', '這台電腦沒有瀏覽器可以製作 PDF，請開啟報告後自行列印。'],
   err_not_found: ['It is no longer there.', '已經不存在。'],
+  err_no_report: ['There is no report for this day: nothing is known about what the account was worth when it began.', '這一天沒有報告：不知道當天開始時帳戶有多少錢。'],
   err_no_data: ['Hyperliquid did not answer. Try again in a moment.', 'Hyperliquid 沒有回應，請稍後再試。'],
   err_bad_value: ['This value cannot be saved.', '這個值無法儲存。'],
   footer: ['Trading carries risk. Only use money you can afford to lose.', '交易有風險，請只用虧得起的錢。'],

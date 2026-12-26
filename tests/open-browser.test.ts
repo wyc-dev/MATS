@@ -36,7 +36,7 @@ describe('Browser auto-open helper', () => {
     expect(getBrowserOpenCommand('http://127.0.0.1:3456 ; rm -rf /', 'darwin')).toBeNull();
 
     const unref = vi.fn();
-    const runner = vi.fn(() => ({ unref }) as unknown as ReturnType<typeof import('node:child_process').execFile>);
+    const runner = vi.fn(() => ({ unref })) as unknown as typeof import('node:child_process').execFile;
     expect(openBrowserUrl('http://127.0.0.1:3456', 'darwin', runner)).toBe(true);
     expect(runner).toHaveBeenCalledWith('open', ['http://127.0.0.1:3456'], { windowsHide: true }, expect.any(Function));
     expect(unref).toHaveBeenCalledTimes(1);

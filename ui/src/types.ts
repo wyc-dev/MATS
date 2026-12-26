@@ -283,6 +283,16 @@ export interface AccountView {
   validUntil: number | null;
 }
 
+/** A day with finished trades. */
+export interface ReportDay {
+  /** '2026-12-26' */
+  day: string;
+  trades: number;
+  won: number;
+  /** Share of the account; null when nobody knows what it was worth. */
+  result: number | null;
+}
+
 export interface TelegramSettings {
   /** Masked; empty when there is none. */
   token: string;

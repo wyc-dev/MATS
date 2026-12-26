@@ -115,7 +115,7 @@ describe('the desk', () => {
     state.running = ['BTC'];
     expect(reasons(await desk.look(standing({ open: [trade('BTC', NOW + 60_000)] }), undefined, later(15)))).toEqual({ ETH: 'trade' });
     expect(reasons(await desk.look(standing({ open: [trade('BTC', NOW + 60_000)] }), undefined, later(20)))).toEqual({});
-    state.news = [1, 2, 3].map((i) => ({ title: `headline ${i}`, source: 'x', at: NOW + (20 + i) * 60_000 }) as Headline);
+    state.news = [1, 2, 3].map((i) => ({ title: `headline ${i}`, publisher: 'x', at: NOW + (20 + i) * 60_000 }));
     expect(Object.values(reasons(await desk.look(standing({ open: [trade('BTC', NOW + 60_000)] }), undefined, later(25))))).toEqual(['news', 'news']);
     expect(Object.values(reasons(await desk.look(standing({ open: [trade('BTC', NOW + 60_000)] }), undefined, later(86))))).toEqual(['hour', 'hour']);
   });

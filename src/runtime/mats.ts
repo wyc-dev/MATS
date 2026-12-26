@@ -6,18 +6,20 @@
 //   the orders          src/trading   practice and real money, stops, limits
 //   the data            src/data      Hyperliquid, news
 //   the round           trader.ts     what happens every few minutes
+//   the daily report    src/report    a finished day as a page
 //   the page            routes.ts     what it may ask, live-data.ts what it shows
 
 import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { config } from '../config/index.ts';
-import { Settings, type Language } from '../config/settings.ts';
+import { Settings, type Language, type TradeMode } from '../config/settings.ts';
 import { candleCache } from '../data/candle-cache.ts';
 import { LiveFeed } from '../data/live-feed.ts';
 import { askHyperliquid, markets as everyMarket, type Markets } from '../data/markets.ts';
 import { coinMood, newsAbout, worldNews } from '../data/news.ts';
 import { PLAIN_LANGUAGES } from '../llm/plain-words.ts';
 import { createLogger } from '../observability/logger.ts';
+import { Reports } from '../report/reports.ts';
 import { askAssistant, askMember } from '../team/ask.ts';
 import type { AskAssistant } from '../team/assistant.ts';
 import { Desk, type Sources } from '../team/desk.ts';
@@ -29,9 +31,10 @@ import { School } from '../team/school.ts';
 import type { Answer, Question } from '../team/team.ts';
 import type { Member } from '../team/types.ts';
 import { AccountDesk } from '../trading/account-desk.ts';
+import { depositOf } from '../trading/amounts.ts';
 import { Books } from '../trading/books.ts';
 import { PracticeTrades } from '../trading/practice-trades.ts';
-import { RealMoneyGuard } from '../trading/real-money-guard.ts';
+import { readWorth, RealMoneyGuard } from '../trading/real-money-guard.ts';
 import { RealTrades, type Account } from '../trading/real-trades.ts';
 import { loadBooks, saveBooks } from '../trading/saved-books.ts';
 import type { Position, TradeRecord } from '../trading/types.ts';
@@ -89,6 +92,7 @@ export class Mats {
   readonly school: School;
   readonly rules: OwnerRules;
   readonly reviews: Reviews;
+  readonly reports: Reports;
   readonly telegram: Telegram;
   readonly feed: LiveFeed;
   readonly trader: Trader;
@@ -131,6 +135,12 @@ export class Mats {
     });
     this.trades = new Trades(this.books, this.real, new PracticeTrades(this.books, choices), (symbol) => this.feed.priceOf(symbol));
 
+    this.reports = new Reports(join(dirname(folder), 'reports'), {
+      choices,
+      closed: (mode) => this.books.closedTrades(mode),
+      open: (mode) => this.books.openTrades(mode),
+      worthAt: (mode) => this.worthAt(mode),
+    });
     const language = () => this.languageName(choices().language);
     this.reviews = new Reviews(this.books, outside.askAssistant, language, () => this.changed());
     this.school = new School(outside.askMember, this.desk.fit, this.desk.scoreboard, () => this.trader.free(), tell);
@@ -156,11 +166,13 @@ export class Mats {
     this.feed.start();
     this.feed.watch(this.trades.running().map((t) => this.markets.officialName(t.symbol)));
     this.trader.start();
+    this.reports.start();
   }
 
   /** An order on its way still gets its answer and its stop. */
   async stop(): Promise<void> {
     this.trader.stop();
+    this.reports.stop();
     this.feed.stop();
     if (this.afterFill) clearTimeout(this.afterFill);
     await this.real.betweenOrders(() => undefined);
@@ -192,6 +204,20 @@ export class Mats {
     const payments = this.desk.history.payments(this.markets.officialName(trade.symbol));
     const rate = payments.filter((p) => p.at > trade.openedAt && p.at <= until).reduce((sum, p) => sum + p.rate, 0);
     return (trade.side === 'buy' ? 1 : -1) * rate * trade.quantity * trade.averageEntryPrice;
+  }
+
+  /** What the account was worth at a moment. For practice money the books know it exactly. */
+  private async worthAt(mode: TradeMode): Promise<(at: number) => number | null> {
+    const { walletAddress } = this.real.getHyperliquidAccount();
+    const told = mode === 'real' && walletAddress ? await readWorth(walletAddress) : null;
+    if (told) return told;
+    const { balance } = this.books.account();
+    const now = mode === 'real' ? (this.real.lastBalance?.total ?? 0) : balance + this.books.openTrades('paper').reduce((sum, t) => sum + depositOf(t) + (t.entryFee ?? 0), 0);
+    const closed = this.books.closedTrades(mode);
+    return (at) => {
+      const then = now - closed.filter((t) => t.closedAt >= at).reduce((sum, t) => sum + t.pnl, 0);
+      return then > 0 ? then : null;
+    };
   }
 
   private closed(trade: TradeRecord): void {

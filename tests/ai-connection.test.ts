@@ -542,7 +542,7 @@ describe('a short cut in the connection', () => {
     stderr: 'error: Eligibility check failed: Post "https://example.invalid/v1:load": EOF',
   });
   const ask = (runner: CliExecRunner) =>
-    new AntigravityCliProvider(runner).chat({ messages: [{ role: 'user', content: 'hi' }], responseFormat: 'text' });
+    new AntigravityCliProvider(runner).chat({ messages: [{ role: 'user', content: 'hi' }], temperature: 0, responseFormat: 'text' });
 
   it('is asked once more', async () => {
     let calls = 0;

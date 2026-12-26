@@ -9,6 +9,7 @@ import { HistoryPanel } from './components/HistoryPanel';
 import { MarketPanel } from './components/MarketPanel';
 import { MoneyPanel } from './components/MoneyPanel';
 import { OpenTrades } from './components/OpenTrades';
+import { ReportsPanel } from './components/ReportsPanel';
 import { ResultsPanel } from './components/ResultsPanel';
 import { RiskPanel } from './components/RiskPanel';
 import { OffDialog, SettingsDialog, TokenDialog } from './components/SettingsDialog';
@@ -51,6 +52,7 @@ function Desktop() {
           <DecisionPanel />
           <TellAI />
           <ResultsPanel />
+          <ReportsPanel />
           <HistoryPanel />
         </div>
       </div>
@@ -81,6 +83,7 @@ function Phone({ tab, onTab }: { tab: Tab; onTab: (tab: Tab) => void }) {
     results: (
       <>
         <ResultsPanel />
+        <ReportsPanel />
         <HistoryPanel />
         <AdvancedPanel />
       </>

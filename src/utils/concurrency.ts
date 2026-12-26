@@ -247,7 +247,7 @@ let atomicWriteSeq = 0;
 
 export function atomicWriteFileSafe(
   filePath: string,
-  data: string,
+  data: string | Uint8Array,
   options?: { mode?: number },
 ): void {
   const dir = path.dirname(filePath);

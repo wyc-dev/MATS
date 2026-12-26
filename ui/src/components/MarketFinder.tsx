@@ -2,7 +2,8 @@
 
 import { Plus, Search } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { fullName, matches, price, sameMarket, ticker, usd } from '../format';
+import { fullName, nameOf, ticker } from '../../../src/shared/names.ts';
+import { matches, price, sameMarket, usd } from '../format';
 import { useI18n } from '../i18n';
 import { useApp } from '../state';
 import type { Category, Market } from '../types';
@@ -93,7 +94,7 @@ export function MarketFinder({ onAdded }: { onAdded?: (symbol: string) => void }
       <ul className="markets">
         {found.slice(0, rows).map((m) => {
           const has = chosen.some((symbol) => sameMarket(symbol, m.symbol));
-          const name = fullName(m.symbol, lang) ?? ticker(m.symbol);
+          const name = nameOf(m.symbol, lang);
           return (
             <li key={m.symbol} className="market">
               <span className="market-what">

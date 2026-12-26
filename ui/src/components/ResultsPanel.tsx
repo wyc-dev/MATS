@@ -1,6 +1,6 @@
 import { sameMarket } from '../format';
 import { useI18n } from '../i18n';
-import { closeReason, nameOf } from '../plain';
+import { closingWords, nameOf } from '../plain';
 import { useApp } from '../state';
 import type { TradeRecord } from '../types';
 import { Change, Empty, Panel, Stat } from './ui';
@@ -89,7 +89,7 @@ export function ResultsPanel() {
         <p className="muted">{t('noLoss')}</p>
       ) : (
         <div className="loss-groups">
-          <Losses title={t('byReason')} trades={lost} nameOf={(trade) => t(closeReason(trade))} />
+          <Losses title={t('byReason')} trades={lost} nameOf={(trade) => closingWords(trade.closeReason, trade.pnl, lang)} />
           <Losses title={t('byMarket')} trades={lost} nameOf={marketName} />
         </div>
       )}

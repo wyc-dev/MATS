@@ -182,6 +182,7 @@ describe('concurrency primitives and race-condition fixes', () => {
       Array.from({ length: 6 }, () =>
         provider.chat({
           model: 'gemini-helium-medium',
+          temperature: 0,
           responseFormat: 'json',
           messages: [{ role: 'user', content: 'ping' }],
         }),

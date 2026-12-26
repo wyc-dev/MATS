@@ -9,7 +9,9 @@ import { getActiveProvider } from '../llm/index.ts';
 import { MAX_NOTE_CHARS, MAX_NOTES, PlainWords } from '../llm/plain-words.ts';
 import { handleProviderRoute } from '../llm/provider-routes.ts';
 import { maskSecret } from '../llm/provider-store.ts';
-import { Refusal, type Routes, type ServerParts } from '../server.ts';
+import { findBrowser } from '../report/print.ts';
+import type { ReportKind } from '../report/reports.ts';
+import { Document, Refusal, type Routes, type ServerParts } from '../server.ts';
 import { takeWords } from '../team/assistant.ts';
 import { allAssignments, assign, modelFor, release } from '../team/models.ts';
 import { MEMBERS, type Member } from '../team/types.ts';
@@ -21,6 +23,8 @@ type Fields = Record<string, unknown>;
 
 /** The owner often chooses several markets one after the other. */
 const LOOK_AFTER_CHOICE_MS = 3_000;
+
+const REPORT_KINDS: Record<ReportKind, string> = { html: 'text/html; charset=utf-8', pdf: 'application/pdf', png: 'image/png' };
 
 const bad = (what: string) => new Refusal('bad_value', what);
 
@@ -59,11 +63,14 @@ const CHOICES: Record<string, (mats: Mats, value: unknown) => void> = {
     trader.restartClock();
   },
   language: ({ settings }, value) => settings.setLanguage(oneOf(value, ['en', 'zh'])),
-  dailyReport: ({ settings }, value) => settings.setDailyReport(yesOrNo(value)),
+  dailyReport: ({ settings, reports }, value) => {
+    settings.setDailyReport(yesOrNo(value));
+    void reports.catchUp();
+  },
 };
 
 export function routesOf(mats: Mats, turnOff: () => void): Pick<ServerParts, 'routes' | 'others'> {
-  const { settings, run, books, real, trades, trader, guard, account, markets, desk, rules, school, telegram, tell } = mats;
+  const { settings, run, books, real, trades, trader, guard, account, markets, desk, rules, school, telegram, reports, tell } = mats;
   const plainWords = new PlainWords((request) => getActiveProvider().chat(request));
   let lookLater: NodeJS.Timeout | undefined;
 
@@ -163,6 +170,18 @@ export function routesOf(mats: Mats, turnOff: () => void): Pick<ServerParts, 'ro
       books.startOver();
       desk.startOver();
       mats.changed();
+    },
+
+    // ─── The daily reports ───
+    'GET /api/reports': async () => ({ days: await reports.days(), canPrint: findBrowser() !== null }),
+    'GET /api/report': async ({ query }) => {
+      const kind = oneOf(query.get('as') ?? 'html', Object.keys(REPORT_KINDS) as ReportKind[]);
+      const report = await reports.of(query.get('day') ?? '');
+      if (!report) throw new Refusal('no_report', 'Nothing is known about this day', 404);
+      const language = oneOf(query.get('language') ?? settings.get().language, ['en', 'zh']);
+      const file = await reports.file(report, kind, language, oneOf(query.get('look') ?? 'dark', ['dark', 'light']));
+      if (file === null) throw new Refusal('cannot_print', 'No browser on this computer could print it', 501);
+      return new Document(REPORT_KINDS[kind], file, kind === 'html' ? undefined : reports.nameOf(report, kind));
     },
 
     // ─── The owner's rules ───

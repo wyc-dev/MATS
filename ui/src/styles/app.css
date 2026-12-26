@@ -1508,6 +1508,29 @@ input[type='range']::-moz-range-thumb {
   }
 }
 
+/* The days: date, result, report. */
+.days {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.days li {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding-block: 0.625rem;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.days li:last-child {
+  border-bottom: 0;
+}
+
+.days li > div {
+  flex: 1;
+  min-width: 0;
+}
+
 /* What somebody said: the market, the word, the reason. */
 .lines-said {
   display: grid;
