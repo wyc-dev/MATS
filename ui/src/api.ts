@@ -1,9 +1,9 @@
 // Everything the screen asks the MATS server.
 
+import type { Lang } from '../../src/shared/languages.ts';
 import type {
   AccountView,
   Candle,
-  Language,
   LiveData,
   LoginState,
   Market,
@@ -134,7 +134,7 @@ export const api = {
   removeAccount: () => post('/account/remove'),
   setMode: (mode: TradeMode) => post('/trade-mode', { mode }),
 
-  start: (language: Language) => post('/start', { language }),
+  start: (language: Lang) => post('/start', { language }),
   pause: () => post('/pause'),
   lookNow: () => post('/look'),
   turnOff: () => post('/shutdown'),
@@ -148,7 +148,7 @@ export const api = {
 
   reports: () => call<{ days: ReportDay[]; canPrint: boolean }>('/reports'),
   /** The report of a day as a file of this page: with a token set, a plain link could not open it. */
-  report: async (day: string, as: 'html' | 'pdf', language: Language, look: 'dark' | 'light') => {
+  report: async (day: string, as: 'html' | 'pdf', language: Lang, look: 'dark' | 'light') => {
     const res = await ask(`/report?${new URLSearchParams({ day, as, language, look }).toString()}`);
     if (res.ok) return res.blob();
     const reply = (await res.json().catch(() => null)) as Failure | null;
@@ -163,7 +163,7 @@ export const api = {
   tellAi: (words: string) => post<{ reply: string }>('/rules', { words }).then((r) => r.reply),
   removeRule: (text: string) => post('/rules/remove', { text }),
   /** The notes in everyday words, in the same order. One question to the AI for all of them. */
-  plainWords: (notes: string[], language: Language) => post<{ notes: string[] }>('/plain-words', { notes, language }).then((r) => r.notes),
+  plainWords: (notes: string[], language: Lang) => post<{ notes: string[] }>('/plain-words', { notes, language }).then((r) => r.notes),
 
   telegram: () => call<TelegramSettings>('/telegram'),
   saveTelegram: (change: Partial<TelegramSettings>) => post<TelegramSettings>('/telegram', change),

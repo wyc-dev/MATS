@@ -2,14 +2,8 @@
 // The agents write for each other: English, full of trading terms. The
 // dashboard is read by people who may never have traded.
 
+import { LANGUAGES, type Lang } from '../shared/languages.ts';
 import type { LLMProvider } from './provider.ts';
-
-export const PLAIN_LANGUAGES = {
-  en: 'English',
-  zh: 'Traditional Chinese as written in Taiwan',
-} as const;
-
-type PlainLanguage = keyof typeof PLAIN_LANGUAGES;
 
 export const MAX_NOTES = 20;
 export const MAX_NOTE_CHARS = 6_000;
@@ -40,13 +34,13 @@ export class PlainWords {
 
   constructor(private readonly ask: LLMProvider['chat']) {}
 
-  async explain(notes: readonly string[], language: PlainLanguage, model: string): Promise<string[]> {
+  async explain(notes: readonly string[], language: Lang, model: string): Promise<string[]> {
     const key = (note: string) => `${language}\n${note}`;
     const fresh = [...new Set(notes)].filter((note) => !this.known.has(key(note)));
     if (fresh.length > 0) {
       const answer = this.ask({
         messages: [
-          { role: 'system', content: instructions(PLAIN_LANGUAGES[language]) },
+          { role: 'system', content: instructions(LANGUAGES[language].forAi) },
           { role: 'user', content: JSON.stringify({ notes: fresh }) },
         ],
         temperature: 0.2,

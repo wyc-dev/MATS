@@ -61,7 +61,7 @@ export function chartOf(report: DayReport, words: Words, { name, width, height, 
   const hours = (name === 'wide' ? [0, 6, 12, 18, 24] : [0, 12, 24])
     .map((h) => {
       const at = from + ((midnight - from) * h) / 24;
-      return `<text class="tick" x="${n(x(at))}" y="${n(height - text * 0.3)}" text-anchor="${h === 0 ? 'start' : h === 24 ? 'end' : 'middle'}">${h === 24 ? '24:00' : time(at)}</text>`;
+      return `<text class="tick" x="${n(x(at))}" y="${n(height - text * 0.3)}" text-anchor="${h === 0 ? 'start' : h === 24 ? 'end' : 'middle'}">${h === 24 ? time(at).replace(/^00/, '24') : time(at)}</text>`;
     })
     .join('');
 
@@ -81,7 +81,7 @@ export function chartOf(report: DayReport, words: Words, { name, width, height, 
     return tooClose ? '' : `<text class="mark" x="${n(Math.min(Math.max(spot.x, left + half), right - half))}" y="${n(spot.y)}" text-anchor="middle">${change(total)}</text>`;
   };
 
-  const said = t('curveText', { from: time(from), highest: change(highest), lowest: change(lowest), result: change(result) });
+  const said = t('rep_curveText', { from: time(from), highest: change(highest), lowest: change(lowest), result: change(result) });
   return `<svg class="chart ${name} ${result < 0 ? 'down' : 'up'}" viewBox="0 0 ${width} ${height}" font-size="${text}" role="img" aria-label="${said}">
 ${grid}${hours}
 <path class="area" d="${path}V${n(zero)}Z"/><path class="line" d="${path}"/>${dots}

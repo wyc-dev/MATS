@@ -14,15 +14,15 @@ import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from '../config/index.ts';
-import { Settings, type Language, type TradeMode } from '../config/settings.ts';
+import { Settings, type TradeMode } from '../config/settings.ts';
 import { candleCache } from '../data/candle-cache.ts';
 import { LiveFeed } from '../data/live-feed.ts';
 import { askHyperliquid, markets as everyMarket, type Markets } from '../data/markets.ts';
 import { coinMood, newsAbout, worldNews } from '../data/news.ts';
 import { getLLMRouter } from '../llm/index.ts';
-import { PLAIN_LANGUAGES } from '../llm/plain-words.ts';
 import { createLogger } from '../observability/logger.ts';
 import { Reports } from '../report/reports.ts';
+import { LANGUAGES } from '../shared/languages.ts';
 import { askAssistant, askAuthor, askMember } from '../team/ask.ts';
 import type { AskAssistant } from '../team/assistant.ts';
 import { Desk, type Sources } from '../team/desk.ts';
@@ -176,7 +176,7 @@ export class Mats {
       open: (mode) => this.books.openTrades(mode),
       worthAt: (mode) => this.worthAt(mode),
     });
-    const language = () => this.languageName(choices().language);
+    const language = () => LANGUAGES[choices().language].forAi;
     this.reviews = new Reviews(this.books, outside.askAssistant, language, () => this.changed());
     const free = () => this.trader.free();
     this.school = new School(outside.askMember, this.desk.fit, this.desk.scoreboard, free, tell);
@@ -232,11 +232,6 @@ export class Mats {
 
   view(): LiveData {
     return liveData(this);
-  }
-
-  /** As it is told to an AI. */
-  languageName(language: Language): string {
-    return PLAIN_LANGUAGES[language];
   }
 
   /** The books have changed. */

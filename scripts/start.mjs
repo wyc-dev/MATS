@@ -12,6 +12,7 @@ import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, re
 import { dirname, join } from 'node:path';
 import { becomeClone } from './clone.mjs';
 import { addressOfMats, changeUpgrades, followsMats, git, isMats, port, ROOT, say, stop } from './common.mjs';
+import { t } from './words.mjs';
 
 const UI = join(ROOT, 'ui');
 const LOG = join(ROOT, 'logs', 'mats.log');
@@ -35,7 +36,7 @@ function npm(...args) {
 }
 
 /** Installs a folder's packages, but only when its list of packages changed. */
-function install(folder, what) {
+function install(folder, text) {
   const wanted = createHash('sha256')
     .update(readFileSync(join(folder, 'package.json')))
     .update(readFileSync(join(folder, 'package-lock.json')))
@@ -43,11 +44,11 @@ function install(folder, what) {
   const mark = join(folder, 'node_modules', '.mats-installed');
   if (existsSync(mark) && readFileSync(mark, 'utf-8') === wanted) return;
 
-  say(`  Installing ${what} … (the first time this takes a minute or two)`);
+  say(`  ${t(text)}`);
   const done = npm('--prefix', folder, 'install', '--include=dev', '--no-save', '--no-audit', '--no-fund');
   if (done.status !== 0) {
     say(done.stderr || done.error?.message || '');
-    stop(`${what} could not be installed. Is this computer online? Then start MATS again.`);
+    stop(t('win_notInstalled'));
   }
   writeFileSync(mark, wanted);
 }
@@ -60,7 +61,7 @@ function sources() {
     if (info?.isDirectory()) for (const inside of readdirSync(join(UI, name)).sort()) read(join(name, inside));
     else if (info) all.update(`${name} ${info.size} ${info.mtimeMs}\n`);
   };
-  for (const name of ['src', 'public', 'index.html', 'package.json', 'vite.config.ts']) read(name);
+  for (const name of ['src', 'public', 'index.html', 'package.json', 'vite.config.ts', join('..', 'src', 'shared'), join('..', 'src', 'words')]) read(name);
   return all.digest('hex');
 }
 
@@ -70,12 +71,12 @@ function buildDashboard() {
   const now = sources();
   if (existsSync(mark) && readFileSync(mark, 'utf-8') === now) return;
 
-  say('  Building the dashboard …');
+  say(`  ${t('win_building')}`);
   const done = spawnSync(process.execPath, [join(UI, 'node_modules', 'vite', 'bin', 'vite.js'), 'build'], { cwd: UI, encoding: 'utf-8' });
   if (done.status === 0) return writeFileSync(mark, now);
   say(done.stderr || done.error?.message || '');
-  if (!existsSync(join(UI, 'dist', 'index.html'))) stop('The dashboard could not be built. The lines above say why.');
-  say('  The dashboard could not be built, so you see the one from before.');
+  if (!existsSync(join(UI, 'dist', 'index.html'))) stop(t('win_notBuilt'));
+  say(`  ${t('win_oldPage')}`);
 }
 
 function openBrowser(address) {
@@ -115,7 +116,7 @@ function logFile() {
 function lookForUpdate() {
   if (!followsMats()) return;
   execFile('git', ['fetch', '--quiet'], { cwd: ROOT, timeout: 30_000 }, (err) => {
-    if (!err && Number(git('rev-list', '--count', 'HEAD..@{upstream}')) > 0) say('  A newer MATS is out. To get it: stop MATS, type "npm run update", and start it again.\n');
+    if (!err && Number(git('rev-list', '--count', 'HEAD..@{upstream}')) > 0) say(`  ${t('win_newer')}\n`);
   });
 }
 
@@ -141,7 +142,7 @@ async function run(address) {
   // Ctrl+C reaches MATS by itself; this program only waits until it has saved everything.
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(signal, () => {
-      if (!stopping) say('\n  Saving and stopping …');
+      if (!stopping) say(`\n  ${t('win_stopping')}`);
       stopping = true;
       if (signal === 'SIGTERM') child?.kill(signal);
     });
@@ -165,52 +166,52 @@ async function run(address) {
     if (first) {
       while (code === undefined && !(await isMats(address))) await Promise.race([pause(500), ended]);
       if (code === undefined) {
-        say(`\n  MATS is running.\n`);
-        say(`  Dashboard   ${address}  (opens by itself)`);
-        say('  To stop     press Ctrl+C here, or use the power button in the dashboard');
-        say(`  Details     ${LOG}\n`);
-        say('  Keep this window open. MATS works only while this computer is awake.\n');
+        say(`\n  ${t('win_running')}\n`);
+        say(`  ${t('win_address', { address })}`);
+        say(`  ${t('win_stop')}`);
+        say(`  ${t('win_details', { file: LOG })}\n`);
+        say(`  ${t('win_keep')}\n`);
         lookForUpdate();
       }
     }
     await ended;
 
-    if (code === TURNED_OFF || stopping) return say('  MATS is off.\n');
+    if (code === TURNED_OFF || stopping) return say(`  ${t('win_off')}\n`);
     if (code === PORT_TAKEN) {
-      stop(`Another program already uses port ${port()}.`, 'Close it, or write API_PORT=3457 into the file .env, and start MATS again.');
+      stop(t('win_port', { port: port() }), t('win_portHow'));
     }
-    if (code === BAD_SETTING) stop('The file .env has a mistake. Correct it, or delete the line, and start MATS again:', ...log.lastLines(4));
+    if (code === BAD_SETTING) stop(t('win_badSetting'), ...log.lastLines(4));
     if (code === AGAIN) {
-      say('  MATS starts again.');
+      say(`  ${t('win_again')}`);
       continue;
     }
     quick = Date.now() - began < 30_000 ? quick + 1 : 0;
     if (quick === 2 && takeBackUpgrade()) {
-      say('  An upgrade MATS had made itself kept it from starting. It has been taken back.');
+      say(`  ${t('win_takenBack')}`);
       quick = 0;
       continue;
     }
-    if (quick >= 3) stop('MATS cannot start. These are its last words:', ...log.lastLines(8), '', `Everything it wrote: ${LOG}`);
-    say('  MATS stopped by surprise. It starts again in 5 seconds …');
+    if (quick >= 3) stop(t('win_cannot'), ...log.lastLines(8), '', t('win_everything', { file: LOG }));
+    say(`  ${t('win_surprise')}`);
     await pause(5_000);
   }
 }
 
 if (Number(process.versions.node.split('.')[0]) < NODE_NEEDED) {
-  stop(`MATS needs Node.js ${NODE_NEEDED} or newer; this computer has ${process.versions.node}.`, 'Get it from https://nodejs.org and start MATS again.');
+  stop(t('win_node', { needed: NODE_NEEDED, have: process.versions.node }), t('win_nodeHow'));
 }
 becomeClone();
-install(ROOT, 'MATS');
-install(UI, 'the dashboard');
+install(ROOT, 'win_installMats');
+install(UI, 'win_installPage');
 
 if (!process.argv.includes('--prepare')) {
   const address = addressOfMats();
   if (await isMats(address)) {
-    say(`\n  MATS is already running: ${address}\n`);
+    say(`\n  ${t('win_already', { address })}\n`);
     openBrowser(address);
   } else {
     buildDashboard();
-    say('  Starting MATS …');
+    say(`  ${t('win_starting')}`);
     await run(address);
   }
 }

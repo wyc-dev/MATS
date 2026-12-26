@@ -1,0 +1,337 @@
+/* The starry sky, the lens round the mouse and the sight in its middle, as on mats.trading. src/sky moves them.
+   The lens colours the grey page under it: light words turn mint by night, dark words turn deep green by day. */
+
+:root {
+  --pool: radial-gradient(closest-side, #000 74%, rgb(0 0 0 / 0.82) 82%, rgb(0 0 0 / 0.34) 92%, transparent);
+  --lens-blend: multiply;
+  --lens-ink: radial-gradient(circle at 44% 40%, #e6fff6 0, #a5efd9 46%, #4fcfae 100%);
+  --glint: rgb(255 255 255 / 0.85);
+  --ring: 150 245 218;
+  --lit-edge: #fff;
+  --lit-shade: 0 0 1px rgb(150 245 218 / 0.35), 0 6px 20px -8px rgb(104 215 187 / 0.5);
+  --flow-a: #fff;
+  --flow-b: #b4ecdd;
+  --sight: #68d7bb;
+  --star: rgb(244 244 244);
+  --star-strength: 0.95;
+  --net: #c4c4c4;
+  --net-line: 0.065 0.08 0.16;
+}
+
+:root[data-theme='light'] {
+  --lens-blend: screen;
+  --lens-ink: radial-gradient(circle at 44% 40%, #00352b 0, #034739 46%, #055846 100%);
+  --glint: rgb(38 201 160 / 0.2);
+  --ring: 20 184 146;
+  --lit-edge: #2fd0a5;
+  --lit-shade: 0 1px 2px rgb(64 214 174 / 0.28), 0 7px 16px -5px rgb(94 226 190 / 0.6);
+  --flow-a: #000;
+  --flow-b: #0b3a30;
+  --sight: #0a9f87;
+  --star: rgb(17 17 17);
+  --star-strength: 0.6;
+  --net: #3c3c3c;
+  --net-line: 0.055 0.07 0.16;
+}
+
+/* A box above the page cuts its own copy of the lens off at its edges. This wrapper must not become a layer of its own
+   (no z-index, no transform), or the colour would find nothing under it to blend with. */
+.lens {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.lens-page {
+  display: contents;
+}
+
+.lens-filters {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+
+.lens-stars {
+  position: absolute;
+  z-index: -12;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.lens-net,
+.lens-lift,
+.lens-ink,
+.lens-ring {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: calc(var(--lens-r) * 2);
+  height: calc(var(--lens-r) * 2);
+  border-radius: 50%;
+  will-change: transform;
+}
+
+.lens-page > * {
+  position: fixed;
+  pointer-events: none;
+}
+
+:root:not([data-lens]) :is(.lens-net, .lens-lift, .lens-ink, .lens-ring) {
+  display: none;
+}
+
+/* Light has no hard edge: from three quarters of the way out it thins into the page. */
+.lens-net,
+.lens-lift,
+.lens-ink {
+  -webkit-mask-image: var(--pool);
+  mask-image: var(--pool);
+}
+
+/* Its ground hides the stars: inside the lens is the net, outside it the sky. */
+.lens-net {
+  z-index: -10;
+  background: var(--background);
+}
+
+.dialog .lens-net {
+  background: none;
+  opacity: 0.5;
+}
+
+.lens-ink {
+  z-index: 80;
+  overflow: hidden;
+  background: var(--lens-ink);
+  mix-blend-mode: var(--lens-blend);
+}
+
+/* A reflection, as on the dial of a watch. The blend leaves it on the letters only. */
+.lens-glint {
+  position: absolute;
+  inset: 0;
+  background: conic-gradient(
+    from 20deg,
+    transparent 0deg,
+    var(--glint) 24deg,
+    transparent 52deg 118deg,
+    var(--glint) 132deg,
+    transparent 150deg 196deg,
+    var(--glint) 218deg,
+    transparent 246deg 300deg,
+    var(--glint) 312deg,
+    transparent 328deg
+  );
+}
+
+/* More contrast first, then the colour: every dark box becomes black by night, every light one white by day. A browser
+   that takes no SVG filter here (Safari) also drops a filter on a layer that blends, so there it has a layer of its own.
+   Written out twice: older versions of Safari take no variable in the prefixed property. */
+.lens-lift {
+  z-index: 79;
+  -webkit-backdrop-filter: contrast(1.27) brightness(1.35);
+  backdrop-filter: contrast(1.27) brightness(1.35);
+}
+
+:root[data-theme='light'] .lens-lift {
+  -webkit-backdrop-filter: brightness(0.8) contrast(2);
+  backdrop-filter: brightness(0.8) contrast(2);
+}
+
+:root[data-lift] .lens-lift {
+  backdrop-filter: url('#lift-dark');
+}
+
+:root[data-lift][data-theme='light'] .lens-lift {
+  backdrop-filter: url('#lift-light');
+}
+
+:root[data-lift] .lens-ink {
+  backdrop-filter: contrast(1.27) brightness(1.35);
+}
+
+:root[data-lift][data-theme='light'] .lens-ink {
+  backdrop-filter: brightness(0.8) contrast(2);
+}
+
+/* The ring: a breath of green, a hairline of light that goes round one way, and fine marks that go round the other. */
+.lens-ring {
+  z-index: 81;
+  background: radial-gradient(closest-side, transparent 62%, rgb(var(--ring) / 0.1) 84%, transparent);
+}
+
+.lens-hair,
+.lens-marks {
+  position: absolute;
+  inset: 9%;
+  will-change: transform;
+}
+
+.lens-marks {
+  inset: calc(9% + 5px);
+}
+
+.lens-hair::before,
+.lens-marks::before {
+  --w: 1.5px;
+
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(
+    rgb(var(--ring) / 0.12) 0deg,
+    rgb(var(--ring) / 0.95) 50deg,
+    rgb(var(--ring) / 0.12) 110deg 190deg,
+    rgb(var(--ring) / 0.7) 235deg,
+    rgb(var(--ring) / 0.12) 290deg
+  );
+  content: '';
+  -webkit-mask: radial-gradient(closest-side, transparent calc(100% - var(--w)), #000 calc(100% - var(--w) + 0.5px));
+  mask: radial-gradient(closest-side, transparent calc(100% - var(--w)), #000 calc(100% - var(--w) + 0.5px));
+}
+
+.lens-marks::before {
+  --w: 5px;
+
+  background: repeating-conic-gradient(from -0.2deg, rgb(var(--ring) / 0.42) 0 0.4deg, transparent 0.4deg 5deg);
+}
+
+/* Up, down and the signal lights stand above the lens and keep their own colour. For this no box around them may be a
+   layer of its own: no filter, no transform, no z-index between them and the page (or the window) they stand in. */
+.up,
+.down,
+.light,
+.track,
+.losses-bar {
+  position: relative;
+  z-index: 82;
+}
+
+.chart-marks,
+.note::before,
+.notice::before {
+  z-index: 82;
+}
+
+/* A box the lens touches: its edge catches the light, and it throws a soft green shadow. Each light is a picture as large
+   as the lens. Where it lies is written on the box (lens.ts) as the place of a background and of a mask, which the box
+   itself does not have, and its light inherits it. Not as a variable: Safari then gives every box the place of the first. */
+:is(.panel, .tile, .provider, .wallet, .chosen, .button-primary) {
+  position: relative;
+}
+
+[data-lit]:not(.button-primary)::before {
+  position: absolute;
+  inset: -1px;
+  padding: 1px;
+  border-radius: inherit;
+  background: radial-gradient(circle calc(var(--lens-r) * 0.95), var(--lit-edge), transparent) no-repeat;
+  background-position: inherit;
+  background-size: calc(var(--lens-r) * 2) calc(var(--lens-r) * 2);
+  content: '';
+  pointer-events: none;
+  -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+
+.panel[data-lit]::after {
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  box-shadow: var(--lit-shade);
+  content: '';
+  pointer-events: none;
+  /* Not cut off at the box, or there would be no shadow left. */
+  mask: radial-gradient(circle calc(var(--lens-r) * 0.92), #000 40%, transparent) no-repeat no-clip;
+  mask-position: inherit;
+  mask-size: calc(var(--lens-r) * 2) calc(var(--lens-r) * 2);
+}
+
+/* The main button flows from one green to the other while the lens is on it. */
+.button-primary {
+  isolation: isolate;
+}
+
+.button-primary[data-lit]:enabled::before {
+  position: absolute;
+  z-index: -1;
+  inset: -1px;
+  border-radius: inherit;
+  background: linear-gradient(105deg, var(--flow-a), var(--flow-b), var(--flow-a), var(--flow-b), var(--flow-a)) 0 50% / 300% 100%;
+  content: '';
+  animation: flow 2.6s linear infinite;
+  mask: radial-gradient(circle var(--lens-r), #000 74%, transparent) no-repeat;
+  mask-position: inherit;
+  mask-size: calc(var(--lens-r) * 2) calc(var(--lens-r) * 2);
+}
+
+@keyframes flow {
+  to {
+    background-position: 100% 50%;
+  }
+}
+
+/* The sight. It lies above every window, and the computer's own cursor stays away while it is there. */
+.sight {
+  position: fixed;
+  inset: -16px auto auto -16px;
+  overflow: visible;
+  width: 32px;
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--sight);
+  filter: drop-shadow(0 0 1px var(--background)) drop-shadow(0 0 3px rgb(69 199 168 / 0.55));
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+
+.sight::before {
+  position: absolute;
+  inset: calc(50% - 1.3px);
+  border-radius: 50%;
+  background: currentColor;
+  content: '';
+}
+
+.sight svg {
+  display: block;
+  rotate: var(--turn);
+  fill: none;
+  stroke: currentColor;
+  transition: scale 0.12s ease-out;
+}
+
+.sight[data-pressed] svg {
+  scale: 0.72;
+}
+
+.sight[data-away] {
+  opacity: 0;
+}
+
+:root[data-sight],
+:root[data-sight] * {
+  cursor: none !important;
+}
+
+:root[data-sight] :is(textarea, input:not([type='checkbox'], [type='range'])) {
+  cursor: text !important;
+}
+
+:root:not([data-sight]) .sight {
+  display: none;
+}
+
+@media (forced-colors: active) {
+  .lens > *,
+  .sight {
+    display: none;
+  }
+}

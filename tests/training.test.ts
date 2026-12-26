@@ -76,14 +76,45 @@ describe('figures', () => {
   const question = 'price 59,234.5 | $420k to buy | +0.0019%, 98% of those hours | $50.0m | -5.67% | 3.4 usual hours | 1.29bn';
 
   it('may be written in another way', () => {
-    for (const told of ['$420 thousand', '$420,000', '59234', '59.2k', '-5.7%', '5.67 %', '50 million', '42萬', '12.9億']) {
-      expect(realFigures(told, question), told).toEqual({ named: 1, real: 1, invented: [] });
-    }
+    const ways = [
+      '$420 thousand', '$420,000', '$420K', '$50M', '$1.29B', '59234', '59.2k', '-5.7%', '5.67 %', '50 million', '42萬', '12.9億',
+      '5千万', '1.29十亿', '５９，２３４', '42만 달러', '5천만', '12.9억', '59.234,5', '59.234', '5,67 %', '0,0019%', '3,4 giờ', '420 nghìn', '50 triệu', '1,29 tỷ',
+      '420 ribu', '50 juta', '1,29 miliar', '4.2 แสน', '50 ล้าน', '1.29 พันล้าน', '420 mil', '1.290 millones', '1,29 mil millones', '50 milhões', '1,29 bilhão',
+    ];
+    for (const told of ways) expect(realFigures(told, question), told).toEqual({ named: 1, real: 1, invented: [] });
+    expect(realFigures('市值 $2.1T', '$2.1tn').real).toBe(1);
+    expect(realFigures('precio 59,845', 'price 59.845').real).toBe(1);
+  });
+
+  it.each([
+    // The word behind a number belongs to the rest of the sentence.
+    ['59,234.5 十分接近阻力，買盤 $420k 十分異常', 2],
+    ['현재가 59,234.5 조정 구간, 59,234.5 조금 아래, 59,234.5 만들고', 3],
+    ['ราคา 59,234.5 ร้อยละ 98 ของชั่วโมงเหล่านี้', 2],
+    ['Con precio 59,234.5 mi lectura es alcista', 1],
+    ['相差 3.4 百分點', 1],
+    // One number in two parts.
+    ['建玉は12億9000万ドル', 2],
+    ['현재가 5만 9,234달러, 미결제약정 12억 9천만 달러', 4],
+    ['1 tỷ 290 triệu đô la', 2],
+    // The comma of a sentence, and a list without spaces.
+    ['跌到 59,234，98% 的時間', 2],
+    ['59234.5,3.4', 2],
+    ['$1.29B; US$ 50 mi', 2],
+  ])('are found in the middle of a sentence: %s', (told, named) => {
+    expect(realFigures(told, question)).toEqual({ named, real: named, invented: [] });
+  });
+
+  it('that count something say nothing about a market', () => {
+    expect(['about 3 hours and 2 reasons', 'a bounce on the 5m', 'Có 2 tỷ lệ đáng chú ý'].map((told) => realFigures(told, question).named)).toEqual([0, 0, 0]);
   });
 
   it('that stand nowhere in the question are invented', () => {
     expect(realFigures('it rose 99% to 61,000', question).invented).toEqual([99, 61000]);
-    expect(realFigures('about 3 hours and 2 reasons', question).named).toBe(0);
+    expect(['42 mil', '43만', '420 triệu', '5,8 %', '59.235,1', '$61 million', '5만 9,834달러'].map((told) => realFigures(told, question).real)).toEqual([0, 0, 0, 0, 0, 0, 0]);
+    // Ten thousand, not ten.
+    expect(realFigures('soporte en 10.000', `${question} | steps of 10 minutes`).invented).toEqual([10000]);
+    expect(realFigures('precio 59,844', 'price 59.845').real).toBe(0);
   });
 });
 

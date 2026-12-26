@@ -1,6 +1,8 @@
 // What the MATS server sends. Only the fields this screen uses are listed.
 // tests/page-contract.test.ts holds them against what the server really builds.
 
+import type { Lang } from '../../src/shared/languages.ts';
+
 export type ProviderId = 'antigravity' | 'codex' | 'claude-code' | 'ollama' | 'openai' | 'anthropic' | 'gemini';
 
 export type ProviderState =
@@ -79,7 +81,6 @@ export interface Candle {
 export type TradeMode = 'paper' | 'real';
 export type Risk = 'calm' | 'balanced' | 'bold';
 type Side = 'buy' | 'sell';
-export type Language = 'en' | 'zh';
 
 export interface Position {
   id: string;
@@ -254,7 +255,7 @@ export interface LiveData {
     /** Missing when the amounts were set by hand. */
     risk?: Risk;
     cyclePeriodMinutes: number;
-    language: Language;
+    language: Lang;
     dailyReport: boolean;
     autoUpgrade: boolean;
   };

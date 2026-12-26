@@ -27,7 +27,7 @@ function ChosenRow({ symbol, shown, onShow, onRemove }: { symbol: string; shown:
           {now && <Change value={now.priceChangePercent} unit="pct" />}
         </span>
         {holds ? (
-          <Badge tone="accent">{t('hasTrade')}</Badge>
+          <Badge strong>{t('hasTrade')}</Badge>
         ) : seen ? (
           <Badge>{t(`short_${seen.decision ? shortOf(seen.decision, false) : 'hold'}`)}</Badge>
         ) : (

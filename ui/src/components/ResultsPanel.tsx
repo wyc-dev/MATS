@@ -1,6 +1,6 @@
 import { sameMarket } from '../format';
 import { useI18n } from '../i18n';
-import { closingWords, nameOf } from '../plain';
+import { endOf, nameOf } from '../plain';
 import { useApp } from '../state';
 import type { TradeRecord } from '../types';
 import { Change, Empty, Panel, Stat } from './ui';
@@ -41,7 +41,7 @@ function Losses({ title, trades, nameOf }: { title: string; trades: readonly Tra
         {rows.map(([name, { lost, n }]) => (
           <li key={name}>
             <span>{name}</span>
-            <span className="losses-n muted">{n === 1 ? t('tradesOne') : t('tradesN', { n })}</span>
+            <span className="losses-n muted">{t('tradesN', { n })}</span>
             <Change value={lost} />
             <span className="losses-bar" aria-hidden>
               <span style={{ width: `${worst ? (lost / worst) * 100 : 0}%` }} />
@@ -89,7 +89,7 @@ export function ResultsPanel() {
         <p className="muted">{t('noLoss')}</p>
       ) : (
         <div className="loss-groups">
-          <Losses title={t('byReason')} trades={lost} nameOf={(trade) => closingWords(trade.closeReason, trade.pnl, lang)} />
+          <Losses title={t('byReason')} trades={lost} nameOf={(trade) => t(endOf(trade.closeReason, trade.pnl))} />
           <Losses title={t('byMarket')} trades={lost} nameOf={marketName} />
         </div>
       )}

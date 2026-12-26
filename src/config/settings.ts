@@ -4,6 +4,7 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { createLogger } from '../observability/logger.ts';
+import { savedLanguage, type Lang } from '../shared/languages.ts';
 import { atomicWriteFileSafe } from '../utils/concurrency.ts';
 import { dataPath } from './data-dir.ts';
 
@@ -11,7 +12,6 @@ const log = createLogger({ phase: 'settings' });
 
 export type TradeMode = 'paper' | 'real';
 export type RiskLevel = 'calm' | 'balanced' | 'bold';
-export type Language = 'en' | 'zh';
 
 export interface Choices {
   tradeMode: TradeMode;
@@ -26,7 +26,7 @@ export interface Choices {
   /** Minutes between two looks. */
   cyclePeriodMinutes: number;
   /** The language the owner reads. */
-  language: Language;
+  language: Lang;
   /** Write a report of every day, ready to be shown to others. */
   dailyReport: boolean;
   /** Newer AI models may take over, and MATS may change its own program, when the tests are passed. */
@@ -77,7 +77,7 @@ function readChoices(saved: Record<string, unknown>): Choices {
     ...amounts,
     ...levelOf(saved['risk'], amounts),
     cyclePeriodMinutes: Math.round(between(saved['cyclePeriodMinutes'], 1, 60, FIRST.cyclePeriodMinutes)),
-    language: saved['language'] === 'zh' ? 'zh' : 'en',
+    language: savedLanguage(saved['language']) ?? FIRST.language,
     dailyReport: saved['dailyReport'] === true,
     autoUpgrade: saved['autoUpgrade'] === true,
   };
@@ -137,7 +137,7 @@ export class Settings {
     this.change({ cyclePeriodMinutes });
   }
 
-  setLanguage(language: Language): void {
+  setLanguage(language: Lang): void {
     if (language !== this.choices.language) this.change({ language });
   }
 

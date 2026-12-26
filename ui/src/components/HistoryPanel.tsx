@@ -1,9 +1,10 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useState } from 'react';
+import { LANGUAGES } from '../../../src/shared/languages.ts';
 import { api } from '../api';
 import { price, usd } from '../format';
 import { useI18n } from '../i18n';
-import { closedByWords, closingWords, nameOf, saysSomething } from '../plain';
+import { closedByWords, endOf, nameOf, saysSomething } from '../plain';
 import { useApp } from '../state';
 import type { TradeRecord } from '../types';
 import { SideBadge } from './OpenTrades';
@@ -24,7 +25,7 @@ function Words({ title, text }: { title: string; text: string | undefined }) {
 function PastTrade({ trade, onDelete }: { trade: TradeRecord; onDelete: () => void }) {
   const { t, lang, span } = useI18n();
   const exitWords = closedByWords(trade.closeReason) ? trade.exitThesis : undefined;
-  const time = new Intl.DateTimeFormat(lang === 'zh' ? 'zh-TW' : 'en-GB', {
+  const time = new Intl.DateTimeFormat(LANGUAGES[lang].dates, {
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
@@ -69,7 +70,7 @@ function PastTrade({ trade, onDelete }: { trade: TradeRecord; onDelete: () => vo
             </div>
           </dl>
           <p>
-            <Badge>{closingWords(trade.closeReason, trade.pnl, lang)}</Badge>
+            <Badge>{t(endOf(trade.closeReason, trade.pnl))}</Badge>
           </p>
           <Words title={t('whyOpened')} text={trade.entryThesis} />
           <Words title={t('whyClosed')} text={exitWords} />
@@ -95,7 +96,7 @@ export function HistoryPanel() {
   const pages = Math.ceil(trades.length / PER_PAGE);
   const at = Math.min(page, pages - 1);
   return (
-    <Panel title={t('historyTitle')} aside={<Badge>{trades.length === 1 ? t('tradesOne') : t('tradesN', { n: trades.length })}</Badge>}>
+    <Panel title={t('historyTitle')} aside={<Badge>{t('tradesN', { n: trades.length })}</Badge>}>
       <ul className="pasts">
         {trades.slice(at * PER_PAGE, (at + 1) * PER_PAGE).map((trade) => (
           <PastTrade key={trade.id} trade={trade} onDelete={() => setDeleting(trade)} />

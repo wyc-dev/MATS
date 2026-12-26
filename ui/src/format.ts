@@ -21,7 +21,7 @@ export function usd(n: number): string {
 
 /** $1,235 for amounts that are an estimate anyway */
 export function roundUsd(n: number): string {
-  return n < 10 ? money2.format(n) : money0.format(n);
+  return n < 9.995 ? money2.format(n) : money0.format(n);
 }
 
 /** +$12.30 or −$4.10 */

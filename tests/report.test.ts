@@ -11,6 +11,7 @@ import { COLOURS, pageOf, shortened } from '../src/report/page.ts';
 import { findBrowser, print } from '../src/report/print.ts';
 import { Reports } from '../src/report/reports.ts';
 import { plain, wordsIn } from '../src/report/words.ts';
+import type { Lang } from '../src/shared/languages.ts';
 import { readWorth } from '../src/trading/real-money-guard.ts';
 import type { TradeRecord } from '../src/trading/types.ts';
 
@@ -70,7 +71,7 @@ describe('the figures of a day', () => {
 });
 
 describe('the page', () => {
-  const make = (mode: TradeMode, trades: TradeRecord[], lang: 'en' | 'zh' = 'en') => pageOf(reportOf('2026-12-25', mode, trades, [], 1_000, midnight(27))!, lang, 'dark');
+  const make = (mode: TradeMode, trades: TradeRecord[], lang: Lang = 'en') => pageOf(reportOf('2026-12-25', mode, trades, [], 1_000, midnight(27))!, lang, 'dark');
   /** What a reader sees. */
   const read = (page: string) => page.replace(/<style>[\s\S]*?<\/style>/, '').replace(/<[^>]+>/g, ' ');
 
@@ -84,7 +85,7 @@ describe('the page', () => {
   it('marks practice money on every page and says nothing of the kind about real money', () => {
     const one = [trade(midnight(25) + HOUR, 5)];
     expect(read(make('paper', one)).match(/Practice money/g)).toHaveLength(2);
-    expect(read(make('paper', one, 'zh'))).toContain('練習金');
+    expect(read(make('paper', one, 'zh-TW'))).toContain('練習金');
     expect(read(make('real', one))).not.toMatch(/practice/i);
   });
 
@@ -122,9 +123,11 @@ describe('the page', () => {
 
   it('says numbers and times the way they are read', () => {
     const { change, lasted } = wordsIn('en');
+    // A number and its unit never part at the end of a line.
+    const kept = (text: string) => text.replaceAll('~', '\u00a0');
     expect([change(0.0235), change(-0.004), change(0.00001)]).toEqual(['+2.35%', '−0.40%', '0.00%']);
-    expect([20_000, 48 * 60_000, 3.2 * HOUR, 52 * HOUR].map(lasted)).toEqual(['1 min', '48 min', '3 h 12 min', '2 d 4 h']);
-    expect(wordsIn('zh').lasted(3 * HOUR)).toBe('3 小時');
+    expect([20_000, 48 * 60_000, 3.2 * HOUR, 52 * HOUR].map(lasted)).toEqual(['1~min', '48~min', '3~h 12~min', '2~days 4~h'].map(kept));
+    expect(wordsIn('zh-TW').lasted(3 * HOUR)).toBe(kept('3~小時'));
   });
 
   it('has three to five lines on round figures, and zero among them', () => {

@@ -33,6 +33,8 @@ curl -L https://github.com/wyc-dev/MATS/archive/MATS_Backend.tar.gz | tar xz
 
 The first start takes a minute or two and opens the dashboard in your browser. Then it is three steps: **connect an AI, choose your markets, press Start.** If [Node.js](https://nodejs.org) 22 or newer is missing, a free program, its download page opens first.
 
+**In your language:** English, 繁體中文, 简体中文, 日本語, 한국어, Tiếng Việt, Bahasa Indonesia, ไทย, Español, Português. Choose at the top right.
+
 <p><picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/start-phone-dark.webp">
   <source media="(max-width: 600px)" srcset="docs/images/start-phone-light.webp">
@@ -55,7 +57,7 @@ Next time, double-click `start.command` or `start.bat` in the folder `MATS-MATS_
 - **No question is wasted.** Code does the arithmetic. Your AI is asked only when something has happened and its answer can change something: seven questions a look at most, none in a quiet hour.
 - **You are the owner.** Tell the Assistant "no trades at the weekend" or "never sell gold", and it becomes a rule the whole desk obeys.
 
-One look, with practice money: eight markets, six questions, one trade, and its reason in plain words.
+With practice money: eight markets, one trade, and its reason in plain words. In the seven others the team waits.
 
 <p><picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/app-phone-dark.webp">
@@ -77,7 +79,7 @@ Steps 3 and 4 begin when you switch on **Automatic upgrades**. They can never to
 
 ## A report for every day
 
-Switch on **Daily report** in the settings, and every morning the day before is waiting for you as a PDF, made to be shared: the result after all fees, the line of the day, every trade with its reason and what was learned from it. In percent only, so nobody sees how much you have.
+Switch on **Daily report** in the settings, and every morning the day before is waiting for you as a PDF, in your language and made to be shared: the result after all fees, the line of the day, every trade with its reason and what was learned from it. In percent only, so nobody sees how much you have.
 
 ## Your money stays yours
 

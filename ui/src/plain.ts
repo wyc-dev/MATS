@@ -5,7 +5,7 @@ import { pctChange } from './format';
 import type { I18n, TextKey } from './i18n';
 import type { Barrier, Decision, Figures, LiveData, MarketView, Member, ProviderState, ProviderStatus, Role, Rule } from './types';
 
-export { closingWords } from '../../src/shared/closings.ts';
+export { endOf } from '../../src/shared/closings.ts';
 export { nameOf };
 
 /** A file to double-click on a Mac or on Windows, a command elsewhere. */

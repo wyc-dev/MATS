@@ -2,6 +2,23 @@
 
 All notable changes to MATS are documented in this. See [ARCHITECTURE.md](ARCHITECTURE.md) for full technical details.
 
+## v3.1.0 (2026-12-26): black and white under a starry sky, in ten languages
+
+**The look**
+- Black, white and grey, like mats.trading, by day and by night. A colour now says one of three things: up or down, a signal light, or the lens round the mouse.
+- The starry sky of mats.trading lies behind the page, and its sight and its lens follow the mouse, with a net of triangles that slides inside. All of it rests when nobody is looking. A phone shows the sky only, and whoever has asked the computer for less motion sees it still.
+- The daily report wears the same black, white and grey.
+
+**Ten languages**
+- English, 繁體中文, 简体中文, 日本語, 한국어, Tiếng Việt, Bahasa Indonesia, ไทย, Español and Português, for everything there is to read: the page, the window in which MATS runs, the daily report, the messages to Telegram. The agents write in your language too.
+- Choose at the top right. The first time, MATS takes the language of your browser. What you chose before stays.
+- Every figure an agent names is still compared with what it was shown, whichever way its language writes numbers: `59.234,5`, `5만 9,234` or `1 tỷ 290 triệu`.
+- Markets go by their English or their Chinese names.
+
+**Small things**
+- By day, green is easier to read. On the narrowest phones a market's name has a row to itself.
+- The message about a closed trade tells the price as it went. In 3.0 a fall stood there with a plus when the trade had waited for a fall.
+
 ## v3.0.0 (2026-12-26): nine agents whose work counts, and a desk that improves itself
 
 **The team**

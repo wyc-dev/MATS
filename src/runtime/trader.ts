@@ -15,8 +15,8 @@
 import type { Settings, TradeMode } from '../config/settings.ts';
 import type { LiveFeed } from '../data/live-feed.ts';
 import type { Markets } from '../data/markets.ts';
-import { PLAIN_LANGUAGES } from '../llm/plain-words.ts';
 import { createLogger } from '../observability/logger.ts';
+import { LANGUAGES } from '../shared/languages.ts';
 import { howItEnded } from '../team/assistant.ts';
 import { HOUR } from '../team/conditions.ts';
 import type { Desk, Outcome, Standing } from '../team/desk.ts';
@@ -335,7 +335,7 @@ export class Trader {
       withoutStop: trades.kind === 'real' ? trades.real.marketsWithoutStop().map(named) : [],
       ownerForbids: (symbol, side) => forbiddenByOwner(owners, symbol, side, now)?.text ?? null,
       rules: rulesText(owners),
-      language: PLAIN_LANGUAGES[language],
+      language: LANGUAGES[language].forAi,
       wanted,
       stillWanted,
     };

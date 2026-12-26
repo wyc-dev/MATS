@@ -5,8 +5,9 @@
 
 import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Language, TradeMode } from '../config/settings.ts';
+import type { TradeMode } from '../config/settings.ts';
 import { createLogger } from '../observability/logger.ts';
+import type { Lang } from '../shared/languages.ts';
 import type { Position, TradeRecord } from '../trading/types.ts';
 import { atomicWriteFileSafe } from '../utils/concurrency.ts';
 import { boundsOf, dayOf, daysOf, reportOf, type DayReport } from './day.ts';
@@ -23,7 +24,7 @@ const MOST_MADE_UP = 7;
 const DAYS_LISTED = 90;
 
 interface ReportSources {
-  choices(): { tradeMode: TradeMode; language: Language; dailyReport: boolean };
+  choices(): { tradeMode: TradeMode; language: Lang; dailyReport: boolean };
   closed(mode: TradeMode): readonly TradeRecord[];
   open(mode: TradeMode): readonly Position[];
   /** What the account was worth at a moment, in dollars; null when that is not known. */
@@ -90,7 +91,7 @@ export class Reports {
   }
 
   /** Null when it cannot be printed on this computer. */
-  async file(report: DayReport, kind: ReportKind, language: Language, look: Look): Promise<string | Buffer | null> {
+  async file(report: DayReport, kind: ReportKind, language: Lang, look: Look): Promise<string | Buffer | null> {
     const page = pageOf(report, language, look);
     return kind === 'html' ? page : this.printed(page, kind);
   }

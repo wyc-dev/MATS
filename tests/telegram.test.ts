@@ -19,17 +19,19 @@ const closed: TradeRecord = {
 describe('the words', () => {
   it('say what was opened, with stop and target, and never pass practice money off as real', () => {
     expect(openedText(open, 'en')).toBe('MATS opened a trade: sold short Gold at 3,651\nStop 3,710 · target 3,530 · 3× · practice money\n\nThree falling highs.');
-    expect(openedText(open, 'zh')).toContain('看跌 黃金');
-    expect(openedText(open, 'zh')).toContain('練習金');
+    expect(openedText(open, 'zh-TW')).toContain('看跌 黃金');
+    expect(openedText(open, 'zh-TW')).toContain('練習金');
     expect(openedText({ ...open, agentId: REAL_MONEY }, 'en')).toContain('real money');
   });
 
   it('say what became of it and why it ended', () => {
     expect(closedText(closed, null, 'en')).toBe(
-      'MATS closed a trade: Bitcoin (long) +5.80%. Target reached\n50,000 → 51,000 (price +2.00%, 3×, after fees) · 2.5 hours · real money\n\nThree rising lows.',
+      'MATS closed a trade: Bitcoin (Long) +5.80%. Target reached\n50,000 → 51,000 (price +2.00%, 3×, after fees) · 2\u00a0h 30\u00a0min · real money\n\nThree rising lows.',
     );
-    expect(closedText({ ...closed, closeReason: 'turned', pnl: -1 }, '太早進場。', 'zh')).toContain('比特幣（看漲）−2.00%，市場轉向');
+    expect(closedText({ ...closed, closeReason: 'turned', pnl: -1 }, '太早進場。', 'zh-TW')).toContain('比特幣（看漲）−2.00%，市場轉向');
     expect(closedText(closed, 'The review.', 'en')).toContain('\n\nThe review.');
+    // A price that fell is told as a fall, also when that was what the trade had waited for.
+    expect(closedText({ ...closed, side: 'sell', exitPrice: 49_000 }, null, 'en')).toContain('(Short) +5.80%. Target reached\n50,000 → 49,000 (price −2.00%');
   });
 
   it('fit into one message however long the thoughts are', () => {
@@ -66,7 +68,7 @@ describe('sending', () => {
     telegram.closed(closed, null, 'en');
     telegram.closed(closed, null, 'en');
     await vi.runAllTimersAsync();
-    expect(sent).toEqual(['sendMessage MATS closed a trade: Bitcoin (long) +5.80%. Target reached']);
+    expect(sent).toEqual(['sendMessage MATS closed a trade: Bitcoin (Long) +5.80%. Target reached']);
     telegram.updateSettings({ openEnabled: true, profitOnlyClose: false });
     telegram.opened(open, 'en');
     telegram.closed({ ...closed, id: 'lost', pnl: -1 }, null, 'en');

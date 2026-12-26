@@ -1,6 +1,6 @@
 # MATS 如何運作
 
-**版本 3.0.0** · [English](ARCHITECTURE.md) · [第 3 版移除了什麼、為什麼（英文）](docs/removed-in-3.0.md) · [第 2 版的說明](docs/history/ARCHITECTURE-v2.md)
+**版本 3.1.0** · [English](ARCHITECTURE.md) · [第 3 版移除了什麼、為什麼（英文）](docs/removed-in-3.0.md) · [第 2 版的說明](docs/history/ARCHITECTURE-v2.md)
 
 MATS 是在你自己電腦上執行的一個程式。九位 AI 成員研究你選的市場，一起做決定，在 [Hyperliquid](https://hyperliquid.xyz) 交易永續合約，可以用練習金，也可以用真錢。本文說明程式現在實際怎麼做。下面每一個門檻都寫在旁邊標示的原始碼裡；兩者若有不同，以原始碼為準。
 
@@ -322,18 +322,21 @@ MATS 升級自己需要 `git`。從 GitHub 下載的資料夾，只要電腦有�
 
 ## 13. 頁面與本機伺服器
 
-[`src/server.ts`](src/server.ts)、[`src/runtime/routes.ts`](src/runtime/routes.ts)、[`ui/`](ui/)。React 19 和 Vite 6，英文和繁體中文，深色和淺色，手機和電腦。
+[`src/server.ts`](src/server.ts)、[`src/runtime/routes.ts`](src/runtime/routes.ts)、[`ui/`](ui/)。React 19 和 Vite 6，十種語言，深色和淺色，手機和電腦。
 
 - 開始只有三步：連接 AI、選擇市場、按下開始。先用練習金；真錢是之後才開的開關。
 - 頁面顯示的一切由 `/api/events` 一次送達（[`live-data.ts`](src/runtime/live-data.ts)），所以斷線之後只要一則訊息就能恢復。
 - MATS 只回應這台電腦。其他網頁無法向它查詢任何東西：用自己的網址不行，用指向這台電腦的名稱不行，放在框架裡不行，用索取圖片的方式也不行。要從別的地方使用，請設定 `API_HOST` 和 `MATS_API_TOKEN`；如果前面有自己名稱的代理伺服器，則設定 `CORS_ALLOWED_ORIGINS` 和權杖。沒有權杖就不回答。
 - 需要的話，開倉和平倉時可以傳送 Telegram 訊息。
+- **十種語言**（[`src/words/`](src/words/)、[`languages.ts`](src/shared/languages.ts)）：English、繁體中文、简体中文、日本語、한국어、Tiếng Việt、Bahasa Indonesia、ไทย、Español、Português。每種語言一個檔案，裡面有 MATS 說的每一句話：頁面、執行 MATS 的視窗、每日報告、傳送的訊息。頁面只載入正在使用的語言。成員也會用這種語言回答，但數字必須照原樣寫。某種語言少了一句、漏了一個數字，或有哪一句已經沒有地方在用，[`tests/words.test.ts`](tests/words.test.ts) 都會找出來。市場只有英文和中文名稱（[`names.ts`](src/shared/names.ts)）。
+- **黑、白、灰**，和 mats.trading 一樣（[`tokens.css`](ui/src/styles/tokens.css)）。顏色只表示三件事：漲或跌、信號燈、滑鼠周圍的鏡片。
+- **星空和鏡片**（[`ui/src/sky/`](ui/src/sky/)）：頁面後面是星空，滑鼠周圍是一片鏡片，裡面有緩緩滑動的三角網。一切由同一個時鐘帶動；分頁看不見時，或最後一次使用頁面兩分鐘後，就會停下。手機只顯示星空；電腦設定了減少動態效果的人，看到的是靜止的畫面。
 
 ## 14. 每日報告
 
 [`src/report/`](src/report/)。凡是有交易結束的日子，都可以在頁面打開當天的報告，存成 PDF 或圖片。在設定開啟**每日報告**之後，MATS 會在午夜過後不久自動儲存前一天的報告，放在 `data/reports`。
 
-- 第一頁獨立完整，採用社群貼文的比例；後面幾頁列出每一筆交易、理由和檢討。
+- 第一頁獨立完整，採用社群貼文的比例；後面幾頁列出每一筆交易、理由和檢討。使用你選的語言，外觀和頁面一樣是黑、白、灰。
 - 內容包括成績、當天的曲線、勝負次數、最好和最差的一筆。**已扣除所有手續費和資金費**，以當天開始時帳戶的百分比表示。不寫金額，方便給別人看。練習金會清楚標示。
 - 由這台電腦上的瀏覽器印出（[`print.ts`](src/report/print.ts)），不需要網路上的任何東西。沒有合適的瀏覽器時，會存成網頁。
 
@@ -368,6 +371,7 @@ MATS 不需要設定檔。可以手動設定的項目列在 [`.env.example`](.en
 | [`src/data/`](src/data/) | 市場、價格、新聞 |
 | [`src/llm/`](src/llm/) | 連接 AI 的七種方式 |
 | [`src/report/`](src/report/) | 每日報告 |
+| [`src/words/`](src/words/) | MATS 說的每一句話，每種語言一個檔案 |
 | [`src/config/`](src/config/)、[`src/utils/`](src/utils/)、[`src/shared/`](src/shared/) | 設定、小工具、名稱 |
 | [`ui/`](ui/) | 頁面 |
 | [`scripts/`](scripts/) | `npm start`、`npm run update` |
