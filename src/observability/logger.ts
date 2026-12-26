@@ -5,7 +5,7 @@ import winston from 'winston';
 import { config } from '../config/index.ts';
 
 /** Which part of MATS writes, and about which market. */
-export interface LogContext {
+interface LogContext {
   phase: string;
   symbol?: string;
 }

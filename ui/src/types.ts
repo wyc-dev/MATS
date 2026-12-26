@@ -16,18 +16,12 @@ export type ProviderState =
 
 export interface ProviderStatus {
   id: ProviderId;
-  label: string;
   authKind: 'local' | 'api_key' | 'cli_oauth';
   state: ProviderState;
-  connected: boolean;
   defaultModel: string;
   maskedHint: string | null;
   accountLabel: string | null;
-  loginCommand: string | null;
-  baseUrl?: string;
   detail: string;
-  checkedAt?: number;
-  checkNote?: string;
   helpUrl?: string;
   /** MATS can run the provider's own installer on this computer. */
   canInstall?: boolean;
@@ -41,20 +35,16 @@ export interface ProvidersReply {
 }
 
 export interface LoginState {
-  provider: ProviderId;
   phase: 'installing' | 'starting' | 'waiting' | 'done' | 'failed' | 'cancelled' | 'timed_out';
   step: 'install' | 'sign_in';
   url: string | null;
   acceptsCode: boolean;
   startedAt: number;
-  finishedAt: number | null;
   message: string | null;
 }
 
 export interface TestReply {
   ok: boolean;
-  model: string;
-  asked: boolean;
   latencyMs: number;
   detail: string;
 }
@@ -70,12 +60,10 @@ export type Category = 'crypto' | 'stocks' | 'indices' | 'commodities' | 'fx' | 
 
 export interface Market {
   symbol: string;
-  name: string;
   category: Category;
   keywords: string[];
   price: number;
   priceChangePercent: number;
-  volume24h: number;
   /** Hyperliquid's share of every order in this market. */
   feeRate: number;
 }
@@ -90,7 +78,7 @@ export interface Candle {
 
 export type TradeMode = 'paper' | 'real';
 export type Risk = 'calm' | 'balanced' | 'bold';
-export type Side = 'buy' | 'sell';
+type Side = 'buy' | 'sell';
 export type Language = 'en' | 'zh';
 
 export interface Position {
@@ -143,7 +131,7 @@ export type Role =
 /** The seven who study the markets with an AI. */
 export type Member = Exclude<Role, 'market_agent' | 'terminal_agent'>;
 
-export type Condition = 'rising' | 'falling' | 'sideways' | 'stormy';
+type Condition = 'rising' | 'falling' | 'sideways' | 'stormy';
 
 /** A fixed rule that stops a trade. */
 export type Rule =
@@ -175,7 +163,6 @@ export interface Barrier {
 }
 
 export interface Decision {
-  symbol: string;
   action: Side | 'hold' | 'close';
   /** 0 to 1. */
   strength: number;
@@ -192,7 +179,6 @@ export interface MarketView {
   condition: Condition | null;
   /** Hours. */
   lasting: number;
-  at: number;
   /** Why nothing can be opened, for each side. */
   barriers: Record<Side, Barrier | null>;
   decision: Decision | null;
@@ -225,7 +211,7 @@ export interface Agent {
 }
 
 export type UpgradeState = 'offered' | 'testing' | 'trial' | 'kept' | 'back' | 'refused';
-export type UpgradeWhy = 'exam' | 'inexact' | 'silent' | 'record' | 'owner' | 'crash' | 'update' | 'nothing' | 'unreadable' | 'forbidden' | 'tests' | 'changed' | 'failed';
+type UpgradeWhy = 'exam' | 'inexact' | 'silent' | 'record' | 'owner' | 'crash' | 'update' | 'nothing' | 'unreadable' | 'forbidden' | 'tests' | 'changed' | 'failed';
 
 /** A newer AI model, or a change MATS has made to its own program. */
 export interface Upgrade {

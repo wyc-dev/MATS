@@ -3,7 +3,6 @@
 // even across same-millisecond bursts, NTP clock jumps backward, or restarts.
 
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { atomicWriteFileSafe } from '../utils/concurrency.ts';
 import { dataPath } from '../config/data-dir.ts';
 
@@ -49,11 +48,6 @@ export class MonotonicNonceStore {
     this.lastNonce = nonce;
     this.persist(nonce);
     return nonce;
-  }
-
-  current(): number {
-    this.ensureLoaded();
-    return this.lastNonce;
   }
 }
 

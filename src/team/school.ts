@@ -29,7 +29,7 @@ const WEEK = 7 * DAY;
 /** Who decides comes first: with real money nothing is opened before these two have passed. */
 const ORDER: readonly Member[] = ['meta_agent', 'skeptics', ...ANALYSTS, 'independent_risk_auditor'];
 
-export type Lesson = 'exam' | 'record' | 'back';
+type Lesson = 'exam' | 'record' | 'back';
 
 /** What this member should work on now; null when nothing. */
 export function lessonFor(member: Member, fit: ModelFit, scoreboard: Scoreboard, now: number): Lesson | null {

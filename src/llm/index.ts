@@ -11,22 +11,9 @@ import { CliLoginManager } from './cli-login.ts';
 
 const log = rootLogger;
 
-export { CliLoginManager } from './cli-login.ts';
-export type { LoginSnapshot } from './cli-login.ts';
-export type {
-  LLMProvider,
-  LLMProviderType,
-  LLMRequest,
-  LLMResponse,
-  LLMMessage,
-  ProviderAuthKind,
-  ProviderModelInfo,
-  ProviderStatus,
-  ProviderTelemetry,
-} from './provider.ts';
-export { ALL_PROVIDER_TYPES } from './provider.ts';
-export { LLMRouter, BUILTIN_PROVIDER_DEFAULT_MODELS, parseCompositeModel, formatCompositeModel } from './router.ts';
-export { ProviderConfigStore, providerConfigStore, maskSecret, saveProviderApiKey, isValidProviderType } from './provider-store.ts';
+export type { LLMProviderType } from './provider.ts';
+export { formatCompositeModel } from './router.ts';
+export { isValidProviderType, providerConfigStore } from './provider-store.ts';
 
 let activeRouter: LLMRouter | null = null;
 let loginManager: CliLoginManager | null = null;
@@ -62,10 +49,6 @@ export function getActiveProvider(): LLMProvider {
     throw new Error('LLM provider not initialized. Call initializeLLM() first.');
   }
   return activeRouter;
-}
-
-export function getActiveProviderType(): LLMProviderType {
-  return getLLMRouter().getDefaultProvider();
 }
 
 /**

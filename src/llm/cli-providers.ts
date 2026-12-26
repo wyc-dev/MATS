@@ -26,7 +26,7 @@ import type {
   ProviderStatus,
 } from './provider.ts';
 
-export type CliExecResult = { stdout: string; stderr: string };
+type CliExecResult = { stdout: string; stderr: string };
 export type CliExecRunner = (
   bin: string,
   args: string[],
@@ -35,7 +35,7 @@ export type CliExecRunner = (
 
 const DEFAULT_MAX_BUFFER = 16 * 1024 * 1024;
 
-export function resolveCliMaxConcurrency(): number {
+function resolveCliMaxConcurrency(): number {
   const raw = Number(process.env['MATS_CLI_MAX_CONCURRENCY']);
   if (Number.isFinite(raw) && raw >= 1) {
     return Math.min(8, Math.floor(raw));
@@ -43,15 +43,7 @@ export function resolveCliMaxConcurrency(): number {
   return 3;
 }
 
-let cliSubprocessSemaphore = new AsyncSemaphore(resolveCliMaxConcurrency());
-
-export function getCliConcurrencyStats(): { maxConcurrency: number; active: number; queued: number } {
-  return cliSubprocessSemaphore.stats();
-}
-
-export function setCliMaxConcurrencyForTests(limit: number): void {
-  cliSubprocessSemaphore = new AsyncSemaphore(limit);
-}
+const cliSubprocessSemaphore = new AsyncSemaphore(resolveCliMaxConcurrency());
 
 export const defaultCliExecRunner: CliExecRunner = (bin, args, options) =>
   new Promise<CliExecResult>((resolve, reject) => {
@@ -81,7 +73,7 @@ export const defaultCliExecRunner: CliExecRunner = (bin, args, options) =>
     }
   });
 
-export function formatMessagesForCli(
+function formatMessagesForCli(
   messages: readonly LLMMessage[],
   responseFormat: 'json' | 'text',
   options?: { includeSystem?: boolean },
@@ -174,7 +166,7 @@ function extractTextFromJsonEnvelope(raw: string): string {
  * What Claude Code says beside its answer: whether it is one at all (a used-up limit comes in the same place), and
  * which model has given it. "sonnet" is another model after every release.
  */
-export function readClaudeCode(raw: string, asked: string): { content: string; model: string } {
+function readClaudeCode(raw: string, asked: string): { content: string; model: string } {
   interface Result {
     is_error?: boolean;
     result?: string;
@@ -281,7 +273,7 @@ const firstLine = (text: string): string | null =>
 // ─── OpenAI Codex CLI ───
 
 /** Used only when the installed CLI cannot list its own models. */
-export const CODEX_CURATED_MODELS: readonly ProviderModelInfo[] = [
+const CODEX_CURATED_MODELS: readonly ProviderModelInfo[] = [
   { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol (Codex)', provider: 'codex', category: 'default' },
   { id: 'gpt-6-luna', label: 'GPT-6 Luna (Codex)', provider: 'codex', category: 'fast' },
   { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra (Codex)', provider: 'codex', category: 'strong' },
@@ -438,7 +430,7 @@ export class CodexCliProvider implements LLMProvider {
 
 // ─── Claude Code CLI ───
 
-export const CLAUDE_CODE_CURATED_MODELS: readonly ProviderModelInfo[] = [
+const CLAUDE_CODE_CURATED_MODELS: readonly ProviderModelInfo[] = [
   { id: 'sonnet', label: 'Claude Sonnet (newest)', provider: 'claude-code', category: 'default' },
   { id: 'opus', label: 'Claude Opus (newest)', provider: 'claude-code', category: 'strong' },
   { id: 'haiku', label: 'Claude Haiku (newest)', provider: 'claude-code', category: 'fast' },
@@ -545,7 +537,7 @@ export class ClaudeCodeCliProvider implements LLMProvider {
 
 // ─── Antigravity CLI (`agy`) ───
 
-export const ANTIGRAVITY_CURATED_MODELS: readonly ProviderModelInfo[] = [
+const ANTIGRAVITY_CURATED_MODELS: readonly ProviderModelInfo[] = [
   { id: 'gemini-4-neon-xhigh', label: 'Gemini Neon (XHigh)', provider: 'antigravity', category: 'strong' },
   { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)', provider: 'antigravity', category: 'strong' },
   { id: 'gemini-4-carbon-high', label: 'Gemini Carbon (High)', provider: 'antigravity', category: 'strong' },

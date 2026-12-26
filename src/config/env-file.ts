@@ -11,7 +11,7 @@ const KEY_RE = /^[A-Z][A-Z0-9_]*$/;
 const PLAIN_VALUE_RE = /^[\w./:@%+=,~-]*$/;
 
 /** Why a value cannot be written to `.env`, or null when it can. */
-export function envValueProblem(value: string): string | null {
+function envValueProblem(value: string): string | null {
   if (/[\r\n]/.test(value)) return 'must be one line';
   if (value.trimStart().startsWith('!')) return 'must not start with "!"';
   if (value.includes("'")) return "must not contain the character '";

@@ -55,7 +55,7 @@ const ANSWER_TOKENS = 8_192;
 /** A model on this computer is loaded anew for every other size, so there are few. */
 const CONTEXTS = [8_192, 16_384, 32_768, 65_536, 131_072] as const;
 
-export const isCloudModel = (model: string): boolean => /[:-]cloud$/i.test(model);
+const isCloudModel = (model: string): boolean => /[:-]cloud$/i.test(model);
 
 /** The model that answers to this name today. */
 export function activeOllamaModel(name: string): string {

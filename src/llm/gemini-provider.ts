@@ -18,7 +18,7 @@ const DEFAULT_MODEL = 'gemini-3.8-flash';
 const MODEL_CACHE_TTL_MS = 10 * 60_000;
 
 /** Shown until a key gives us the live list. */
-export const GEMINI_CURATED_MODELS: readonly ProviderModelInfo[] = [
+const GEMINI_CURATED_MODELS: readonly ProviderModelInfo[] = [
   { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', provider: 'gemini', category: 'default' },
   { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', provider: 'gemini', category: 'fast' },
   { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon', provider: 'gemini', category: 'strong' },

@@ -16,7 +16,7 @@ const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const;
 type Day = (typeof DAYS)[number];
 
 /** Which new trades a rule is about. An empty field means: all of them. */
-export interface Check {
+interface Check {
   /** 'never': these trades are forbidden. 'only': all others are. */
   kind: 'never' | 'only';
   markets: string[];

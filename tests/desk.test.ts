@@ -20,7 +20,6 @@ import { ANALYSTS, MEMBERS, type Member } from '../src/team/types.ts';
 import type { TradeRecord } from '../src/trading/types.ts';
 
 const NOW = Date.UTC(2026, 11, 23, 12, 30); // a Wednesday
-const START = NOW - 30 * 60_000;
 let folder = '';
 beforeEach(() => {
   folder = mkdtempSync(join(tmpdir(), 'mats-desk-'));

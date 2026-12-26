@@ -5,7 +5,7 @@
 import { readJsonAnswer } from '../llm/json-answer.ts';
 import type { Opinion, View } from './types.ts';
 
-export type Plan = 'buy' | 'sell' | 'wait' | 'keep' | 'close';
+type Plan = 'buy' | 'sell' | 'wait' | 'keep' | 'close';
 
 export interface Wish {
   symbol: string;
@@ -15,7 +15,7 @@ export interface Wish {
   wrongIf: string;
 }
 
-export interface Check {
+interface Check {
   symbol: string;
   refuse: boolean;
   why: string;

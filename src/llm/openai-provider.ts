@@ -16,7 +16,7 @@ import type {
 const DEFAULT_MODEL = 'gpt-6-luna';
 
 /** Shown until a key gives us the live list. */
-export const OPENAI_CURATED_MODELS: readonly ProviderModelInfo[] = [
+const OPENAI_CURATED_MODELS: readonly ProviderModelInfo[] = [
   { id: 'gpt-6-luna', label: 'GPT-6 Luna', provider: 'openai', category: 'fast' },
   { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', provider: 'openai', category: 'default' },
   { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra', provider: 'openai', category: 'strong' },

@@ -30,7 +30,7 @@ const AGENT = hash(text('Agent(string source,bytes32 connectionId)'));
 const MAINNET = hash(text('a'));
 const NO_VAULT = new Uint8Array([0]);
 
-export interface Signature {
+interface Signature {
   r: string;
   s: string;
   v: number;

@@ -13,9 +13,9 @@ import { canInstall, runInstaller, stopInstaller, type Installer } from './cli-i
 import { findCliBinary, resolveCliBinary } from './cli-path.ts';
 import type { LLMProviderType, ProviderStatus } from './provider.ts';
 
-export type LoginPhase = 'installing' | 'starting' | 'waiting' | 'done' | 'failed' | 'cancelled' | 'timed_out';
+type LoginPhase = 'installing' | 'starting' | 'waiting' | 'done' | 'failed' | 'cancelled' | 'timed_out';
 
-export interface LoginSnapshot {
+interface LoginSnapshot {
   provider: LLMProviderType;
   phase: LoginPhase;
   /** What it was busy with, also when it failed there. */
@@ -37,14 +37,14 @@ interface LoginSpec {
   acceptsCode: boolean;
 }
 
-export const LOGIN_COMMANDS: Partial<Record<LLMProviderType, LoginSpec>> = {
+const LOGIN_COMMANDS: Partial<Record<LLMProviderType, LoginSpec>> = {
   antigravity: { bin: 'agy', args: ['login'], hosts: ['accounts.google.com'], acceptsCode: false },
   codex: { bin: 'codex', args: ['login'], hosts: ['auth.openai.com'], acceptsCode: false },
   'claude-code': { bin: 'claude', args: ['auth', 'login'], hosts: ['claude.ai', 'claude.com', 'platform.claude.com'], acceptsCode: true },
   ollama: { bin: 'ollama', args: ['signin'], hosts: ['ollama.com'], acceptsCode: false },
 };
 
-export const LOGIN_TIMEOUT_MS = 5 * 60_000;
+const LOGIN_TIMEOUT_MS = 5 * 60_000;
 const INSTALL_TIMEOUT_MS = 10 * 60_000;
 const POLL_MS = 2_000;
 const MAX_OUTPUT_CHARS = 20_000;

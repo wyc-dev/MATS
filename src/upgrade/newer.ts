@@ -27,7 +27,7 @@ export const membersWith = (shop: Shop, provider: LLMProviderType, model: string
   return ORDER.filter((m) => using.has(m));
 };
 
-export type Newer = Pick<ModelStep, 'provider' | 'from' | 'to'>;
+type Newer = Pick<ModelStep, 'provider' | 'from' | 'to'>;
 
 /** One that has failed or was taken back is not proposed again; the one after it is. */
 export async function findNewer(shop: Shop, steps: Steps): Promise<Newer[]> {
@@ -48,7 +48,7 @@ export async function findNewer(shop: Shop, steps: Steps): Promise<Newer[]> {
 
 const mean = (values: readonly number[]) => values.reduce((sum, x) => sum + x, 0) / values.length;
 
-export type Judged = { fit: boolean; scores: { before: number | null; after: number }; detail?: string };
+type Judged = { fit: boolean; scores: { before: number | null; after: number }; detail?: string };
 
 /** Throws when MATS is paused or the AI cannot be reached: then nothing is known, and it is tried again. */
 export async function examineNewer({ provider, to }: Newer, members: readonly Member[], training: Training): Promise<Judged> {

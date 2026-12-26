@@ -8,7 +8,7 @@ import { teamView, type Voice } from './rules.ts';
 import type { PastTrade, Sheet } from './sheet.ts';
 import type { Analyst, Side } from './types.ts';
 
-export type PriceAt = (symbol: string, at: number) => number | null;
+type PriceAt = (symbol: string, at: number) => number | null;
 
 const join = (parts: ReadonlyArray<string | false | null | undefined>) => parts.filter(Boolean).join('\n\n');
 const nameOf = (role: Role) => handbook().cards[role].name;
@@ -46,7 +46,7 @@ export function riskQuestion(sheets: readonly Sheet[], equity: number, past: rea
 }
 
 /** What the member who watches the money said about an open trade. */
-export interface Watch {
+interface Watch {
   action: string;
   strength: number;
   why: string;

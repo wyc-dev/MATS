@@ -35,13 +35,13 @@ const KINDS: Record<string, string> = {
 
 type Fields = Record<string, unknown>;
 
-export interface Asked {
+interface Asked {
   query: URLSearchParams;
   body: Fields;
 }
 
 /** The answer with its status, for handlers that decide it themselves. */
-export interface Reply {
+interface Reply {
   status: number;
   body: Fields;
 }

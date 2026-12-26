@@ -278,10 +278,6 @@ describe('one AI for all, or one for each', () => {
     expect(r3.content).toBe('antigravity:gemini-4-neon-high');
     expect(r4.content).toBe('claude-code:opus');
 
-    const tel = router.getTelemetry();
-    expect(tel.byProvider['antigravity']?.calls).toBe(1);
-    expect(tel.byRole['skeptics']?.calls).toBe(2);
-
     // Persisted config contains zero API keys
     const rawFile = readFileSync(cfgPath, 'utf-8');
     expect(rawFile).not.toMatch(/apiKey|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY/);

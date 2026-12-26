@@ -35,7 +35,7 @@ const LONGER = 1.5;
 /** Closed files the author needs to know: what is measured, and what can be calculated from it. */
 const TO_READ = ['src/team/sheet.ts', 'src/team/conditions.ts'] as const;
 
-export interface Improvement extends Training {
+interface Improvement extends Training {
   scoreboard: Scoreboard;
   askAuthor: AskAuthor;
   /** In which the owner reads. */
@@ -45,7 +45,7 @@ export interface Improvement extends Training {
 }
 export type Stage = 'tests' | 'writing' | 'exam';
 
-export type Improved =
+type Improved =
   | (Pick<CodeStep, 'title' | 'by' | 'files' | 'detail'> & { scores: { before: number; after: number } })
   | { refused: StepWhy; detail: string; title?: string; by?: string };
 
@@ -78,7 +78,7 @@ OWNER: <one or two sentences for the owner in ${language}, in everyday words: wh
 const CONDITIONS = Object.keys(CONDITION_WORDS) as Condition[];
 
 /** How well the team has done, measured. No headline, no word from outside: this text goes to somebody who writes program text. */
-export function weaknesses(fit: Fit, scoreboard: Scoreboard, now: number): string {
+function weaknesses(fit: Fit, scoreboard: Scoreboard, now: number): string {
   return MEMBERS.map((member) => {
     const { exam, checks, right } = fit.of(member);
     const { refused, passed } = scoreboard.doubter(now);

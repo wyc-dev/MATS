@@ -50,7 +50,7 @@ export interface Costs {
 }
 const NONE: Costs = { gap: () => 0, held: () => 0 };
 
-export type LossStop = { stop: 'fall' | 'daily_loss'; reason: string };
+type LossStop = { stop: 'fall' | 'daily_loss'; reason: string };
 
 const CLOSED_KEPT = 1_000;
 /** Two records of one real trade begin within this time of each other. */

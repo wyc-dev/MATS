@@ -22,7 +22,7 @@ const AFTER_MIDNIGHT_MS = 10 * 60_000;
 const MOST_MADE_UP = 7;
 const DAYS_LISTED = 90;
 
-export interface ReportSources {
+interface ReportSources {
   choices(): { tradeMode: TradeMode; language: Language; dailyReport: boolean };
   closed(mode: TradeMode): readonly TradeRecord[];
   open(mode: TradeMode): readonly Position[];

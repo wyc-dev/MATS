@@ -6,7 +6,6 @@ import {
   AsyncKeyedLock,
   AsyncMutex,
   AsyncSemaphore,
-  SingleFlight,
   atomicWriteFileSafe,
 } from '../src/utils/concurrency.ts';
 import { AntigravityCliProvider, type CliExecRunner } from '../src/llm/cli-providers.ts';
@@ -116,35 +115,6 @@ describe('concurrency primitives and race-condition fixes', () => {
 
     expect(peak).toBe(3);
     expect(sem.stats()).toEqual({ maxConcurrency: 3, active: 0, queued: 0 });
-  });
-
-  it('SingleFlight deduplicates concurrent calls and clears on failure for retry', async () => {
-    const sf = new SingleFlight<string>();
-    let calls = 0;
-
-    const batch = await Promise.all(
-      Array.from({ length: 10 }, () =>
-        sf.do('hl-meta', async () => {
-          calls += 1;
-          await sleep(15);
-          return 'meta-ok';
-        }),
-      ),
-    );
-
-    expect(calls).toBe(1);
-    expect(batch.every((v) => v === 'meta-ok')).toBe(true);
-    expect(sf.inFlightCount()).toBe(0);
-
-    await expect(
-      sf.do('flaky', async () => {
-        throw new Error('boom');
-      }),
-    ).rejects.toThrow('boom');
-    expect(sf.inFlightCount()).toBe(0);
-
-    const recovered = await sf.do('flaky', async () => 'recovered');
-    expect(recovered).toBe('recovered');
   });
 
   it('atomicWriteFileSafe handles rapid writes with zero leftover temp files and honors mode 0o600', () => {

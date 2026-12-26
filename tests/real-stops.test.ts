@@ -121,7 +121,7 @@ describe('the stop of a real trade', () => {
   });
 
   it('is the one the user has set on Hyperliquid instead', async () => {
-    const { held, closed, open, round } = await desk();
+    const { held, open, round } = await desk();
     await open('btc', 50_000);
     hl.orders = hl.orders.filter((o) => o.tpsl !== 'sl');
     const own = hl.ownOrder({ coin: 'BTC', side: 'A', sz: '0.0', triggerPx: '41000', tpsl: 'sl' });
@@ -131,7 +131,7 @@ describe('the stop of a real trade', () => {
   });
 
   it('is booked as one trade when it was closed in several parts: average price and the whole fee', async () => {
-    const { trades, books, held, closed, open, round } = await desk();
+    const { trades, held, closed, open, round } = await desk();
     const result = (parts: Array<[size: number, price: number]>) =>
       parts.reduce((sum, [size, price]) => sum + size * (price - 50_000 - (price + 50_000) * 0.00045), 0);
     const last = () => closed().at(-1)!;
@@ -166,7 +166,7 @@ describe('the stop of a real trade', () => {
   });
 
   it('is booked with its own part when the user turned it around with one order', async () => {
-    const { held, closed, open, round } = await desk();
+    const { closed, open, round } = await desk();
     await open('btc', 50_000);
     const { size } = hl.positions.get('BTC')!;
     vi.setSystemTime(Date.now() + 60_000);
@@ -183,7 +183,7 @@ describe('the stop of a real trade', () => {
 
   it('covers what was really bought when only a part of the order was filled', async () => {
     hl.filled = 0.5;
-    const { held, closed, open } = await desk();
+    const { held, open } = await desk();
     await open('btc', 50_000);
     const bought = hl.positions.get('BTC')!.size;
     expect(bought).toBeCloseTo(0.002, 6);
@@ -219,7 +219,7 @@ describe('the stop of a real trade', () => {
   });
 
   it('no answer from the exchange does not mean the trades are gone', async () => {
-    const { trades, books, held, closed, open, round } = await desk();
+    const { trades, books, open, round } = await desk();
     await open('btc', 50_000);
     await open('xyz:NVDA', 180);
     hl.silent = (q) => q.type === 'clearinghouseState';

@@ -39,7 +39,7 @@ export interface PastTrade {
   review: string;
 }
 
-export interface Book {
+interface Book {
   /** How far from the price it was counted, as a fraction. */
   within: number;
   /** In dollars. */

@@ -46,11 +46,11 @@ interface Context {
   impactPxs?: string[] | null;
 }
 
-export type Exchange = [
+type Exchange = [
   { universe: Array<{ name: string; isDelisted?: boolean; deployerFeeScale?: string; growthMode?: string }> },
   Array<Context | null>,
 ];
-export type Note = [string, { category?: string; keywords?: string[] }];
+type Note = [string, { category?: string; keywords?: string[] }];
 
 const CATEGORIES: Record<string, Market['category']> = {
   crypto: 'crypto',

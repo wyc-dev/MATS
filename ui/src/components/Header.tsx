@@ -6,7 +6,7 @@ import { useTheme } from '../theme';
 import { Badge, Button, IconButton } from './ui';
 
 /** Start or Pause. One button, always in the same place. */
-export function MainButton() {
+function MainButton() {
   const { t } = useI18n();
   const { live, stage, starting, start, pause, provider, open } = useApp();
   if (!live?.everStarted || stage === 'offline' || stage === 'loading') return null;

@@ -9,7 +9,7 @@ import { keccak_256 } from '@noble/hashes/sha3.js';
 const INFO_URL = 'https://api.hyperliquid.xyz/info';
 const LOOKUP_TIMEOUT_MS = 10_000;
 
-export type HyperliquidKeyLookup =
+type HyperliquidKeyLookup =
   /** Made on Hyperliquid's API page: it can trade, it cannot withdraw. */
   | { kind: 'api_wallet'; account: string }
   /** The key of the wallet itself: it can also move the money out. */

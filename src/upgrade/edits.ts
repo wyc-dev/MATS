@@ -10,13 +10,13 @@ export type OpenFile = (typeof OPEN_FILES)[number];
 
 const MOST_LINES = 400;
 
-export interface Edit {
+interface Edit {
   file: string;
   find: string;
   replace: string;
 }
 
-export interface Proposal {
+interface Proposal {
   title: string;
   why: string;
   /** The same for the owner, in the owner's language. */

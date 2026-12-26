@@ -10,12 +10,12 @@ const SWING_HOURS = 14;
 const NEAREST = 0.015;
 /** With the borrowed money MATS allows, the exchange would close a trade only beyond this. */
 export const FURTHEST = 0.05;
-export const GAIN_PER_RISK = 2;
+const GAIN_PER_RISK = 2;
 /** When the hours are not known. */
 const USUAL = 0.025;
 
 /** The average swing of the last hours, gaps included, as a fraction of the price. */
-export function averageSwing(hours: readonly Candle[]): number | null {
+function averageSwing(hours: readonly Candle[]): number | null {
   const last = hours.slice(-SWING_HOURS - 1);
   if (last.length <= SWING_HOURS) return null;
   const swings = last.slice(1).map((h, i) => Math.max(h.h - h.l, Math.abs(h.h - last[i]!.c), Math.abs(h.l - last[i]!.c)) / h.c);

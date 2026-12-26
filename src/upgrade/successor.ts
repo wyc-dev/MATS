@@ -3,7 +3,7 @@
 // same name with a higher number: "gemini-4-hydrogen-medium" and a
 // "gemini-4.5-hydrogen-medium", never "gemini-4-neon-medium", which is another kind.
 
-export interface ModelName {
+interface ModelName {
   /** Everything that is no version and no date: "deepseek v flash cloud". */
   kind: string;
   /** [4, 1] */

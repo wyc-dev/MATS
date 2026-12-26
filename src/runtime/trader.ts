@@ -51,7 +51,7 @@ const HOURS_FRESH_MS = 2 * HOUR;
 const say = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-export interface Office {
+interface Office {
   settings: Settings;
   run: RunState;
   trades: Trades;

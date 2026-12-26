@@ -6,10 +6,10 @@ import { useI18n } from './i18n';
 import { isLost } from './plain';
 import type { AccountView, LiveData, Market, Position, ProvidersReply, ProviderStatus, TradeMode, TradeRecord } from './types';
 
-export type DialogName = 'ai' | 'account' | 'settings' | 'off' | 'token';
+type DialogName = 'ai' | 'account' | 'settings' | 'off' | 'token';
 
 /** What MATS is doing at this moment. */
-export type Stage =
+type Stage =
   | 'loading'
   | 'offline'
   | 'setup'
@@ -21,13 +21,13 @@ export type Stage =
   | 'thinking'
   | 'waiting';
 
-export interface Notice {
+interface Notice {
   id: number;
   text: string;
   bad: boolean;
 }
 
-export interface AppState {
+interface AppState {
   live: LiveData | null;
   stage: Stage;
   mode: TradeMode;

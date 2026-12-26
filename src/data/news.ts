@@ -28,7 +28,7 @@ const NAMES: Record<string, string> = {
 };
 
 /** The words to look for. */
-export function searchFor({ name, category, keywords }: Pick<Market, 'name' | 'category' | 'keywords'>): string {
+function searchFor({ name, category, keywords }: Pick<Market, 'name' | 'category' | 'keywords'>): string {
   const word = keywords.find((k) => /^[a-z]{4,}$/i.test(k));
   const known = NAMES[name] ?? (word && category !== 'crypto' ? `${name} ${word}` : name);
   return category === 'crypto' ? `${known} crypto` : category === 'stocks' ? `${known} stock` : known;
@@ -49,7 +49,7 @@ const plain = (text: string) =>
     .replace(/\s+/g, ' ')
     .trim();
 
-export function readFeed(xml: string): Headline[] {
+function readFeed(xml: string): Headline[] {
   return [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].flatMap(([, item]) => {
     const part = (tag: string) => plain(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`, 'i').exec(item!)?.[1] ?? '');
     const publisher = part('source') || part('News:Source') || 'unknown';
@@ -61,7 +61,7 @@ export function readFeed(xml: string): Headline[] {
 }
 
 /** Newest first, nothing twice; from the last day, or from the last week when a day brought too little. */
-export function newest(headlines: readonly Headline[], now: number, most = MOST): Headline[] {
+function newest(headlines: readonly Headline[], now: number, most = MOST): Headline[] {
   const seen = new Set<string>();
   const sorted = [...headlines]
     .sort((a, b) => (b.at ?? 0) - (a.at ?? 0))

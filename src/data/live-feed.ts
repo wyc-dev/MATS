@@ -22,7 +22,7 @@ const FRESH_MS = 30_000;
 
 type Subscription = { type: 'activeAssetCtx'; coin: string } | { type: 'userFills'; user: string };
 
-export interface LiveFeedEvents {
+interface LiveFeedEvents {
   /** `symbol` as Hyperliquid writes it. */
   price(symbol: string, price: number): void;
   /** Something of the connected account was filled: an order, a stop, a target. */

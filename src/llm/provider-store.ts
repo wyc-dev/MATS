@@ -3,14 +3,13 @@
 // `data/evolution/provider-config.json`. API keys are NEVER written here.
 
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { dataPath } from '../config/data-dir.ts';
 import { envFilePath, saveEnvValues } from '../config/env-file.ts';
 import { atomicWriteFileSafe } from '../utils/concurrency.ts';
 import { ALL_PROVIDER_TYPES, type LLMProviderType } from './provider.ts';
 import { activeOllamaModel } from './ollama-provider.ts';
 
-export interface PersistedProviderConfig {
+interface PersistedProviderConfig {
   defaultProvider: LLMProviderType;
   providerDefaultModels: Partial<Record<LLMProviderType, string>>;
   agentOverrides: Record<string, { provider: LLMProviderType; model: string }>;
@@ -20,7 +19,7 @@ export interface PersistedProviderConfig {
 
 const DEFAULT_CONFIG_PATH = dataPath('evolution', 'provider-config.json');
 
-export const ALLOWED_PROVIDER_API_KEYS: readonly string[] = [
+const ALLOWED_PROVIDER_API_KEYS: readonly string[] = [
   'OPENAI_API_KEY',
   'ANTHROPIC_API_KEY',
   'GEMINI_API_KEY',

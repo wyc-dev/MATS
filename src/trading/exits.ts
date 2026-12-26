@@ -20,7 +20,7 @@ const SPIKE_HOURS = 4;
 /** A gain counts when it is twice what the whole trade costs. */
 const WORTH = 2;
 
-export interface Running {
+interface Running {
   side: 'buy' | 'sell';
   entry: number;
   openedAt: number;
@@ -31,7 +31,7 @@ export interface Running {
   best: number;
 }
 
-export interface Around {
+interface Around {
   now: number;
   price: number;
   hours: readonly Candle[];

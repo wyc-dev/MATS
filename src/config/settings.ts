@@ -52,7 +52,7 @@ const names = (value: unknown): string[] =>
 const isRisk = (value: unknown): value is RiskLevel => typeof value === 'string' && value in RISK_LEVELS;
 
 /** Whatever a file or an older version holds becomes something usable. */
-export function readChoices(saved: Record<string, unknown>): Choices {
+function readChoices(saved: Record<string, unknown>): Choices {
   return {
     tradeMode: saved['tradeMode'] === 'real' ? 'real' : 'paper',
     tradingMarkets: names(saved['tradingMarkets']),

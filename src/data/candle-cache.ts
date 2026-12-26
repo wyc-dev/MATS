@@ -43,7 +43,7 @@ async function load(symbol: string, interval: Interval, count: number): Promise<
   }
 }
 
-export class CandleCache {
+class CandleCache {
   private readonly load: Load;
   private readonly known = new Map<string, { at: number; count: number; bars: Promise<Candle[] | null>; failed: boolean }>();
 

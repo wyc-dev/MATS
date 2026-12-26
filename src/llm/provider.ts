@@ -21,7 +21,7 @@ export const ALL_PROVIDER_TYPES: readonly LLMProviderType[] = [
   'gemini',
 ] as const;
 
-export type ProviderAuthKind = 'local' | 'api_key' | 'cli_oauth';
+type ProviderAuthKind = 'local' | 'api_key' | 'cli_oauth';
 
 /** What a check really found out. Only `ready` means the AI can be used. */
 export type ProviderConnectionState =
@@ -90,15 +90,6 @@ export interface ProviderStatus {
   checkNote?: string;
   /** Where to get the program or the key. */
   helpUrl?: string;
-}
-
-export interface ProviderTelemetry {
-  calls: number;
-  errors: number;
-  totalLatencyMs: number;
-  avgLatencyMs: number;
-  lastUsedAt: number | null;
-  lastError: string | null;
 }
 
 export interface LLMProvider {

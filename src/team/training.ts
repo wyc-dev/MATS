@@ -16,7 +16,7 @@ import { handbook } from './handbook.ts';
 import { instructionsFor } from './instructions.ts';
 import type { Scoreboard } from './scoreboard.ts';
 import type { Answer, Question } from './team.ts';
-import { MEMBERS, type Condition, type Member } from './types.ts';
+import type { Condition, Member } from './types.ts';
 
 const log = createLogger({ phase: 'team-training' });
 
@@ -52,7 +52,7 @@ export interface Paper {
   system: string;
   questions: string[];
 }
-export interface PaperWanted {
+interface PaperWanted {
   member: Member;
   seed: number;
   now: number;
@@ -82,7 +82,7 @@ export async function sitPaper(wanted: PaperWanted, { system, questions }: Paper
 }
 
 /** One exam with a set of notes. */
-export function sit(member: Member, notes: readonly string[], seed: number, training: Training): Promise<Marks> {
+function sit(member: Member, notes: readonly string[], seed: number, training: Training): Promise<Marks> {
   const wanted = { member, seed, now: Date.now(), notes, atOnce: training.fit.of(member).atOnce };
   return sitPaper(wanted, paperOf(wanted), training);
 }
@@ -184,6 +184,3 @@ export async function learnFromRecord(member: Member, scoreboard: Scoreboard, tr
   fit.adopt(member, proposal, 'record', after.score);
   return true;
 }
-
-/** The members whose present model has not sat the exam for the present page. */
-export const untrained = (fit: Fit): Member[] => MEMBERS.filter((m) => fit.of(m).exam === null);

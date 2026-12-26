@@ -11,7 +11,7 @@ import { Fit, MOST_AT_ONCE } from '../src/team/fit.ts';
 import { ROLES, editionFor, handbook, readHandbook } from '../src/team/handbook.ts';
 import { instructionsFor } from '../src/team/instructions.ts';
 import { AHEAD } from '../src/team/sheet.ts';
-import { PASS, passed, readNotes, train, untrained } from '../src/team/training.ts';
+import { PASS, passed, readNotes, train } from '../src/team/training.ts';
 import { MEMBERS, type Member } from '../src/team/types.ts';
 import { answerBy, correct, pupil, timid, type Pick } from './pupil.ts';
 
@@ -220,11 +220,10 @@ function school(weak: Pick, trained: Pick, notes: readonly string[]) {
 describe('an agent that trains itself', () => {
   it('asks one question when everything is right at once', async () => {
     const { training, asked, fit } = school(correct, correct, []);
-    expect(untrained(fit)).toEqual([...MEMBERS]);
+    expect(MEMBERS.filter((m) => fit.of(m).exam)).toEqual([]);
     expect((await train('news_reporter', training)).score).toBe(1);
     expect(asked).toHaveLength(1);
     expect(fit.of('news_reporter')).toMatchObject({ version: 1, notes: [], exam: { score: 1, safe: true } });
-    expect(untrained(fit)).not.toContain('news_reporter');
   });
 
   it('writes itself notes from its mistakes and keeps them when they prove better on new cases', async () => {

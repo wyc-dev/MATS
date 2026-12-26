@@ -64,7 +64,7 @@ interface AccountFill {
 }
 
 /** An order that waits on the exchange. */
-export interface OpenOrder {
+interface OpenOrder {
   coin: string;
   side: 'A' | 'B';
   sz: string;
@@ -283,24 +283,6 @@ export class HyperliquidEngine {
   private async readFills(): Promise<AccountFill[]> {
     const fills = await askHyperliquid({ type: 'userFillsByTime', user: this.account, startTime: Date.now() - 7 * 86_400_000 });
     return (Array.isArray(fills) ? (fills as AccountFill[]) : []).sort((a, b) => b.time - a.time);
-  }
-
-  /** Everything bought and sold in the last week, newest first, also what MATS did not do. */
-  async getRecentFills(limit: number): Promise<Array<{ symbol: string; side: OrderSide; price: number; size: number; timestamp: number; closedPnl: number; fee: number; dir: string }>> {
-    const fills = await this.fills.get().catch((err: unknown) => {
-      log.warn(`The last orders did not come: ${say(err)}`);
-      return [];
-    });
-    return fills.slice(0, limit).map((f) => ({
-      symbol: f.coin,
-      side: f.side === 'B' ? 'buy' : 'sell',
-      price: Number(f.px),
-      size: Number(f.sz),
-      timestamp: f.time,
-      closedPnl: Number(f.closedPnl) || 0,
-      fee: Number(f.fee) || 0,
-      dir: f.dir,
-    }));
   }
 
   /**

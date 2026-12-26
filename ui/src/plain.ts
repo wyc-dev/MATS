@@ -52,7 +52,7 @@ const ORDER_REFUSED: Array<[RegExp, TextKey]> = [
 const percent = (x: unknown) => `${(100 * Math.abs(Number(x))).toFixed(Math.abs(Number(x)) < 0.0995 ? 2 : 1)}%`;
 
 /** Why a trade was not made or cannot be made. `why`: the server's own words, needed for the Doubter and for an order. */
-export function because(by: Rule | 'doubter' | 'order' | 'paused', why: string, figures: Figures | undefined, { t, lang }: Pick<I18n, 't' | 'lang'>): string {
+function because(by: Rule | 'doubter' | 'order' | 'paused', why: string, figures: Figures | undefined, { t, lang }: Pick<I18n, 't' | 'lang'>): string {
   const f = figures ?? {};
   switch (by) {
     case 'limit':

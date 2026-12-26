@@ -70,7 +70,7 @@ export interface ModelFit {
 }
 
 /** What the program can check in one answer without asking anybody. */
-export interface Served {
+interface Served {
   /** The model that says it has answered. */
   by?: string;
   /** The answer could be read at all. */

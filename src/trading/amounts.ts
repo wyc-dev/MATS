@@ -20,7 +20,7 @@ export const depositOf = (t: { averageEntryPrice: number; quantity: number; leve
 export const gainOf = (t: { side: OrderSide; averageEntryPrice: number; quantity: number }, price: number): number =>
   (t.side === 'buy' ? 1 : -1) * (price - t.averageEntryPrice) * t.quantity;
 
-export interface Wanted {
+interface Wanted {
   equity: number;
   /** The value of the trade as a share of the account. */
   sizePct: number;
@@ -44,7 +44,7 @@ export function orderSize({ equity, sizePct, price, leverage, deposits, maxPorti
 }
 
 /** MATS borrows no more than this, whatever a market allows. */
-export const MOST_LEVERAGE = 10;
+const MOST_LEVERAGE = 10;
 /** The forced closing must lie at least this much further away than the stop. */
 const BEYOND_STOP = 1.1;
 

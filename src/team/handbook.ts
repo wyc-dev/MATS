@@ -24,7 +24,7 @@ export const ROLES = [
 ] as const;
 export type Role = (typeof ROLES)[number];
 
-export interface Card {
+interface Card {
   role: Role;
   name: string;
   job: string;

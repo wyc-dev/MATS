@@ -2,7 +2,7 @@
 // The three codes at the end of a report, as on the reports of the first version:
 // drawn once, so that a report needs nothing from the internet.
 
-export interface Code {
+interface Code {
   name: string;
   address: string;
   /** Squares on each side. */

@@ -21,7 +21,7 @@ export interface RealResult {
 
 export type RealStop = 'daily_loss' | 'fall' | 'unknown';
 
-export interface RealMoneyView {
+interface RealMoneyView {
   day: number | null;
   /** Won or lost since real trading was switched on (or started again). */
   since: number | null;

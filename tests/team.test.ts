@@ -13,7 +13,7 @@ import { MarketHistory, type Bar } from '../src/team/history.ts';
 import { barriersFor, forbidden, teamView, type Around, type Voice } from '../src/team/rules.ts';
 import { Fit } from '../src/team/fit.ts';
 import { JUDGED_AFTER, Scoreboard, type Call } from '../src/team/scoreboard.ts';
-import { measure, readBook, togetherness, type OpenTrade, type PastTrade, type Sheet, type SheetInput } from '../src/team/sheet.ts';
+import { measure, readBook, togetherness, type OpenTrade, type Sheet, type SheetInput } from '../src/team/sheet.ts';
 import { Team, type LookInput, type Question } from '../src/team/team.ts';
 import { ANALYSTS, type Analyst, type Member } from '../src/team/types.ts';
 

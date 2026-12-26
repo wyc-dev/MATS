@@ -9,7 +9,7 @@ export const PLAIN_LANGUAGES = {
   zh: 'Traditional Chinese as written in Taiwan',
 } as const;
 
-export type PlainLanguage = keyof typeof PLAIN_LANGUAGES;
+type PlainLanguage = keyof typeof PLAIN_LANGUAGES;
 
 export const MAX_NOTES = 20;
 export const MAX_NOTE_CHARS = 6_000;

@@ -16,7 +16,7 @@ const KEPT = 60;
  * offered: found, waits for the owner · testing: exam and tests · trial: in service, watched ·
  * kept: nothing has become worse · back: taken back · refused: never came into service
  */
-export type StepState = 'offered' | 'testing' | 'trial' | 'kept' | 'back' | 'refused';
+type StepState = 'offered' | 'testing' | 'trial' | 'kept' | 'back' | 'refused';
 
 /** Why a step ended as it did. The page has a sentence for each. */
 export type StepWhy =

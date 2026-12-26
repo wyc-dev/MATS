@@ -20,10 +20,10 @@ import type { Position, TradeRecord } from '../trading/types.ts';
 import type { UpgradesView } from '../upgrade/upgrades.ts';
 import type { Mats } from './mats.ts';
 
-export const VERSION = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version;
+const VERSION = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 
 /** One of the nine, with everything that is measured about it. */
-export interface AgentView {
+interface AgentView {
   role: Role;
   /** Missing for the one that works without an AI. */
   provider: string | null;

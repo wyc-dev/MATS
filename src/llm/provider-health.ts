@@ -9,12 +9,12 @@ import type { ProviderConnectionState, ProviderStatus } from './provider.ts';
 
 /** A healthy sign-in check takes about a second; a busy computer needs far longer. */
 export const CLI_STATUS_TIMEOUT_MS = 20_000;
-export const KEY_CHECK_TIMEOUT_MS = 10_000;
+const KEY_CHECK_TIMEOUT_MS = 10_000;
 
 /** How long a confirmed answer may stand in for a check that could not finish. */
 export const LAST_KNOWN_GOOD_MS = 10 * 60_000;
 
-export type ProbeFailure = 'not_installed' | 'timeout' | 'signed_out' | 'unknown';
+type ProbeFailure = 'not_installed' | 'timeout' | 'signed_out' | 'unknown';
 
 interface ExecFailure {
   code?: unknown;
@@ -68,10 +68,6 @@ const FAILURES: ReadonlyArray<[AiFailure, RegExp]> = [
 export function failureOf(message: string): AiFailure {
   if (isAuthFailure(message)) return 'signed_out';
   return FAILURES.find(([, pattern]) => pattern.test(message))?.[0] ?? 'other';
-}
-
-export function isConnected(state: ProviderConnectionState): boolean {
-  return state === 'ready';
 }
 
 export interface KeyCheckResult {
@@ -133,10 +129,6 @@ export class ProviderHealthBook {
 
   peek(id: string): ProviderStatus | undefined {
     return this.last.get(id);
-  }
-
-  isChecking(id: string): boolean {
-    return this.inFlight.has(id);
   }
 
   /** A real answer from the model proves the connection better than any check. */

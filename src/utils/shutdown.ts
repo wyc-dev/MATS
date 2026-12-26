@@ -29,7 +29,7 @@ export function registerShutdownHandler(
 }
 
 /** For `npm start` (scripts/start.mjs): stay off, or start again at once. */
-export const EXIT_OFF = 0;
+const EXIT_OFF = 0;
 export const EXIT_AGAIN = 42;
 
 /** Saves everything, then ends the program. */

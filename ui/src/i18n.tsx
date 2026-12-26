@@ -691,7 +691,7 @@ const TEXT = {
 export type TextKey = keyof typeof TEXT;
 type Vars = Record<string, string | number>;
 
-export const hasText = (key: string): key is TextKey => key in TEXT;
+const hasText = (key: string): key is TextKey => key in TEXT;
 
 export interface I18n {
   lang: Lang;

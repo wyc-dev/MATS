@@ -67,7 +67,7 @@ export interface Standing {
   wanted?: boolean;
 }
 
-export type Reason = 'first' | 'hour' | 'moved' | 'condition' | 'trade' | 'free' | 'news' | 'wanted';
+type Reason = 'first' | 'hour' | 'moved' | 'condition' | 'trade' | 'free' | 'news' | 'wanted';
 
 /** How a market stood when the team was last asked about it. */
 export interface Asked {
@@ -117,7 +117,7 @@ export interface MemberView extends Said {
   lines: Array<Line & { at: number }>;
 }
 
-export interface DeskLook extends LookResult {
+interface DeskLook extends LookResult {
   at: number;
   /** Markets the team was asked about, and why. */
   asked: Array<{ symbol: string; reason: Reason }>;

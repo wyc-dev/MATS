@@ -81,7 +81,7 @@ function losing(past: readonly PastTrade[], side: Side, now: number): Barrier | 
 }
 
 /** A trade that is open, with the prices of its market. */
-export interface Beside {
+interface Beside {
   trade: Pick<OpenTrade, 'symbol' | 'side'>;
   hours: Measured['hours'];
 }

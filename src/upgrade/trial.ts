@@ -20,7 +20,7 @@ const EXACT = 0.9;
 const CLEARLY_LESS = 0.03;
 const ENOUGH_VIEWS = 40;
 
-export type Verdict = { state: 'kept' } | { state: 'back'; why: StepWhy; detail: string };
+type Verdict = { state: 'kept' } | { state: 'back'; why: StepWhy; detail: string };
 
 const pct = (x: number) => `${(100 * x).toFixed(0)}%`;
 

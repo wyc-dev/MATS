@@ -18,7 +18,7 @@ const LIGHT = new Set(['l2Book', 'allMids', 'clearinghouseState', 'orderStatus',
 const BAR_MS: Record<string, number> = { '1m': 60_000, '5m': 300_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000, '1d': 86_400_000 };
 
 /** The points of one question, from Hyperliquid's published table; long answers cost more. */
-export function pointsOf(body: unknown): number {
+function pointsOf(body: unknown): number {
   const ask = (body ?? {}) as { type?: string; startTime?: number; req?: { interval?: string; startTime?: number; endTime?: number } };
   if (LIGHT.has(ask.type ?? '')) return 2;
   if (ask.type === 'userRole') return 60;

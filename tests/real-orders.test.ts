@@ -135,7 +135,7 @@ describe('closing a real trade', () => {
   });
 
   it('that its stop has closed already is booked at the price of the stop', async () => {
-    const { trades, held, closed, open, later } = await desk();
+    const { trades, closed, open, later } = await desk();
     await open('btc', 50_000);
     later();
     hl.trigger('BTC', 48_500);
@@ -156,7 +156,7 @@ describe('closing a real trade', () => {
   });
 
   it('is reported as done when only the answer was lost', async () => {
-    const { trades, held, closed, open, later } = await desk();
+    const { trades, held, open, later } = await desk();
     await open('btc', 50_000);
     later();
     hl.lost = (a) => a.type === 'order';

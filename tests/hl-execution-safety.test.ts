@@ -66,7 +66,6 @@ describe('talking to Hyperliquid', () => {
     expect(n3).toBe(1_700_000_000_002);
 
     const store2 = new MonotonicNonceStore(file);
-    expect(store2.current()).toBe(1_700_000_000_002);
     expect(store2.next(1_700_000_000_000)).toBe(1_700_000_000_003);
   });
 

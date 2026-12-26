@@ -2,18 +2,13 @@
 // Everything the "Connect an AI" window needs. The rule behind all of it:
 // the screen may only say what was checked.
 
-import {
-  getCliLoginManager,
-  getLLMRouter,
-  isValidProviderType,
-  saveProviderApiKey,
-  type LLMProviderType,
-} from './index.ts';
 import { canInstall } from './cli-install.ts';
 import { CliLoginManager } from './cli-login.ts';
-import type { ProviderStatus } from './provider.ts';
+import { getCliLoginManager, getLLMRouter } from './index.ts';
+import { isValidProviderType, saveProviderApiKey } from './provider-store.ts';
+import type { LLMProviderType, ProviderStatus } from './provider.ts';
 
-export interface JsonReply {
+interface JsonReply {
   status: number;
   body: Record<string, unknown>;
 }
@@ -39,7 +34,6 @@ function overview(providers: ProviderStatus[]): Record<string, unknown> {
     defaultModel: router.getDefaultModelForProvider(defaultProvider),
     chosenByUser: router.hasUserChoice(),
     providers: providers.map((p) => ({ ...p, canInstall: canInstall(p.id) })),
-    telemetry: router.getTelemetry(),
   };
 }
 

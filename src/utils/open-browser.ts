@@ -4,7 +4,7 @@
 
 import { execFile } from 'node:child_process';
 
-export interface BrowserOpenCommand {
+interface BrowserOpenCommand {
   file: string;
   args: string[];
 }

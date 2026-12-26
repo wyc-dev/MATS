@@ -5,9 +5,9 @@
 import { formatCompositeModel, getLLMRouter, isValidProviderType, providerConfigStore, type LLMProviderType } from '../llm/index.ts';
 import { ROLES, type Role } from './handbook.ts';
 
-export const ASKING: readonly Role[] = ROLES.filter((role) => role !== 'market_agent');
+const ASKING: readonly Role[] = ROLES.filter((role) => role !== 'market_agent');
 
-export interface Assignment {
+interface Assignment {
   provider: LLMProviderType;
   model: string;
   /** The owner has not given this agent an AI of its own. */

@@ -3,7 +3,7 @@
 // https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees
 
 /** For an order that is filled at once, without a discount: 0.045 %. */
-export const USUAL_FEE = 0.00045;
+const USUAL_FEE = 0.00045;
 
 const known = new Map<string, number>();
 
