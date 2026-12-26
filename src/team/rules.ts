@@ -149,7 +149,7 @@ function market(sheet: Measured, side: Side): Barrier | null {
   if (tide <= -TIDE * usual) {
     return { rule: 'tide', why: `the price has just gone ${pct(-tide)} the other way in ${TIDE_HOURS} hours, ${(-tide / usual).toFixed(1)} usual hours`, figures: { move: -tide } };
   }
-  if (odds?.clear && odds.mean * way < 0) {
+  if (odds?.beyondChance && odds.mean * way < 0) {
     return { rule: 'odds', why: `after hours like this one the price clearly went the other way: ${pct(odds.mean)} on average in ${odds.cases} cases`, figures: { move: odds.mean, cases: odds.cases } };
   }
   return null;

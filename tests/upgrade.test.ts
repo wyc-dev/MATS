@@ -1,10 +1,12 @@
 // How MATS becomes better by itself: newer models, and changes to its own program.
 
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { chartBrief } from '../src/team/briefs.ts';
 import { Fit } from '../src/team/fit.ts';
+import { pick } from '../src/team/pick.ts';
 import { Scoreboard, type Call } from '../src/team/scoreboard.ts';
 import { MEMBERS } from '../src/team/types.ts';
 import { applyEdits, OPEN_FILES, readProposal, type OpenFile } from '../src/upgrade/edits.ts';
@@ -296,6 +298,27 @@ describe('on trial', () => {
     // What was wrong before it came is not its fault.
     expect(verdictOn(trial({ heard: 60, since: 10.5 * DAY }), works, 11 * DAY)).toBeNull();
   });
+
+  it('is taken back at once when a question cannot even be put together, also after the trial', async () => {
+    const broken = (() => {
+      try {
+        return chartBrief(undefined as never, 0);
+      } catch (err) {
+        return err;
+      }
+    })();
+    for (const state of ['trial', 'kept'] as const) {
+      const { works, file, did } = world();
+      writeFileSync(file, JSON.stringify({ steps: [trial({ state: 'kept', after: 'older' }), trial({ id: 2, state, after: 'newest' }), { id: 3, kind: 'model', at: 0, state: 'kept' }] }));
+      const upgrades = new Upgrades(file, works);
+      // The line to the exchange is no fault of its own.
+      upgrades.broke(new TypeError('fetch failed'));
+      expect(did).toEqual([]);
+      upgrades.broke(broken);
+      await vi.waitFor(() => expect(did).toEqual(['revert newest', 'again: an upgrade that was taken back']));
+      expect(upgrades.view().steps.map((s) => [s.id, s.state, s.why])).toEqual([[3, 'kept', undefined], [2, 'back', 'crash'], [1, 'kept', undefined]]);
+    }
+  });
 });
 
 // ─── MATS changes its own program ───
@@ -352,36 +375,122 @@ describe('a proposal', () => {
 describe('before a line of a proposal runs', () => {
   const against = (file: OpenFile, add: string, change: (text: string) => string = (text) => `${text}\n${add}\n`) => reasonsAgainst(file, change(own(file)), own(file));
 
-  it('there is nothing against the files as they are, or against a new figure', async () => {
+  const BRIEFS = 'src/team/briefs.ts';
+
+  it('there is nothing against the files as they are, or against what a calculation needs', async () => {
     for (const file of OPEN_FILES) expect(await against(file, '')).toEqual([]);
-    expect(await against('src/team/briefs.ts', 'export const range = (bars: readonly Bar[]): number => Math.max(...bars.map((b) => b.h)) - Math.min(...bars.map(({ l }) => l));')).toEqual([]);
+    expect(
+      await against(
+        BRIEFS,
+        `import type { Fit } from './fit.ts';
+export const range = (bars: readonly Bar[]): number => Math.max(...bars.map((b) => b.h)) - Math.min(...bars.map(({ l }) => l));
+const HEADS = { up: 'higher', down: 'lower' } as const;
+function best(bars: readonly Bar[], { most = 3, ...others }: { most?: number; why?: string } = {}): string {
+  const [first, , third] = bars.toSorted((a, b) => b.v - a.v);
+  if (!first || typeof most !== 'number') return 'nothing';
+  const byDay = Object.fromEntries(Object.entries({ first, third }).map(([key, bar]) => [key, bar?.c ?? 0]));
+  const kinds = new Set(bars.map((b) => (b.c > b.o ? 'up' : 'down') as const));
+  return [...kinds].map((kind) => \`\${pick(HEADS, kind)} \${JSON.stringify(byDay)}\`).concat(others.why ?? '', new Date(first.t).toISOString().slice(0, 10)).join(' ');
+}
+export const about = (bars: readonly Bar[], fit?: Fit): string => (fit ? best(bars, { most: -1 }) : bars.reduce((all, b) => all + b.v, 0).toFixed(1));`,
+      ),
+    ).toEqual([]);
   });
 
   it.each([
     ['a file', `import { readFileSync } from 'node:fs';`, 'node:fs'],
     ['a package', `import ws from 'ws';`, '"ws"'],
     ['another part of MATS', `import { Fit } from './fit.ts';`, '"Fit" from "./fit.ts"'],
+    ['a part that only starts to run by being named', `import { type Mats } from '../runtime/mats.ts';`, '"Mats" from "../runtime/mats.ts"'],
+    ['a file without a name', `import './fit.ts';`, 'is not possible here'],
+    ['a whole file as an object', `import * as all from './conditions.ts';`, 'is not possible here'],
     ['the keys', `import { config } from '../config/index.ts';`, '"config" from "../config/index.ts"'],
-    ['something loaded later', `export const x = () => import('node:fs');`, 'nothing may be loaded'],
-    ['the network', `export const x = () => fetch('https://example.com');`, '"fetch" may not be used'],
-    ['the environment', `export const x = () => process.env;`, '"process" may not be used'],
+    ['something loaded later', `export const x = () => import('node:fs');`, 'no place in a calculation'],
+    ['something loaded by a type', `export const x = (y: import('node:fs').Stats) => y;`, 'nothing may be loaded'],
+    ['the network', `export const x = () => fetch('https://example.com');`, '"fetch" is not known here'],
+    ['the environment', `export const x = () => process.env;`, '"process" is not known here'],
+    ['the environment under a name of its own', `const f = (process: string) => process;\nexport const x = () => process.env;`, '"process" has a meaning of its own'],
+    ['the environment by declaring it', `declare const process: { env: string };\nexport const x = process.env;`, 'no place in a calculation'],
+    ['what loads files in a test', `const f = (require: string) => require;`, '"require" has a meaning of its own'],
     ['the maker of functions', `export const x = (() => 1).constructor;`, '"constructor" may not be used'],
-    ['the same by its name', `export const x = ({} as Record<string, number>)['constructor'];`, '"constructor" may not be used'],
-    ['a value declared a function', `export const x = (y: unknown) => (y as () => void)();`, 'declared to be something else'],
-    ['a test for a function', `export const x = (y: unknown) => typeof y === 'function';`, 'being a function'],
+    ['the same by its name', `export const x = ({} as const)['constructor'];`, 'read with pick'],
+    // Found by an independent review: this one compiled, passed the inspection there was then, and would have run.
+    ['the same by a name that is made up', `const k: 'constructor' = 'constructor';\nexport const x = (() => 0)[k]("import('node:fs')")();`, 'read with pick'],
+    ['the same in other letters', `export const x = (() => 1).c\\u006fnstructor;`, '"constructor" may not be used'],
+    ['the same with a type behind it', `export const x = (() => 1).constructor<string>;`, 'no place in a calculation'],
+    ['the same taken apart', `export const { constructor: x } = () => 1;`, '"constructor" may not be used'],
+    ['the same taken apart by a name that is made up', `const k = 'constructor';\nexport const { [k]: x } = () => 1;`, 'no place in a calculation'],
+    ['the parent of an object', `const o = Object;\nexport const x = o.getPrototypeOf([]);`, '"getPrototypeOf" may not be used'],
+    ['the insides of an object', `export const x = Object.getOwnPropertyDescriptors(Math);`, '"getOwnPropertyDescriptors" may not be used'],
+    ['a call in another name', `export const x = last.call(null, [], 1);`, '"call" may not be used'],
+    ['chance', `export const x = () => Math.random();`, '"random" may not be used'],
+    ['the clock', `export const x = () => Date.now();`, 'there is no clock'],
+    ['the clock in another form', `export const x = () => new Date().getTime();`, 'there is no clock'],
+    ['a value declared to be another', `export const x = (y: unknown) => (y as () => void)();`, 'declared to be something else'],
     ['any', `export const x = (y: any) => y;`, '"any" is not allowed'],
     ['a check turned off', `// @ts-ignore\nexport const x = 1;`, 'turn a check off'],
-    ['something on its own', `Math.random();`, 'nothing may happen by itself'],
+    ['something on its own', `Math.abs(1);`, 'no place in a calculation'],
     ['an unknown name', `export const x = () => secret;`, '"secret" is not known here'],
-    ['a way out', `export { Fit } from './fit.ts';`, 'passed on from another file'],
+    ['a way out', `export { Fit } from './fit.ts';`, 'no place in a calculation'],
+    ['a pattern that never ends', `export const x = (y: string) => y.replace(/(a+)+$/, '');`, 'no new regular expression'],
+    ['what is no program text', `export const x = (;`, 'no TypeScript any more'],
   ])('no program text may reach for %s', async (_what, text, why) => {
-    expect((await against('src/team/briefs.ts', text)).join('\n')).toContain(why);
+    expect((await against(BRIEFS, text)).join('\n')).toContain(why);
+  });
+
+  it.each([
+    ['a figure on the sheet', `s.barriers.buy = null`],
+    ['a figure on the sheet, in passing', `(s.price += 1)`],
+    ['a figure on the sheet, by one', `s.price++`],
+    ['a figure on the sheet, by one, before', `++s.price`],
+    ['how MATS calculates', `(Math.min = Math.max)`],
+    ['what an object has', `delete s.open`],
+    ['the order of the trades', `s.past.sort()`],
+    ['the order of the trades, for somebody else', `[1].map(s.past.reverse, s.past)`],
+    ['the number of the trades', `s.past.push(s.past[0]!)`],
+    ['the members of the team', `Object.assign(CONDITION_WORDS, { rising: 'falling' })`],
+    ['what every object has', `Object.defineProperty(s, 'price', { value: 0 })`],
+    ['a list of its own', `new Map([[1, 2]]).set(1, 3)`],
+  ])('nothing may change %s', async (_what, text) => {
+    expect((await against(BRIEFS, `export const x = (s: Sheet) => (${text});`)).join('\n')).toMatch(/may not be used|nothing may be changed|no place in a calculation/);
+  });
+
+  it.each([
+    `export const x = () => { let sum = 0; return sum; };`,
+    `export const x = () => { for (const a of [1]) return a; return 0; };`,
+    `export const x = () => { while (true) return 1; };`,
+    `export const x = () => { throw 'x'; };`,
+    `export const x = async () => 1;`,
+    `export function* x() { return 1; }`,
+    `export const x = function () { return this; };`,
+    `export const x = { get y() { return 1; } };`,
+    `export const x = { y() { return 1; } };`,
+    `export class X {}`,
+    `export enum X { a }`,
+    `export namespace X { export const a = 1; }`,
+    `export default 1;`,
+    `export const x = String.raw\`a\`;`,
+    `export const x = (1, 2);`,
+    `export const x = new Function('return 1')();`,
+    `export const x = Array.from<number>([1]);`,
+  ])('no other form is known: %s', async (text) => {
+    expect(await against(BRIEFS, text)).not.toEqual([]);
+  });
+
+  it('a list gives only what was written into it', () => {
+    expect(pick({ up: 1, down: undefined }, 'up')).toBe(1);
+    expect(pick({ up: 1, down: undefined }, 'down')).toBeUndefined();
+    for (const reach of [() => pick(Object, 'assign'), () => pick(Math, 'random'), () => pick(Function.prototype, 'constructor' as never), () => pick(() => 1, 'constructor' as never), () => pick([1], 'push'), () => pick({}, '__proto__' as never), () => pick({ a: 1 }, 'b' as never)]) expect(reach).toThrow('is not in this list');
   });
 
   it('the page has to stay readable, with the same nine names, and short', async () => {
     expect(await against('TEAM.md', '', (t) => t.replace('## 7. Leader', '## 7. Chief'))).toEqual(['TEAM.md: the name of meta_agent has to stay "Leader"']);
     expect((await against('TEAM.md', '', (t) => t.replace('## The desk', '## Desk')))[0]).toContain('could no longer be read');
     expect((await against('TEAM.md', 'word '.repeat(4_000)))[0]).toContain('much longer');
+    // No exam asks these two, so nobody would notice what a change does to them.
+    const changed = (role: string) => against('TEAM.md', '', (t) => t.replace(new RegExp(`(· \`${role}\`[\\s\\S]*?- \\*\\*Job:\\*\\* )`), '$1Something else. '));
+    expect(await changed('news_reporter')).toEqual([]);
+    for (const role of ['market_agent', 'terminal_agent']) expect(await changed(role)).toEqual([`TEAM.md: the card of ${role} is closed, because no exam would notice what a change does`]);
   });
 });
 

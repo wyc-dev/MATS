@@ -461,7 +461,7 @@ const TEXT = {
   upWhy_silent: ['Too many questions had no answer.', '太多問題沒有得到回答。'],
   upWhy_record: ['The price proved it wrong too often.', '對照價格後，看錯的次數太多。'],
   upWhy_owner: ['You took it back.', '你已將它還原。'],
-  upWhy_crash: ['MATS could not start with it.', 'MATS 無法啟動，已自動還原。'],
+  upWhy_crash: ['MATS could not work with it.', 'MATS 用它無法運作，已自動還原。'],
   upWhy_gone: ['The old model is no longer offered.', '舊模型已經下架。'],
   upWhy_update: ['A new version of MATS took its place.', '已由 MATS 新版本取代。'],
   upWhy_nothing: ['Your AI found nothing worth changing.', '你的 AI 認為沒有需要修改的地方。'],

@@ -62,8 +62,8 @@ export function quiet(analyst: Analyst, sheet: Sheet, { now, mood }: Around): Qu
     case 'onchain_whisperer':
       return unusualFlow(sheet) ? null : 'usual';
     case 'rbc_sentiment_analyst': {
-      const clear = sheet.oddsHere?.clear || sheet.oddsAlways?.clear;
-      return clear || sheet.past.length >= OWN_TRADES || (sheet.category === 'crypto' && extreme(mood)) ? null : 'chance';
+      const known = sheet.oddsHere?.beyondChance || sheet.oddsAlways?.beyondChance;
+      return known || sheet.past.length >= OWN_TRADES || (sheet.category === 'crypto' && extreme(mood)) ? null : 'chance';
     }
     case 'news_reporter':
       return sheet.news.some((h) => h.at !== null && now - h.at < FRESH_NEWS_MS) ? null : 'no_news';

@@ -2,11 +2,13 @@
 // Everybody sees the same short headline of a market. Below it stands only what
 // belongs to that member's job, so that four members bring four different views
 // instead of four times the same.
+// MATS may change this file itself, so it only calculates (upgrade/inspect.ts).
 
 import type { Headline } from '../data/news.ts';
 import { HOUR, turns, type LongWay, type Turn } from './conditions.ts';
 import { meaningOf, paymentNow, tradingNow } from './flow.ts';
 import type { Bar } from './history.ts';
+import { pick } from './pick.ts';
 import type { Call, Track } from './scoreboard.ts';
 import { AHEAD, conditionWhen, SAME_BET, togetherness, type OpenTrade, type PastTrade, type Sheet } from './sheet.ts';
 import type { Condition } from './types.ts';
@@ -44,7 +46,7 @@ function longWayWords({ month, quarter, way }: LongWay): string {
 export function headline(sheet: Sheet, now: number): string {
   const parts = [
     `${sheet.symbol} (${sheet.name}, ${sheet.category}) ${price(sheet.price)}`,
-    sheet.condition ? `condition: ${CONDITION_WORDS[sheet.condition]} for ${sheet.lasting} h` : 'condition: not known, too little history',
+    sheet.condition ? `condition: ${pick(CONDITION_WORDS, sheet.condition)} for ${sheet.lasting} h` : 'condition: not known, too little history',
     `the long way: ${longWayWords(sheet.long)}`,
     sheet.usualHour && `a usual hour swings ${pct(sheet.usualHour)}`,
     sheet.expected && `probable size of the move in the next ${AHEAD} hours ${pct(sheet.expected)}, up or down`,
@@ -70,9 +72,9 @@ export function chartBrief(sheet: Sheet, now: number): string {
   };
   const steps = (bars: ReadonlyArray<{ c: number }>, size: number, count: number) => {
     const picked = last(bars, size * count + 1).filter((_, i, all) => (all.length - 1 - i) % size === 0);
-    return picked.slice(1).map((b, i) => signed(b.c / picked[i]!.c - 1)).join(' ');
+    return picked.slice(1).map((b, i) => signed(b.c / picked.at(i)!.c - 1)).join(' ');
   };
-  const yearAgo = days[days.length - 1 - 365];
+  const yearAgo = days.at(-366);
   const [fast, slow] = [averageOver(last(closes, 120), 20), averageOver(last(closes, 200), 50)];
   // The running hour is not finished: compare the last full one with the same hour of the last days.
   const full = hours.at(-2)!;
@@ -95,51 +97,37 @@ export function chartBrief(sheet: Sheet, now: number): string {
 }
 
 export function flowBrief(sheet: Sheet): string {
-  const { listing, payments, holding, usualHour: usual, book } = sheet;
-  const lines: string[] = [];
-  if (listing.funding !== null) {
-    const week = paymentNow(payments, listing.funding);
-    const [side, dear] = holding.buy > holding.sell ? (['bought', holding.buy] as const) : (['sold', holding.sell] as const);
-    lines.push(
+  const { listing, payments, holding, changes, usualHour: usual, book } = sheet;
+  const week = paymentNow(payments, listing.funding);
+  const [side, dear] = holding.buy > holding.sell ? (['bought', holding.buy] as const) : (['sold', holding.sell] as const);
+  const premiums = payments.map((p) => p.premium).filter(Number.isFinite);
+  const trading = tradingNow(sheet.hours);
+  return [
+    listing.funding !== null &&
       `hourly payment (positive: buyers pay sellers): ${signed(listing.funding, 4)}` +
         (week ? `, usual of 7 days ${signed(week.usual, 4)}, now higher than in ${pct(week.lower, 0)} of those hours` : '') +
         (dear >= 0.0002 ? `; to hold what was ${side} for 8 hours costs about ${pct(dear)}` : ''),
-    );
-  }
-  if (listing.premium !== null) {
-    const past = payments.map((p) => p.premium).filter(Number.isFinite);
-    lines.push(`price against the index: ${signed(listing.premium, 3)}${past.length > 24 ? `, usual of 7 days ${signed(mean(past), 3)}` : ''}`);
-  }
-  if (listing.openInterest) lines.push(`open in this market: ${dollars(listing.openInterest * sheet.price)}`);
-  for (const change of sheet.changes) {
-    lines.push(`last ${change.hours} h: open amount ${signed(change.open, 1)} while the price went ${signed(change.price)}: ${meaningOf(change)}`);
-  }
-  if (sheet.changes.length === 0) lines.push('how the open amount changed: not known yet, MATS has only just begun to write it down');
-  const trading = tradingNow(sheet.hours);
-  if (trading) {
-    lines.push(
-      `volume: last hour ${trading.lastHour.toFixed(1)}x, last 4 hours ${trading.fourHours.toFixed(1)}x the average hour of 14 days`,
-      `size of an average order: ${dollars(trading.order)} in the last 4 hours, ${dollars(trading.usualOrder)} usually`,
-    );
-  }
-  if (book && usual) {
-    lines.push(`orders waiting within ${pct(book.within)}: ${dollars(book.buyers)} to buy, ${dollars(book.sellers)} to sell (they can be withdrawn at any time)`);
-  }
-  return lines.join('\n');
+    listing.premium !== null && `price against the index: ${signed(listing.premium, 3)}${premiums.length > 24 ? `, usual of 7 days ${signed(mean(premiums), 3)}` : ''}`,
+    listing.openInterest && `open in this market: ${dollars(listing.openInterest * sheet.price)}`,
+    ...changes.map((change) => `last ${change.hours} h: open amount ${signed(change.open, 1)} while the price went ${signed(change.price)}: ${meaningOf(change)}`),
+    changes.length === 0 && 'how the open amount changed: not known yet, MATS has only just begun to write it down',
+    trading && `volume: last hour ${trading.lastHour.toFixed(1)}x, last 4 hours ${trading.fourHours.toFixed(1)}x the average hour of 14 days`,
+    trading && `size of an average order: ${dollars(trading.order)} in the last 4 hours, ${dollars(trading.usualOrder)} usually`,
+    book && usual && `orders waiting within ${pct(book.within)}: ${dollars(book.buyers)} to buy, ${dollars(book.sellers)} to sell (they can be withdrawn at any time)`,
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 /** How many markets of each kind stand higher than a day ago. */
 export function breadth(markets: ReadonlyArray<{ category: string; priceChangePercent: number; volume24h: number }>): string {
-  const kinds = new Map<string, number[]>();
-  for (const m of [...markets].sort((a, b) => b.volume24h - a.volume24h)) {
-    const list = kinds.get(m.category) ?? [];
-    if (list.length < 40 && m.volume24h > 100_000) list.push(m.priceChangePercent / 100);
-    kinds.set(m.category, list);
-  }
-  return [...kinds]
-    .filter(([, moves]) => moves.length >= 3)
-    .map(([kind, moves]) => {
-      const middle = [...moves].sort((a, b) => a - b)[Math.floor(moves.length / 2)]!;
+  const liveliest = markets.toSorted((a, b) => b.volume24h - a.volume24h);
+  return [...new Set(liveliest.map((m) => m.category))]
+    .map((kind) => ({ kind, traded: liveliest.filter((m) => m.category === kind && m.volume24h > 100_000).slice(0, 40) }))
+    .filter(({ traded }) => traded.length >= 3)
+    .map(({ kind, traded }) => {
+      const moves = traded.map((m) => m.priceChangePercent / 100);
+      const middle = moves.toSorted((a, b) => a - b).at(Math.floor(moves.length / 2))!;
       return `${kind}: ${moves.filter((m) => m > 0).length} of ${moves.length} higher than a day ago, the middle one ${signed(middle)}`;
     })
     .join('\n');
@@ -150,13 +138,13 @@ export function oddsBrief(sheet: Sheet, now: number): string {
   const odds = (title: string, o: typeof oddsHere) =>
     o &&
     `${title}: ${o.cases} cases, higher ${AHEAD} hours later in ${pct(o.up, 0)}, average ${signed(o.mean)}, half of the moves smaller than ${pct(o.typical)}; ` +
-      (o.clear ? 'clearly more than chance' : 'not clearly different from chance');
+      (o.beyondChance ? 'clearly more than chance' : 'not clearly different from chance');
   const mine = past.filter((t) => now - t.closedAt < 60 * 24 * HOUR);
   const tally = (trades: readonly PastTrade[]) =>
     `${trades.filter((t) => t.gain > 0).length} of ${trades.length} won, ${dollars(trades.reduce((sum, t) => sum + t.gain, 0))} together`;
   const alike = condition ? mine.filter((t) => conditionWhen(hours, t.openedAt) === condition) : [];
   return [
-    condition && odds(`after hours in which this market was ${CONDITION_WORDS[condition]} (100 days)`, oddsHere),
+    condition && odds(`after hours in which this market was ${pick(CONDITION_WORDS, condition)} (100 days)`, oddsHere),
     odds('after any hour (100 days)', oddsAlways),
     mine.length > 0 ? `MATS's own trades here in 60 days: ${tally(mine)}` : 'MATS has not closed a trade here in 60 days',
     ...(['buy', 'sell'] as const).map((side) => {
@@ -186,18 +174,18 @@ export const worldBrief = (headlines: readonly Headline[], now: number): string 
 /** For the member who watches the money: the open trades, and which of them are really the same bet. */
 export function riskBrief(sheets: readonly Sheet[], equity: number): string {
   const open = sheets.filter((s) => s.open);
-  const lines = open.map((s) => {
+  const stops = open.map((s) => {
     const { stop, side, thesis } = s.open!;
     const left = stop ? ((s.price - stop) / s.price) * (side === 'buy' ? 1 : -1) : null;
     return `${s.symbol}: ${left === null ? 'no stop is known' : `the stop is ${pct(left)} away${s.usualHour ? `, ${(left / s.usualHour).toFixed(1)} usual hours` : ''}`}; opened because: ${thesis || 'no reason was written down'}`;
   });
-  for (let i = 0; i < open.length; i++) {
-    for (let j = i + 1; j < open.length; j++) {
-      const same = togetherness(open[i]!.hours, open[j]!.hours);
-      if (same !== null && Math.abs(same) >= SAME_BET) lines.push(`${open[i]!.symbol} and ${open[j]!.symbol} moved together ${same.toFixed(2)} in the last month (1 = the same bet, -1 = the opposite one)`);
-    }
-  }
-  return `account ${dollars(equity)}, open trades together ${dollars(open.reduce((sum, s) => sum + s.open!.gain, 0))}\n${lines.join('\n')}`;
+  const pairs = open.flatMap((a, i) =>
+    open.slice(i + 1).flatMap((b) => {
+      const same = togetherness(a.hours, b.hours);
+      return same !== null && Math.abs(same) >= SAME_BET ? [`${a.symbol} and ${b.symbol} moved together ${same.toFixed(2)} in the last month (1 = the same bet, -1 = the opposite one)`] : [];
+    }),
+  );
+  return `account ${dollars(equity)}, open trades together ${dollars(open.reduce((sum, s) => sum + s.open!.gain, 0))}\n${[...stops, ...pairs].join('\n')}`;
 }
 
 export function trackWords(track: Track): string {
@@ -214,8 +202,8 @@ export function mistakesBrief(calls: readonly Call[], now: number): string {
 
 /** The last trades and what the reviews said about them, newest first. */
 export function lessons(past: readonly PastTrade[], now: number): string {
-  return [...past]
-    .sort((a, b) => b.closedAt - a.closedAt)
+  return past
+    .toSorted((a, b) => b.closedAt - a.closedAt)
     .slice(0, 6)
     .map(
       (t) =>

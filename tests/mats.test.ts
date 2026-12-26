@@ -149,6 +149,17 @@ describe('a look', () => {
     expect(played.mats.books.closedTrades('paper')).toMatchObject([{ closeReason: 'consensus', exitThesis: 'the leader wants to close', entryThesis: 'the leader wants to buy' }]);
   });
 
+  it('that is cut short is told to those who look after the upgrades', async () => {
+    const played = await running(['BTC']);
+    const broke = vi.spyOn(played.mats.upgrades, 'broke');
+    const err = new TypeError("Cannot read properties of undefined (reading 'v')");
+    vi.spyOn(played.mats.desk, 'look').mockRejectedValueOnce(err);
+    await played.mats.trader.round(true);
+    expect(broke).toHaveBeenCalledWith(err);
+    await played.mats.trader.round(true);
+    expect(broke).toHaveBeenCalledOnce();
+  });
+
   it('is only shown as thinking while somebody is asked', async () => {
     const played = await running(['BTC']);
     const seen: Array<number | null> = [];

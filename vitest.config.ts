@@ -14,6 +14,8 @@ export default defineConfig({
     pool: 'threads',
     maxWorkers: 1,
     minWorkers: 1,
+    // MATS runs them itself before it takes over a change, on slow computers too and while the team is at work.
+    testTimeout: 60_000,
     // Without this vitest looks for a PostCSS setup in every folder above this one.
     css: false,
   },

@@ -18,6 +18,7 @@ import type { Fit } from '../team/fit.ts';
 import type { Scoreboard } from '../team/scoreboard.ts';
 import type { Answer, Question } from '../team/team.ts';
 import { MEMBERS, type Member } from '../team/types.ts';
+import { OPEN_FILES } from './edits.ts';
 import { hasWeakness, improve, type AskAuthor, type Stage } from './improve.ts';
 import { examineNewer, findGone, findNewer, membersWith, type Shop } from './newer.ts';
 import { Steps, type CodeStep, type ModelStep, type Step, type StepWhy } from './steps.ts';
@@ -95,6 +96,16 @@ export class Upgrades {
     const step = this.steps.onTrial();
     if (!step || (failure !== null && !ITS_FAULT.has(failureOf(failure)))) return;
     this.steps.set(step.id, failure === null ? { heard: (step.heard ?? 0) + 1 } : { lost: (step.lost ?? 0) + 1 });
+  }
+
+  /**
+   * A look was cut short. If that happened in a file an upgrade may change, no question could be made, and none could be
+   * made at the next look either: the newest change goes back at once, on trial or not.
+   */
+  broke(err: unknown): void {
+    if (!(err instanceof Error) || !OPEN_FILES.some((file) => err.stack?.includes(file))) return;
+    const step = this.steps.all().find((s) => s.kind === 'code' && (s.state === 'trial' || s.state === 'kept'));
+    if (step && !this.ending) void this.takeBack(step, 'crash', err.message.slice(0, 200));
   }
 
   /** Between two looks, when the agents have done their own lessons. A second call while one is running does nothing. */

@@ -95,9 +95,9 @@ describe('the condition of a market', () => {
     const hours = bars(quiet);
     const odds = oddsAfter(hours, null, 4)!;
     expect(odds.cases).toBeLessThanOrEqual(hours.length / 4);
-    expect(odds.clear).toBe(false);
+    expect(odds.beyondChance).toBe(false);
     const always = oddsAfter(bars(Array.from({ length: 1000 }, (_, i) => 100 * 1.001 ** i)), null, 4)!;
-    expect(always).toMatchObject({ up: 1, clear: true });
+    expect(always).toMatchObject({ up: 1, beyondChance: true });
     expect(oddsAfter(hours, 'falling', 4)).toBeNull();
   });
 
@@ -295,7 +295,7 @@ describe('what binds the leader', () => {
     expect(swing.barriers.buy).toMatchObject({ why: expect.stringMatching(/^the long way points against it: -\d/), figures: { month: expect.any(Number), quarter: expect.any(Number) } });
     expect([barrier(sheet('BTC', { days: daysTo(100, 0.002) }), 'buy'), barrier(sheet('BTC', { days: daysTo(100, 0.002) }), 'sell')]).toEqual([null, 'long']);
     // Clear odds against it.
-    const odds = { ...sheet('BTC'), oddsHere: { cases: 90, up: 0.2, mean: -0.01, typical: 0.01, clear: true } };
+    const odds = { ...sheet('BTC'), oddsHere: { cases: 90, up: 0.2, mean: -0.01, typical: 0.01, beyondChance: true } };
     expect(barriersFor(odds, everything)).toMatchObject({ buy: { rule: 'odds' }, sell: null });
   });
 
@@ -412,7 +412,7 @@ describe('who has something to say', () => {
     expect(say(odds!, {}, '')).toBe('chance');
     expect(say(odds!, { past: pastTrades('BTC', [1, 1, 1, 1]) })).toBe('chance');
     expect(say(odds!, { past: pastTrades('BTC', [1, 1, 1, 1, 1]) })).toBeNull();
-    const clear = { ...sheet('BTC'), oddsHere: { cases: 90, up: 0.7, mean: 0.01, typical: 0.01, clear: true } };
+    const clear = { ...sheet('BTC'), oddsHere: { cases: 90, up: 0.7, mean: 0.01, typical: 0.01, beyondChance: true } };
     expect(nothingToSay(odds!, clear, around)).toBeNull();
   });
 

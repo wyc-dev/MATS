@@ -33,7 +33,7 @@ const ROUNDS = 4;
 const LONGER = 1.5;
 
 /** Closed files the author needs to know: what is measured, and what can be calculated from it. */
-const TO_READ = ['src/team/sheet.ts', 'src/team/conditions.ts'] as const;
+const TO_READ = ['src/team/sheet.ts', 'src/team/conditions.ts', 'src/team/pick.ts'] as const;
 
 interface Improvement extends Training {
   scoreboard: Scoreboard;
@@ -67,7 +67,12 @@ Choose by the measured weaknesses. When neither they nor the files call for a ch
 
 Open to you: ${OPEN_FILES.join(', ')}. Everything else is closed: the measuring, the rules that bind the Leader, orders, stops, limits, the exam and the records. The program reads the answers of the agents by their present form; it has to stay.
 
-Program text: TypeScript under "strict", "noUncheckedIndexedAccess" and "noUnusedLocals", in the style of the file. It only calculates and writes sentences: no new imports except types and what sheet.ts, conditions.ts and briefs.ts export, no "any", no files, no network, no clock (the time is given as "now"). It must work when a market is new and has little history.
+Program text: TypeScript under "strict", "noUncheckedIndexedAccess" and "noUnusedLocals", in the style of the file. It only calculates and writes sentences, and it is read before it is run; anything else in it is refused:
+- it is made of constants, functions, "if" and "return". No loops, no "let", no assignment, no classes, no "this", "async", "throw" or "function" expression. Nothing is changed after it was made: map, filter, flatMap and reduce instead of a loop, toSorted instead of sort, [...list, x] instead of push;
+- an entry is read by its written name, by pick(list, name) from "./pick.ts", or by .at(number) in a row;
+- new imports are only types ("import type") and what sheet.ts, conditions.ts, briefs.ts and pick.ts export;
+- no "any", no "as" except "as const", no new regular expression, no files, no network, no clock (the time is given as "now").
+It must work when a market is new and has little history.
 What the agents read is plain English: short sentences, no names of indicators, every figure measured or calculated, none invented.
 
 Your answer has exactly this form, with a FILE block for every file, and nothing else:

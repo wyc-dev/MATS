@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { leaderDesks, makeExam, mark } from '../src/team/exam.ts';
 import { realFigures } from '../src/team/figures.ts';
 import { Fit, MOST_AT_ONCE } from '../src/team/fit.ts';
-import { ROLES, editionFor, handbook, readHandbook } from '../src/team/handbook.ts';
+import { ROLES, editionFor, reader, readHandbook } from '../src/team/handbook.ts';
 import { instructionsFor } from '../src/team/instructions.ts';
 import { undecided } from '../src/team/rules.ts';
 import { AHEAD } from '../src/team/sheet.ts';
@@ -53,14 +53,15 @@ describe('the page all nine agents share', () => {
       writeFileSync(file, text);
       utimesSync(file, second, second);
     };
+    const page = reader(file);
     write(PAGE, 1_000);
-    expect(handbook(file).cards.meta_agent.name).toBe('Leader');
+    expect(page().cards.meta_agent.name).toBe('Leader');
     write(PAGE.replace('## 7. Leader', '## 7. Chief'), 2_000);
-    expect(handbook(file).cards.meta_agent.name).toBe('Chief');
+    expect(page().cards.meta_agent.name).toBe('Chief');
     write('nothing', 3_000);
-    expect(handbook(file).cards.meta_agent.name).toBe('Chief');
+    expect(page().cards.meta_agent.name).toBe('Chief');
     write(PAGE, 4_000);
-    expect(handbook(file).cards.meta_agent.name).toBe('Leader');
+    expect(page().cards.meta_agent.name).toBe('Leader');
     expect(statSync(file).mtimeMs).toBe(4_000_000);
   });
 

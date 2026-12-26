@@ -139,6 +139,7 @@ export class Trader {
         if (look && !run.paused) await this.look(wanted);
       } catch (err) {
         log.error(`The round was cut short: ${say(err)}`);
+        upgrades.broke(err);
       }
     });
     if (!done.acquired || run.paused || isShuttingDown()) return;

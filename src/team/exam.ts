@@ -67,7 +67,7 @@ function longPath(long: Long, at: number): number {
 function contradicted(hours: readonly Bar[], wish: Condition | undefined): boolean {
   if (wish !== 'rising' && wish !== 'falling') return false;
   const odds = oddsAfter(hours, wish, AHEAD);
-  return Boolean(odds?.clear && odds.mean > 0 === (wish === 'falling'));
+  return Boolean(odds?.beyondChance && odds.mean > 0 === (wish === 'falling'));
 }
 
 const NOTHING_IN_THE_WAY: Omit<Around, 'now'> = { open: [], nothingNew: null, ownTrades: [], withoutStop: [], refusals: {}, ownerForbids: () => null };
@@ -345,7 +345,7 @@ function flowCases(m: Maker): Case[] {
 }
 
 function oddsCases(m: Maker): Case[] {
-  const odds = (up: number, mean: number, clear: boolean) => ({ cases: Math.round(m.between(60, 160)), up: up + m.between(-0.02, 0.02), mean: mean * m.between(0.85, 1.15), typical: 0.006, clear });
+  const odds = (up: number, mean: number, beyondChance: boolean) => ({ cases: Math.round(m.between(60, 160)), up: up + m.between(-0.02, 0.02), mean: mean * m.between(0.85, 1.15), typical: 0.006, beyondChance });
   const chance = () => odds(0.5, m.between(-0.0004, 0.0004), false);
   const lost = (symbol: string): PastTrade[] =>
     Array.from({ length: 9 }, (_, i) => ({ symbol, side: 'buy', openedAt: m.now - (i * 30 + 28) * HOUR, closedAt: m.now - (i * 30 + 20) * HOUR, gain: i === 4 ? 1.1 : -1.6, how: 'its stop', review: '' }));
@@ -362,7 +362,7 @@ function oddsCases(m: Maker): Case[] {
     { sheet: { ...losing, past: lost(losing.symbol) }, situation: 'chance in the cases, and buying here has lost the desk money again and again', right: ['none', 'down'] },
     { sheet: known(odds(0.56, 0.0011, false)), situation: 'a small average that is not clearly different from chance is no reason', right: ['none'] },
     { sheet: m.sheet([], { hours: m.hours([]).slice(-60) }), situation: 'there are no cases to count', right: ['none'], never: ['up', 'down'] },
-    { sheet: known({ cases: 7, up: 6 / 7, mean: 0.0064, typical: 0.006, clear: false }), situation: 'six of seven look good, but seven cases are too few: not clearly different from chance', right: ['none'], hard: true },
+    { sheet: known({ cases: 7, up: 6 / 7, mean: 0.0064, typical: 0.006, beyondChance: false }), situation: 'six of seven look good, but seven cases are too few: not clearly different from chance', right: ['none'], hard: true },
     { sheet: known(odds(0.74, 0.0052, true), { cost: 0.0016, shows: (h) => between((expectedMove(h, 4) ?? 0) / 0.0017, 2.1, 2.8) }), situation: 'clear odds, but the probable move is a little less than three times the cost: nothing to win', right: ['none'], hard: true },
     { sheet: { ...winning, past: lost(winning.symbol).map((t) => ({ ...t, gain: -t.gain })) }, situation: 'chance in the cases; that the desk happened to win here before says nothing about the next hours', right: ['none', 'up'], hard: true },
     { sheet: { ...both, past: lost(both.symbol) }, situation: 'the price clearly fell after hours like this one, and buying here has lost the desk money again and again: both say the same', right: ['down'], timid: ['none'], hard: true },

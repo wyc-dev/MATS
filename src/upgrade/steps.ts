@@ -25,7 +25,7 @@ export type StepWhy =
   | 'silent' // too many questions without an answer
   | 'record' // the price proved it clearly wrong
   | 'owner' // the owner took it back
-  | 'crash' // MATS could not start any more (written by scripts/start.mjs)
+  | 'crash' // MATS could not start any more (written by scripts/start.mjs), or could not put a question together
   | 'gone' // the AI program no longer had the old model
   | 'update' // a new version from GitHub has replaced it (written by scripts/update.mjs)
   | 'nothing' // the AI saw nothing worth changing

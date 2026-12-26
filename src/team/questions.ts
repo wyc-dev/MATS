@@ -1,9 +1,11 @@
 // ─── The questions ───
 // Put together here and nowhere else, so that an exam (exam.ts) asks exactly
 // what is asked in earnest.
+// MATS may change this file itself, so it only calculates (upgrade/inspect.ts).
 
 import { chartBrief, flowBrief, headline, lessons, newsBrief, oddsBrief, riskBrief } from './briefs.ts';
 import { handbook, type Role } from './handbook.ts';
+import { pick } from './pick.ts';
 import { teamView, type Voice } from './rules.ts';
 import type { PastTrade, Sheet } from './sheet.ts';
 import type { Analyst, Side } from './types.ts';
@@ -11,7 +13,7 @@ import type { Analyst, Side } from './types.ts';
 type PriceAt = (symbol: string, at: number) => number | null;
 
 const join = (parts: ReadonlyArray<string | false | null | undefined>) => parts.filter(Boolean).join('\n\n');
-const nameOf = (role: Role) => handbook().cards[role].name;
+const nameOf = (role: Role) => pick(handbook().cards, role).name;
 
 /** What everybody knows about the day. */
 export interface Day {
@@ -33,7 +35,7 @@ export function analystQuestion(analyst: Analyst, sheets: readonly Sheet[], day:
     rbc_sentiment_analyst: () => join([day.mood && `Fear and greed among the holders of coins: ${day.mood}`, perMarket((s) => oddsBrief(s, now))]),
     news_reporter: () => join([day.worldNews && `The world:\n${day.worldNews}`, perMarket((s) => newsBrief(s, now, (at) => day.priceAt(s.symbol, at)))]),
   };
-  return join([own[analyst](), record]);
+  return join([pick(own, analyst)(), record]);
 }
 
 /** `sheets`: those with an open trade. */
@@ -61,7 +63,10 @@ export interface LeaderCase {
 export function leaderQuestion(cases: readonly LeaderCase[], more: { rules: string; records: string; past: readonly PastTrade[]; now: number }): string {
   const { now, past } = more;
   const about = ({ sheet, voices, watch }: LeaderCase) => {
-    const barred = sheet.open ? [] : (['buy', 'sell'] as const).map((side) => sheet.barriers[side] && `${side} is not possible now: ${sheet.barriers[side].why}`);
+    const barred = (['buy', 'sell'] as const).map((side) => {
+      const barrier = pick(sheet.barriers, side);
+      return !sheet.open && barrier && `${side} is not possible now: ${barrier.why}`;
+    });
     const said = voices.flatMap(({ member, weight, opinion: o }) =>
       o ? [`- ${nameOf(member)} (weight ${weight.toFixed(2)}): ${o.view} ${o.view === 'none' ? '' : `${o.strength.toFixed(2)} `}${o.why}${o.wrongIf ? ` Wrong if: ${o.wrongIf}` : ''}`] : [],
     );

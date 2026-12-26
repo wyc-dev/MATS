@@ -74,21 +74,24 @@ export function readHandbook(text: string): Handbook {
   return { desk: section('The desk'), view: section('A view'), cards: Object.fromEntries(cards) as Record<Role, Card> };
 }
 
-const FILE = fileURLToPath(new URL('../../TEAM.md', import.meta.url));
-let known: { at: number; book: Handbook } | null = null;
-
 /** Read again when the page has changed. A page that cannot be used leaves the last good one in force. */
-export function handbook(file = FILE): Handbook {
-  try {
-    const at = statSync(file).mtimeMs;
-    if (known?.at !== at) known = { at, book: readHandbook(readFileSync(file, 'utf8')) };
-  } catch (err) {
-    if (!known) throw new Error(`TEAM.md cannot be used: ${err instanceof Error ? err.message : String(err)}. "git checkout TEAM.md" brings it back.`);
-    log.error(`TEAM.md cannot be used, the team works on by the last good one: ${err instanceof Error ? err.message : String(err)}`);
-    known.at = 0;
-  }
-  return known.book;
+export function reader(file: string): () => Handbook {
+  let known: { at: number; book: Handbook } | null = null;
+  return () => {
+    try {
+      const at = statSync(file).mtimeMs;
+      if (known?.at !== at) known = { at, book: readHandbook(readFileSync(file, 'utf8')) };
+    } catch (err) {
+      if (!known) throw new Error(`TEAM.md cannot be used: ${err instanceof Error ? err.message : String(err)}. "git checkout TEAM.md" brings it back.`);
+      log.error(`TEAM.md cannot be used, the team works on by the last good one: ${err instanceof Error ? err.message : String(err)}`);
+      known.at = 0;
+    }
+    return known.book;
+  };
 }
+
+/** The page as it is now. It takes no other file: an upgrade may use it, and has no business with one. */
+export const handbook = reader(fileURLToPath(new URL('../../TEAM.md', import.meta.url)));
 
 /** One line for each of the nine. */
 export const whoDoesWhat = (book: Handbook): string => ROLES.map((r) => book.cards[r]).map((c) => `- ${c.name}: ${c.job}. Hands to: ${c.handsTo}.`).join('\n');

@@ -109,7 +109,7 @@ export interface Odds {
   /** Half of the moves were smaller than this. */
   typical: number;
   /** Clearly more than chance: the mean lies two standard errors from zero. */
-  clear: boolean;
+  beyondChance: boolean;
 }
 
 /** What the price did in the `ahead` hours after past hours of this condition; null for all conditions together. */
@@ -126,7 +126,7 @@ export function oddsAfter(hours: readonly Candle[], condition: Condition | null,
     up: moves.filter((m) => m > 0).length / moves.length,
     mean: average,
     typical: middle(moves.map(Math.abs)),
-    clear: Math.abs(average) > (2 * deviation) / Math.sqrt(moves.length),
+    beyondChance: Math.abs(average) > (2 * deviation) / Math.sqrt(moves.length),
   };
 }
 
