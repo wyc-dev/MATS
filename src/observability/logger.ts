@@ -34,6 +34,14 @@ const prodFormat = combine(
   json()
 );
 
+let running = false;
+/**
+ * From now on an unexpected error is written down and MATS goes on: open trades
+ * need it. Before that, an error ends the program, so that `npm start` can start
+ * it again and take back an upgrade that is the cause.
+ */
+export const keepGoing = () => void (running = true);
+
 const logger = winston.createLogger({
   level: config.system.logLevel,
   format: config.system.isProduction ? prodFormat : devFormat,
@@ -43,7 +51,7 @@ const logger = winston.createLogger({
       handleRejections: true,
     }),
   ],
-  exitOnError: false,
+  exitOnError: () => !running,
 });
 
 // File transport in production

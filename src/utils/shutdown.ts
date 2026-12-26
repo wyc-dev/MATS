@@ -66,7 +66,7 @@ export async function gracefulShutdown(signal: string, exitCode = EXIT_OFF): Pro
 
 export function setupShutdownHandlers(): void {
   // Ctrl+C, a normal kill, and closing the window MATS runs in.
-  // (Unexpected errors are written down by the logger; they do not end the program.)
+  // (For unexpected errors see `keepGoing` in the logger.)
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
     process.on(signal, () => {
       void gracefulShutdown(signal);

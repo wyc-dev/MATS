@@ -153,6 +153,8 @@ export class Server {
   private readonly watching = new Set<http.ServerResponse>();
   private timer: NodeJS.Timeout | null = null;
   private soon: NodeJS.Timeout | null = null;
+  /** The page is served as soon as possible; everything behind it runs a moment later. */
+  ready = false;
 
   constructor(parts: ServerParts, port: number, host = process.env['API_HOST']?.trim() || '127.0.0.1') {
     this.parts = parts;
@@ -251,7 +253,7 @@ export class Server {
       return;
     }
     // Is MATS up? Answers everybody, and tells nothing else.
-    if (pathname === '/api/health') return send(res, 200, { app: 'mats' });
+    if (pathname === '/api/health') return send(res, 200, { app: 'mats', ready: this.ready });
     if (pathname === '/api/events') return this.follow(req, res);
     if (!pathname.startsWith('/api/')) return this.page(res, pathname);
 

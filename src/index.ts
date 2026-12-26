@@ -3,7 +3,7 @@
 import { config } from './config/index.ts';
 import { dataPath } from './config/data-dir.ts';
 import { getCliLoginManager, initializeLLM } from './llm/index.ts';
-import { rootLogger as log } from './observability/logger.ts';
+import { keepGoing, rootLogger as log } from './observability/logger.ts';
 import { Mats } from './runtime/mats.ts';
 import { routesOf } from './runtime/routes.ts';
 import { Server } from './server.ts';
@@ -40,3 +40,5 @@ if (shouldAutoOpenBrowser()) openBrowserUrl(address);
 
 await initializeLLM();
 mats.start();
+keepGoing();
+server.ready = true;

@@ -109,7 +109,7 @@ describe('the access token', () => {
     }
     expect((await post(`${base}/api/press`)).status).toBe(401);
     expect((await fetch(`${base}/api/status`, { headers: own })).status).toBe(200);
-    expect(await (await fetch(`${base}/api/health`)).json()).toEqual({ app: 'mats' });
+    expect(await (await fetch(`${base}/api/health`)).json()).toEqual({ app: 'mats', ready: false });
     // The page itself asks for the token.
     expect((await fetch(base)).status).toBe(200);
   });

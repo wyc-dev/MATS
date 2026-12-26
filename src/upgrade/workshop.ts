@@ -189,8 +189,8 @@ export class Bench {
     const over = new Promise<void>((resolve) => child.once('close', () => resolve(void (ended = true))));
     try {
       for (const until = Date.now() + START_MS; Date.now() < until && !ended; ) {
-        const reply = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(2_000) }).catch(() => null);
-        if (reply?.ok) return null;
+        const health = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(2_000) }).then((r) => r.json() as Promise<{ ready?: boolean }>).catch(() => null);
+        if (health?.ready) return null;
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
       return `MATS did not start with it:\n${said.slice(-LAST_WORDS)}`;
