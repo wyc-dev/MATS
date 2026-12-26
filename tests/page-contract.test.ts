@@ -44,14 +44,29 @@ describe('what the page asks for', () => {
     expect([...codes].filter((code) => !words.includes(`  err_${code}: [`))).toEqual([]);
   });
 
+  /** The words of a type that is nothing but a list of words. */
+  const list = (file: string, type: string) => [...new RegExp(`^(?:export )?type ${type} =([\\s\\S]*?);`, 'm').exec(read(file))![1]!.matchAll(/'(\w+)'/g)].map(([, word]) => word!);
+
+  it('and everything that can happen to an upgrade has its sentence', () => {
+    const words = read('../ui/src/i18n.tsx');
+    const texts = [
+      ...list('../src/upgrade/steps.ts', 'StepState').map((x) => `up_${x}`),
+      ...list('../src/upgrade/steps.ts', 'StepWhy').map((x) => `upWhy_${x}`),
+      ...list('../src/upgrade/improve.ts', 'Stage').map((x) => `upStage_${x}`),
+      ...list('../src/upgrade/workshop.ts', 'Obstacle').map((x) => `upNo_${x}`),
+    ];
+    expect(texts.length).toBeGreaterThan(24);
+    expect(texts.filter((text) => !words.includes(`  ${text}: [`))).toEqual([]);
+  });
+
   it('and every rule that can stop a trade has its sentence', () => {
-    const rules = [.../^export type Rule =([\s\S]*?);/m.exec(read('../src/team/rules.ts'))![1]!.matchAll(/'(\w+)'/g)].map(([, rule]) => rule!);
-    const own = /^export type Rule =([\s\S]*?);/m.exec(read('../ui/src/types.ts'))![1]!;
+    const rules = list('../src/team/rules.ts', 'Rule');
+    const own = list('../ui/src/types.ts', 'Rule');
     const plain = read('../ui/src/plain.ts');
     const words = read('../ui/src/i18n.tsx');
     expect(rules.length).toBeGreaterThan(12);
     for (const rule of rules) {
-      expect(own, rule).toContain(`'${rule}'`);
+      expect(own).toContain(rule);
       expect(plain.includes(`case '${rule}'`) || words.includes(`  no_${rule}: [`), rule).toBe(true);
     }
   });

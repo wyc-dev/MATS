@@ -611,18 +611,10 @@ export class AntigravityCliProvider implements LLMProvider {
     try {
       const { stdout } = await this.runner('agy', ['models'], { timeout: CLI_STATUS_TIMEOUT_MS });
       const parsed: ProviderModelInfo[] = [];
-      for (const rawLine of stdout.split('\n')) {
-        const line = rawLine.trim();
-        if (!line || line.startsWith('Fetching')) continue;
-        const [id, label] = line.split('\t');
-        if (id && label) {
-          parsed.push({
-            id: id.trim(),
-            label: label.trim(),
-            provider: 'antigravity',
-            category: inferAgyCategory(id.trim()),
-          });
-        }
+      for (const line of stdout.split('\n')) {
+        const [id = '', label] = line.split('\t').map((s) => s.trim());
+        // Everything else it prints is a sentence.
+        if (/^[a-z\d]+(?:[-.:][a-z\d]+)+$/i.test(id)) parsed.push({ id, label: label || id, provider: 'antigravity', category: inferAgyCategory(id) });
       }
       if (parsed.length > 0) {
         this.modelCache = { models: parsed, ts: Date.now() };

@@ -178,7 +178,7 @@ describe('one AI for all, or one for each', () => {
       }
       if (bin === 'agy' && args[0] === 'models') {
         return {
-          stdout: 'Fetching available models...\ngemini-4-neon-xhigh\tGemini Neon (XHigh)\ngemini-4-hydrogen-medium\tGemini Hydrogen (Medium)\n',
+          stdout: 'Fetching available models...\ngemini-4-neon-xhigh\tGemini Neon (XHigh)\ngemini-4-hydrogen-medium\tGemini Hydrogen (Medium)\ngemini-5-neon-high\n',
           stderr: '',
         };
       }
@@ -223,8 +223,8 @@ describe('one AI for all, or one for each', () => {
       loginCommand: 'agy login',
     });
     const agyModels = await agy.listModels();
-    expect(agyModels).toHaveLength(2);
-    expect(agyModels[0]!.id).toBe('gemini-4-neon-xhigh');
+    // Also one that comes without a label.
+    expect(agyModels.map((m) => m.label)).toEqual(['Gemini Neon (XHigh)', 'Gemini Hydrogen (Medium)', 'gemini-5-neon-high']);
     const agyRes = await agy.chat({
       messages: [{ role: 'user', content: 'check' }],
       temperature: 0.2,
