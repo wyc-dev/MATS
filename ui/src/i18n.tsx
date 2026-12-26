@@ -458,8 +458,8 @@ const TEXT = {
   upTry: ['Try it', '試用'],
   upBack: ['Take back', '還原'],
   upNo_no_git: [
-    'Your AI cannot change the program here: MATS was not installed with “git clone”. Newer models work all the same.',
-    '在這裡 AI 無法改進程式：MATS 不是用「git clone」安裝的。新模型不受影響。',
+    'Your AI cannot change the program here, because this computer has no git. Install it from git-scm.com and start MATS again. Newer models work all the same.',
+    '這台電腦沒有安裝 git，AI 無法改進程式。從 git-scm.com 安裝後，重新啟動 MATS 即可。新模型不受影響。',
   ],
   upNo_no_branch: ['Your AI cannot change the program: the folder shows an old state of MATS.', 'AI 無法改進程式：資料夾目前是 MATS 的舊狀態。'],
   upNo_own_changes: [

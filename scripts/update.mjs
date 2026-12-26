@@ -5,10 +5,10 @@
 // and `.env`: nothing here touches them. Changes MATS has made to its own program
 // were made for the version before; the new one takes their place.
 
-import { changeUpgrades, git, isMats, MATS_ITSELF, port, say, stop } from './common.mjs';
+import { changeUpgrades, git, isClone, isMats, MATS_ITSELF, port, say, stop } from './common.mjs';
 
-if (git('rev-parse', '--show-toplevel') === null) {
-  stop('This folder was not made with "git clone", so it cannot be updated by itself.', 'Get the new version from https://github.com/wyc-dev/MATS, and move the folder "data" and the file ".env" into it.');
+if (!isClone()) {
+  stop('MATS was downloaded, and there is no git on this computer that could update it.', 'Download it again from https://github.com/wyc-dev/MATS and put it over this folder: your trades and settings stay.');
 }
 if (await isMats(`http://localhost:${port()}`)) stop('MATS is running. Turn it off first (Ctrl+C in its window, or the power button on the page).');
 

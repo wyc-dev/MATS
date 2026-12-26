@@ -10,7 +10,8 @@ import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { changeUpgrades, git, isMats, port, ROOT, say, stop } from './common.mjs';
+import { becomeClone } from './clone.mjs';
+import { changeUpgrades, git, isClone, isMats, port, ROOT, say, stop } from './common.mjs';
 
 const UI = join(ROOT, 'ui');
 const LOG = join(ROOT, 'logs', 'mats.log');
@@ -51,25 +52,29 @@ function install(folder, what) {
   writeFileSync(mark, wanted);
 }
 
-/** The time of the last change in a file or folder. */
-function changed(path) {
-  const info = statSync(path, { throwIfNoEntry: false });
-  if (!info) return 0;
-  if (!info.isDirectory()) return info.mtimeMs;
-  return Math.max(0, ...readdirSync(path).map((name) => changed(join(path, name))));
+/** What the dashboard is built of: every file with its size and time. */
+function sources() {
+  const all = createHash('sha256');
+  const read = (name) => {
+    const info = statSync(join(UI, name), { throwIfNoEntry: false });
+    if (info?.isDirectory()) for (const inside of readdirSync(join(UI, name)).sort()) read(join(name, inside));
+    else if (info) all.update(`${name} ${info.size} ${info.mtimeMs}\n`);
+  };
+  for (const name of ['src', 'public', 'index.html', 'package.json', 'vite.config.ts']) read(name);
+  return all.digest('hex');
 }
 
-/** A dashboard built before the last update would show the old one. */
+/** Not "older than its sources": the files of an update carry the time at which they were written, not at which they came. */
 function buildDashboard() {
-  const built = changed(join(UI, 'dist', 'index.html'));
-  const sources = ['src', 'public', 'index.html', 'package.json', 'vite.config.ts'].map((name) => changed(join(UI, name)));
-  if (built > Math.max(...sources)) return;
+  const mark = join(UI, 'dist', '.built-from');
+  const now = sources();
+  if (existsSync(mark) && readFileSync(mark, 'utf-8') === now) return;
 
   say('  Building the dashboard …');
   const done = spawnSync(process.execPath, [join(UI, 'node_modules', 'vite', 'bin', 'vite.js'), 'build'], { cwd: UI, encoding: 'utf-8' });
-  if (done.status === 0) return;
+  if (done.status === 0) return writeFileSync(mark, now);
   say(done.stderr || done.error?.message || '');
-  if (!built) stop('The dashboard could not be built. The lines above say why.');
+  if (!existsSync(join(UI, 'dist', 'index.html'))) stop('The dashboard could not be built. The lines above say why.');
   say('  The dashboard could not be built, so you see the one from before.');
 }
 
@@ -108,6 +113,7 @@ function logFile() {
 
 /** Says so when a newer MATS is out. Fetching it stays the user's decision: this program can hold a trading key. */
 function lookForUpdate() {
+  if (!isClone()) return;
   execFile('git', ['fetch', '--quiet'], { cwd: ROOT, timeout: 30_000 }, (err) => {
     if (!err && Number(git('rev-list', '--count', 'HEAD..@{upstream}')) > 0) say('  A newer MATS is out. To get it: stop MATS, type "npm run update", and start it again.\n');
   });
@@ -193,6 +199,7 @@ async function run(address) {
 if (Number(process.versions.node.split('.')[0]) < NODE_NEEDED) {
   stop(`MATS needs Node.js ${NODE_NEEDED} or newer; this computer has ${process.versions.node}.`, 'Get it from https://nodejs.org and start MATS again.');
 }
+becomeClone();
 install(ROOT, 'MATS');
 install(UI, 'the dashboard');
 

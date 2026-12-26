@@ -1,0 +1,6 @@
+# The same line ends on every computer: MATS finds the pieces of its own text it changes by them.
+* text=auto eol=lf
+*.bat text eol=crlf
+
+# In a file downloaded from GitHub this line names the version it was made of. See scripts/clone.mjs.
+scripts/downloaded.txt export-subst

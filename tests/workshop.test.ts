@@ -176,3 +176,83 @@ describe('npm run update', () => {
     expect(git(['status', '--porcelain'], home)).toBe('');
   });
 });
+
+describe('a download without a history', () => {
+  const repository = fileURLToPath(new URL('..', import.meta.url));
+  let folder = '';
+  let github = '';
+  const env = () => ({
+    ...process.env,
+    MATS_DATA_DIR: '',
+    MATS_ENV_FILE: 'none',
+    API_PORT: '9',
+    // Where git looks when the program says "github.com".
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: `url.${github}.insteadOf`,
+    GIT_CONFIG_VALUE_0: 'https://github.com/wyc-dev/MATS.git',
+  });
+  const run = (...args: string[]) => spawnSync(process.execPath, args, { cwd: folder, encoding: 'utf8', env: env() });
+  const becomeClone = () => run('-e', "import('./scripts/clone.mjs').then((m) => m.becomeClone())");
+  /** What GitHub hands out as a file, unpacked over the folder. */
+  const download = () => {
+    mkdirSync(folder, { recursive: true });
+    execFileSync('sh', ['-c', 'git archive --format=tar MATS_Backend | tar x -C "$0"', folder], { cwd: root });
+  };
+
+  beforeEach(() => {
+    git(['branch', '-m', 'MATS_Backend']);
+    git(['config', 'uploadpack.allowFilter', 'true']);
+    cpSync(join(repository, 'scripts'), join(root, 'scripts'), { recursive: true });
+    cpSync(join(repository, '.gitattributes'), join(root, '.gitattributes'));
+    commit('scripts');
+    github = `file://${root}`;
+    folder = join(root, '..', 'home');
+    download();
+  });
+
+  it('names its version, and becomes a clone that can be updated and can upgrade itself', async () => {
+    const version = git(['rev-parse', 'HEAD']);
+    expect(read('scripts/downloaded.txt', folder).trim()).toBe(version);
+    becomeClone();
+    expect(git(['rev-parse', 'HEAD'], folder)).toBe(version);
+    expect(git(['status', '--porcelain'], folder)).toBe('');
+    expect(await new Workshop(folder, join(folder, 'data', 'upgrade')).obstacle()).toBeNull();
+    write('src/a.ts', 'export const a = 9;\n');
+    commit('news');
+    expect(run('scripts/update.mjs')).toMatchObject({ status: 0, stdout: expect.stringContaining('Done') as string });
+    expect(read('src/a.ts', folder)).toBe('export const a = 9;\n');
+    expect(git(['rev-parse', 'HEAD'], folder)).toBe(git(['rev-parse', 'HEAD']));
+  });
+
+  it('is updated by unpacking a newer one over it, which takes the place of its own upgrades', async () => {
+    becomeClone();
+    vi.stubEnv('GIT_CONFIG_COUNT', '1');
+    vi.stubEnv('GIT_CONFIG_KEY_0', env().GIT_CONFIG_KEY_0);
+    vi.stubEnv('GIT_CONFIG_VALUE_0', env().GIT_CONFIG_VALUE_0);
+    expect(await upgrade(new Workshop(folder, join(folder, 'data', 'upgrade')), 'mine', 'changed\n')).not.toBeNull();
+    expect(read('TEAM.md', folder)).toBe('changed\n');
+    write('data/evolution/upgrades.json', JSON.stringify({ steps: [{ id: 1, kind: 'code', state: 'kept' }] }), folder);
+    write('src/a.ts', 'export const a = 9;\n');
+    commit('news');
+    download();
+    becomeClone();
+    expect(read('TEAM.md', folder)).toBe('one\ntwo\nthree\n');
+    expect(git(['rev-parse', 'HEAD'], folder)).toBe(git(['rev-parse', 'HEAD']));
+    expect(git(['status', '--porcelain'], folder)).toBe('');
+    expect(JSON.parse(read('data/evolution/upgrades.json', folder))).toEqual({ steps: [{ id: 1, kind: 'code', state: 'back', why: 'update' }] });
+  });
+
+  it('stays as it is when GitHub cannot be reached, and leaves a clone of the owner alone', () => {
+    const there = github;
+    github = `${there}-nowhere`;
+    becomeClone();
+    expect(existsSync(join(folder, '.git'))).toBe(false);
+    expect(run('scripts/update.mjs')).toMatchObject({ status: 1, stdout: expect.stringContaining('Download it again') as string });
+    github = there;
+    git(['init', '--quiet', '-b', 'mine'], folder);
+    commit('mine', folder);
+    const mine = git(['rev-parse', 'HEAD'], folder);
+    becomeClone();
+    expect(git(['rev-parse', 'HEAD'], folder)).toBe(mine);
+  });
+});

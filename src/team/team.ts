@@ -183,7 +183,9 @@ export class Team {
   private async study({ sheets, equity, past }: LookInput, day: Day, hear: Hear): Promise<{ analysts: Map<Analyst, Opinion[]>; money: Wish[] | null }> {
     const { now } = day;
     const analysts = new Map<Analyst, Opinion[]>();
-    const awake = ANALYSTS.filter((a) => !this.scoreboard.isResting(a, now) || blockOf(this.lastAsked.get(a) ?? 0) !== blockOf(now));
+    // When no newspaper could be reached there is nothing to read.
+    const canStudy = (a: Analyst) => a !== 'news_reporter' || day.worldNews.length > 0 || sheets.some((s) => s.news.length > 0);
+    const awake = ANALYSTS.filter((a) => canStudy(a) && (!this.scoreboard.isResting(a, now) || blockOf(this.lastAsked.get(a) ?? 0) !== blockOf(now)));
     const asked = awake.map(async (analyst) => {
       this.lastAsked.set(analyst, now);
       const record = this.recordFor(analyst, now);

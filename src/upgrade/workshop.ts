@@ -5,7 +5,7 @@
 // in the history, and one command takes it back.
 
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import os from 'node:os';
 import { dirname, join } from 'node:path';
@@ -23,7 +23,7 @@ const LAST_WORDS = 3_500;
 
 /** Why MATS cannot change its own program here. */
 export type Obstacle =
-  | 'no_git' // not got with git: a ZIP file, or a container
+  | 'no_git' // downloaded, and there is no git on this computer; or in a container
   | 'no_branch' // an old state is being looked at
   | 'own_changes' // the owner has changed files and not committed them
   | 'no_keeper'; // not started with "npm start": nobody would start it again
@@ -75,8 +75,8 @@ export class Workshop {
   }
 
   async obstacle(): Promise<Obstacle | null> {
-    const top = await this.git(['rev-parse', '--show-toplevel']);
-    if (!top.ok || realpathSync(top.text) !== realpathSync(this.root)) return 'no_git';
+    // Not one that belongs to a folder above. Asked without git: a Mac that has none would open an installer.
+    if (!existsSync(join(this.root, '.git'))) return 'no_git';
     if (!(await this.git(['symbolic-ref', '-q', 'HEAD'])).ok) return 'no_branch';
     if ((await this.told(['status', '--porcelain', '--untracked-files=no'])) !== '') return 'own_changes';
     return process.env['MATS_KEEPER'] === '1' ? null : 'no_keeper';

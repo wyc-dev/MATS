@@ -34,13 +34,19 @@ export async function isMats(address) {
   }
 }
 
+/** This folder has a history of its own: not one of a folder above it. */
+export const isClone = () => existsSync(join(ROOT, '.git'));
+
+/** A Mac without Apple's developer tools would open an installer nobody has asked for, so that is looked up first. */
+export const hasGit = () => (process.platform !== 'darwin' || spawnSync('xcode-select', ['-p']).status === 0) && git('--version') !== null;
+
 /** Who makes MATS's own commits (src/upgrade/workshop.ts). */
 export const MATS_ITSELF = 'mats@localhost';
 
 /** The answer of git without the last line break; null when it refused. */
 export function git(...args) {
   const own = ['core.hooksPath=/dev/null', 'commit.gpgsign=false', 'user.name=MATS', `user.email=${MATS_ITSELF}`].flatMap((s) => ['-c', s]);
-  const done = spawnSync('git', [...own, ...args], { cwd: ROOT, encoding: 'utf-8', env: { ...process.env, GIT_EDITOR: 'true' } });
+  const done = spawnSync('git', [...own, ...args], { cwd: ROOT, encoding: 'utf-8', env: { ...process.env, GIT_EDITOR: 'true', GIT_TERMINAL_PROMPT: '0' } });
   return done.status === 0 ? done.stdout.trimEnd() : null;
 }
 
