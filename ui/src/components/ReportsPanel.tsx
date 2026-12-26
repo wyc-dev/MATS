@@ -1,5 +1,6 @@
 import { Download, FileText } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { LANGUAGES } from '../../../src/shared/languages.ts';
 import { api } from '../api';
 import { useI18n } from '../i18n';
 import { useApp } from '../state';
@@ -14,7 +15,7 @@ function Day({ report: { day, trades, won, result }, canPrint }: { report: Repor
   const { notify } = useApp();
   const [look] = useTheme();
   const [busy, run] = useBusy();
-  const date = new Intl.DateTimeFormat(lang === 'zh' ? 'zh-TW' : 'en-GB', { weekday: 'short', month: 'short', day: 'numeric' }).format(new Date(`${day}T12:00`));
+  const date = new Intl.DateTimeFormat(LANGUAGES[lang].dates, { weekday: 'short', month: 'short', day: 'numeric' }).format(new Date(`${day}T12:00`));
 
   const show = () => {
     // Opened at once: a browser does not let a page open a window later.

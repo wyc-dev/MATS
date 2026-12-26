@@ -31,7 +31,7 @@ export function instructionsFor(member: Member, language: string, notes: readonl
     ANALYSTS.some((analyst) => analyst === member) && book.view,
     notes.length > 0 && `Your own notes, made after cases you once got wrong:\n${notes.map((n) => `- ${n}`).join('\n')}`,
     `Answer with JSON only, one entry for every market in the question:\n${pick(ANSWERS, member)}`,
-    `Write why and wrongIf in ${language}, so that someone who has never traded understands them: short sentences, everyday words, no abbreviations, no names of indicators. Keep the figures.`,
+    `Write why and wrongIf in ${language}, so that someone who has never traded understands them: short sentences, everyday words, no abbreviations, no names of indicators. Keep the figures, each written exactly as it stands in the question: 1,234.5 stays 1,234.5 in every language.`,
   ]
     .filter(Boolean)
     .join('\n\n');

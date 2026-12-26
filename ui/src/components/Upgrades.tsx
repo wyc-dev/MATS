@@ -4,9 +4,16 @@ import { pct } from '../format';
 import { useI18n } from '../i18n';
 import { useApp, useNow } from '../state';
 import type { Upgrade, UpgradeState } from '../types';
-import { Badge, Button, Switch, useBusy, type Tone } from './ui';
+import { Badge, Button, Switch, useBusy, type BadgeProps } from './ui';
 
-const TONES: Record<UpgradeState, Tone> = { offered: 'accent', testing: 'accent', trial: 'warn', kept: 'good', back: 'neutral', refused: 'neutral' };
+const BADGES: Record<UpgradeState, BadgeProps> = {
+  offered: { strong: true },
+  testing: { signal: 'good', busy: true },
+  trial: { signal: 'warn' },
+  kept: { signal: 'good' },
+  back: {},
+  refused: {},
+};
 
 function Step({ step }: { step: Upgrade }) {
   const { t, why, ago } = useI18n();
@@ -20,7 +27,7 @@ function Step({ step }: { step: Upgrade }) {
       <div>
         <p className="upgrades-name">
           <strong>{step.kind === 'model' ? t('upModel', { to: step.to ?? '', from: step.from ?? '' }) : step.title || t('upProgram')}</strong>
-          <Badge tone={TONES[state]}>{t(`up_${state}`)}</Badge>
+          <Badge {...BADGES[state]}>{t(`up_${state}`)}</Badge>
         </p>
         {step.kind === 'code' && step.detail && !step.why && <p>{step.detail}</p>}
         <p className="muted">

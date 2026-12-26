@@ -11,6 +11,7 @@ import { handleProviderRoute } from '../llm/provider-routes.ts';
 import { maskSecret } from '../llm/provider-store.ts';
 import { findBrowser } from '../report/print.ts';
 import type { ReportKind } from '../report/reports.ts';
+import { LANGS, LANGUAGES, savedLanguage, type Lang } from '../shared/languages.ts';
 import { Document, Refusal, type Routes, type ServerParts } from '../server.ts';
 import { takeWords } from '../team/assistant.ts';
 import { allAssignments, assign, modelFor, release } from '../team/models.ts';
@@ -42,6 +43,10 @@ function oneOf<T extends string>(value: unknown, words: readonly T[]): T {
   if (word === undefined) throw bad(`One of these is needed: ${words.join(', ')}`);
   return word;
 }
+/** A page from before an update still says `zh`. */
+function languageIn(value: unknown): Lang {
+  return savedLanguage(value) ?? oneOf(value, LANGS);
+}
 function yesOrNo(value: unknown): boolean {
   if (typeof value !== 'boolean') throw bad('true or false is needed');
   return value;
@@ -62,7 +67,7 @@ const CHOICES: Record<string, (mats: Mats, value: unknown) => void> = {
     settings.setPeriod(numberIn(value, 1, 60));
     trader.restartClock();
   },
-  language: ({ settings }, value) => settings.setLanguage(oneOf(value, ['en', 'zh'])),
+  language: ({ settings }, value) => settings.setLanguage(languageIn(value)),
   dailyReport: ({ settings, reports }, value) => {
     settings.setDailyReport(yesOrNo(value));
     void reports.catchUp();
@@ -179,7 +184,7 @@ export function routesOf(mats: Mats, turnOff: () => void): Pick<ServerParts, 'ro
       const kind = oneOf(query.get('as') ?? 'html', Object.keys(REPORT_KINDS) as ReportKind[]);
       const report = await reports.of(query.get('day') ?? '');
       if (!report) throw new Refusal('no_report', 'Nothing is known about this day', 404);
-      const language = oneOf(query.get('language') ?? settings.get().language, ['en', 'zh']);
+      const language = languageIn(query.get('language') ?? settings.get().language);
       const file = await reports.file(report, kind, language, oneOf(query.get('look') ?? 'dark', ['dark', 'light']));
       if (file === null) throw new Refusal('cannot_print', 'No browser on this computer could print it', 501);
       return new Document(REPORT_KINDS[kind], file, kind === 'html' ? undefined : reports.nameOf(report, kind));
@@ -190,7 +195,7 @@ export function routesOf(mats: Mats, turnOff: () => void): Pick<ServerParts, 'ro
       const words = textIn(body, 'words', 4_000);
       const { language, tradingMarkets: chosen } = settings.get();
       const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      const taken = await takeWords(words, rules.get(), { language: mats.languageName(language), zone, chosen }, mats.askAssistant).catch((err: unknown) => {
+      const taken = await takeWords(words, rules.get(), { language: LANGUAGES[language].forAi, zone, chosen }, mats.askAssistant).catch((err: unknown) => {
         throw new Refusal('ai_failed', err instanceof Error ? err.message : String(err), 502);
       });
       rules.set(taken.rules, taken.reply);
@@ -205,7 +210,7 @@ export function routesOf(mats: Mats, turnOff: () => void): Pick<ServerParts, 'ro
     'POST /api/plain-words': async ({ body }) => {
       const notes = body['notes'];
       if (!Array.isArray(notes) || notes.length === 0 || notes.length > MAX_NOTES || !notes.every((n) => typeof n === 'string' && n.trim() && n.length <= MAX_NOTE_CHARS)) throw bad('Notes are needed');
-      const explained = await plainWords.explain(notes as string[], oneOf(body['language'], ['en', 'zh']), modelFor('terminal_agent')).catch((err: unknown) => {
+      const explained = await plainWords.explain(notes as string[], languageIn(body['language']), modelFor('terminal_agent')).catch((err: unknown) => {
         throw new Refusal('ai_failed', err instanceof Error ? err.message : String(err), 502);
       });
       return { notes: explained };

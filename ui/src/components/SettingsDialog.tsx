@@ -6,6 +6,7 @@ import { howToStart, isLost } from '../plain';
 import { useApp } from '../state';
 import { useTheme } from '../theme';
 import type { TelegramSettings } from '../types';
+import { LanguageChoice } from './LanguageChoice';
 import { Button, Confirm, Dialog, Fold, Segmented, Switch, useBusy } from './ui';
 
 function Row({ title, text, children }: { title: string; text?: ReactNode; children: ReactNode }) {
@@ -169,7 +170,7 @@ const ACCOUNT_TEXT = {
 } as const;
 
 export function SettingsDialog() {
-  const { t, lang, setLang } = useI18n();
+  const { t } = useI18n();
   const { ai, provider, account, open, stage, live } = useApp();
   const accountState = account?.state ?? 'checking';
   const [theme, setTheme] = useTheme();
@@ -179,15 +180,7 @@ export function SettingsDialog() {
     <Dialog title={t('settings')} onClose={() => open(null)}>
       <div className="settings">
         <Row title={t('language')}>
-          <Segmented
-            label={t('language')}
-            value={lang}
-            options={[
-              { value: 'en', label: 'English' },
-              { value: 'zh', label: '繁體中文' },
-            ]}
-            onChange={setLang}
-          />
+          <LanguageChoice />
         </Row>
         <Row title={t('theme')}>
           <Segmented

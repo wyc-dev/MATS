@@ -1,4 +1,5 @@
-/* The colours and shapes of mats.trading and app.mats.trading. */
+/* Black, white and grey, as on mats.trading. A colour says one of three things and nothing else:
+   a price or a result went up or down, a signal light, or the lens round the mouse (sky.css). */
 
 @font-face {
   font-family: 'Sora';
@@ -10,71 +11,62 @@
 :root {
   --font: 'Sora', 'PingFang TC', 'Noto Sans TC', 'Microsoft JhengHei', system-ui, sans-serif;
   --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  --action: #087c6b;
-  --action-hover: #066656;
   --radius: 1rem;
   --radius-control: 0.75rem;
-  --topbar: 68px;
+  --topbar: 72px;
   --tabbar: 0px;
+}
+
+/* Sora has the Latin letters; the others are those of the computer. src/report/page.ts has the same list. */
+:root:lang(zh-CN) {
+  --font: 'Sora', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
+}
+
+:root:lang(ja) {
+  --font: 'Sora', 'Hiragino Sans', 'Noto Sans JP', 'Yu Gothic UI', Meiryo, system-ui, sans-serif;
+}
+
+:root:lang(ko) {
+  --font: 'Sora', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', system-ui, sans-serif;
+}
+
+:root:lang(th) {
+  --font: 'Sora', 'Thonburi', 'Noto Sans Thai', 'Leelawadee UI', system-ui, sans-serif;
+}
+
+/* Sora lacks some of the letters of Vietnamese. */
+:root:lang(vi) {
+  --font: system-ui, 'Segoe UI', Roboto, 'Noto Sans', sans-serif;
 }
 
 :root {
   color-scheme: dark;
-  --background: #0e1719;
-  --foreground: #e7efed;
-  --surface: #142124;
-  --subtle: #19292c;
-  --border: #2a3b3e;
-  --muted: #94a5a6;
-  --accent: #45c7a8;
-  --accent-strong: #68d7bb;
-  --accent-soft: #1c3935;
-  --success: #67c8a9;
-  --warning: #e2b568;
-  --destructive: #f08078;
-  --ring: #3a8678;
-  --edge: rgb(255 255 255 / 0.1);
-  --hairline: rgb(255 255 255 / 0.07);
-  --glass: rgb(6 9 10 / 0.58);
-  --raised: rgb(255 255 255 / 0.05);
-  --well: rgb(255 255 255 / 0.08);
-  --floating: rgb(8 12 13 / 0.96);
-  --chart: #0a1012;
-  --shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 12px 32px -16px rgb(0 0 0 / 70%);
-  --rim: inset 0 1px 0 rgb(255 255 255 / 0.07), inset 0 -1px 0 rgb(0 0 0 / 0.4);
-  --overlay: rgb(2 6 23 / 0.6);
-  --page:
-    radial-gradient(48rem 32rem at 0% 0%, rgb(69 199 168 / 0.1), transparent 70%),
-    radial-gradient(44rem 30rem at 100% 0%, rgb(80 130 230 / 0.07), transparent 70%),
-    radial-gradient(48rem 36rem at 100% 100%, rgb(170 120 255 / 0.06), transparent 70%);
+  --background: #0d0d0e;
+  --foreground: #ececec;
+  --surface: #151516;
+  --subtle: #1d1d1f;
+  --border: #2b2b2d;
+  --muted: #a8a8a8;
+  --up: #3ddc84;
+  --down: #ff7070;
+  --wait: #f5c451;
+  --well: rgb(255 255 255 / 0.07);
+  --shadow: 0 24px 80px -16px rgb(0 0 0 / 0.8);
+  --overlay: rgb(0 0 0 / 0.6);
 }
 
 :root[data-theme='light'] {
   color-scheme: light;
-  --background: #f5f7f7;
-  --foreground: #162329;
+  --background: #f5f5f5;
+  --foreground: #141414;
   --surface: #ffffff;
-  --subtle: #f1f5f4;
-  --border: #d5dfdc;
-  --muted: #56646b;
-  --accent: #0a9f87;
-  --accent-strong: #087c6b;
-  --accent-soft: #dff1ec;
-  --success: #147e67;
-  --warning: #855509;
-  --destructive: #b8423d;
-  --ring: #3f9e8c;
-  --edge: rgb(22 35 41 / 0.1);
-  --hairline: rgb(22 35 41 / 0.09);
-  --glass: rgb(255 255 255 / 0.78);
-  --raised: rgb(255 255 255 / 0.9);
-  --well: rgb(22 35 41 / 0.06);
-  --floating: rgb(250 253 252 / 0.98);
-  --chart: #ffffff;
-  --shadow: 0 1px 2px rgb(16 35 38 / 4%), 0 12px 32px -16px rgb(8 124 107 / 20%);
-  --rim: inset 0 1px 0 rgb(255 255 255 / 0.9);
-  --overlay: rgb(16 35 38 / 0.35);
-  --page:
-    radial-gradient(48rem 32rem at 0% 0%, rgb(10 159 135 / 0.1), transparent 70%),
-    radial-gradient(44rem 30rem at 100% 0%, rgb(80 130 230 / 0.06), transparent 70%);
+  --subtle: #f0f0f0;
+  --border: #e0e0e0;
+  --muted: #525252;
+  --up: #14803c;
+  --down: #c8302c;
+  --wait: #c58500;
+  --well: rgb(0 0 0 / 0.055);
+  --shadow: 0 24px 80px -16px rgb(0 0 0 / 0.28);
+  --overlay: rgb(0 0 0 / 0.35);
 }

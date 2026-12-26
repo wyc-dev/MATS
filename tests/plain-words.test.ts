@@ -17,14 +17,14 @@ function fakeAi(answer?: (notes: string[]) => string) {
 describe('the AI team in plain words', () => {
   it('asks once for all notes, in order, and never twice for the same note', async () => {
     const { asked, plain } = fakeAi();
-    expect(await plain.explain(['a', 'b', 'a'], 'zh', 'm')).toEqual(['plain: a', 'plain: b', 'plain: a']);
-    expect(await plain.explain(['b', 'c'], 'zh', 'm')).toEqual(['plain: b', 'plain: c']);
+    expect(await plain.explain(['a', 'b', 'a'], 'zh-TW', 'm')).toEqual(['plain: a', 'plain: b', 'plain: a']);
+    expect(await plain.explain(['b', 'c'], 'zh-TW', 'm')).toEqual(['plain: b', 'plain: c']);
     expect(asked).toEqual([['a', 'b'], ['c']]);
   });
 
   it('shares one question between two open pages, and asks again in another language', async () => {
     const { asked, plain } = fakeAi();
-    await Promise.all([plain.explain(['a'], 'zh', 'm'), plain.explain(['a'], 'zh', 'm')]);
+    await Promise.all([plain.explain(['a'], 'zh-TW', 'm'), plain.explain(['a'], 'zh-TW', 'm')]);
     expect(asked).toHaveLength(1);
     await plain.explain(['a'], 'en', 'm');
     expect(asked).toHaveLength(2);

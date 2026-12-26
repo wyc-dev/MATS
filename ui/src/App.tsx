@@ -18,6 +18,7 @@ import { StatusHero } from './components/StatusHero';
 import { TeamPanel } from './components/TeamPanel';
 import { TellAI } from './components/TellAI';
 import { useI18n, type TextKey } from './i18n';
+import { Sky } from './sky/Sky';
 import { useApp } from './state';
 
 type Tab = 'trade' | 'ai' | 'results';
@@ -157,6 +158,7 @@ export function App() {
 
   return (
     <>
+      <Sky />
       <Header />
       <main className={`page ${setup ? 'page-setup' : ''} ${stage === 'offline' && live ? 'page-stale' : ''}`}>
         <StatusHero onPickMarket={pickMarket} />

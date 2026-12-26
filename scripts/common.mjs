@@ -27,6 +27,9 @@ function setting(name) {
 
 export const port = () => setting('API_PORT') || '3456';
 
+/** Where MATS keeps trades, settings and everything it has learnt. */
+export const dataFolder = () => resolve(ROOT, setting('MATS_DATA_DIR') || 'data');
+
 /** Where this computer finds MATS: src/server.ts has to come to the same answer. */
 export function addressOfMats() {
   const host = setting('API_HOST');
@@ -64,7 +67,7 @@ export function git(...args) {
 
 /** Changes the steps MATS has written down about its upgrades. `change` gets each one and returns true when it has changed it. */
 export function changeUpgrades(change) {
-  const file = join(resolve(ROOT, setting('MATS_DATA_DIR') || 'data'), 'evolution', 'upgrades.json');
+  const file = join(dataFolder(), 'evolution', 'upgrades.json');
   try {
     const book = JSON.parse(readFileSync(file, 'utf-8'));
     if (book.steps.filter(change).length > 0) writeFileSync(file, JSON.stringify(book, null, 2));

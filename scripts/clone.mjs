@@ -6,6 +6,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { changeUpgrades, git, hasGit, isClone, ROOT, say } from './common.mjs';
+import { t } from './words.mjs';
 
 const HOME = 'https://github.com/wyc-dev/MATS.git';
 const BRANCH = 'MATS_Backend';
@@ -20,7 +21,7 @@ export function becomeClone() {
   const again = isClone();
   if (again && git('config', MARK) === null) return;
 
-  say('  Preparing later updates …');
+  say(`  ${t('win_preparing')}`);
   const done = [
     ...(again ? [] : [['init', '--quiet'], ['symbolic-ref', 'HEAD', `refs/heads/${BRANCH}`], ['config', MARK, 'true'], ['remote', 'add', 'origin', HOME]]),
     // All files of this version in one go: git would ask for them one by one, which takes minutes.

@@ -360,8 +360,8 @@ describe('what the page may ask', () => {
     const { mats, post, refused } = await desk();
     await post('/api/settings', { risk: 'bold' });
     expect(mats.settings.get()).toMatchObject({ risk: 'bold', leverage: 5 });
-    await post('/api/settings', { leverage: 2, dailyReport: true, language: 'zh' });
-    expect(mats.settings.get()).toMatchObject({ leverage: 2, dailyReport: true, language: 'zh' });
+    await post('/api/settings', { leverage: 2, dailyReport: true, language: 'zh-TW' });
+    expect(mats.settings.get()).toMatchObject({ leverage: 2, dailyReport: true, language: 'zh-TW' });
     expect(mats.settings.get().risk).toBeUndefined();
     for (const body of [{}, { risk: 'wild' }, { leverage: 11 }, { leverage: '5' }, { positionSizePct: 0 }, { positionSizePct: NaN }, { maxPortionPct: 2 }, { cyclePeriodMinutes: 0 }, { language: 'fr' }, { dailyReport: 'yes' }, { tradeMode: 'real' }, { constructor: 1 }, { __proto__x: 1 }]) {
       expect(await refused('/api/settings', body)).toBe('bad_value');
@@ -400,8 +400,8 @@ describe('what the page may ask', () => {
     expect(mats.view()).toMatchObject({ paused: true, everStarted: true, nextLookAt: null });
     expect(await refused('/api/look')).toBe('paused');
     expect(await refused('/api/agents/exam', { role: 'skeptics' })).toBe('paused');
-    await post('/api/start', { language: 'zh' });
-    expect(mats.view()).toMatchObject({ paused: false, settings: { language: 'zh' } });
+    await post('/api/start', { language: 'zh-TW' });
+    expect(mats.view()).toMatchObject({ paused: false, settings: { language: 'zh-TW' } });
   });
 
   it('closes, deletes and starts over', async () => {

@@ -1,6 +1,8 @@
 // The price chart. Rising bars are hollow and falling bars are filled, so the colour is never the only sign.
+// Two drawings lie on each other: what has a colour of its own keeps it under the lens (styles/sky.css).
 
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { LANGUAGES } from '../../../src/shared/languages.ts';
 import { api } from '../api';
 import { price } from '../format';
 import { useI18n, type TextKey } from '../i18n';
@@ -107,7 +109,7 @@ export function Chart({ symbol, name, last, position }: ChartProps) {
   const slot = shown.length ? plotWidth / shown.length : BAR;
   const x = (i: number) => (i + 0.5) * slot;
 
-  const locale = lang === 'zh' ? 'zh-TW' : 'en-GB';
+  const locale = LANGUAGES[lang].dates;
   const [axisTime, fullTime] = useMemo(() => {
     const day: Intl.DateTimeFormatOptions = { month: 'numeric', day: 'numeric' };
     const clock: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit', hour12: false };
@@ -199,6 +201,22 @@ export function Chart({ symbol, name, last, position }: ChartProps) {
                 </text>
               );
             })}
+            <g className="last-price">
+              <line x1={0} x2={plotWidth} y1={y(end.close)} y2={y(end.close)} />
+              <rect x={plotWidth + 2} y={y(end.close) - 11} width={priceLabels - 2} height={22} rx={5} />
+              <text x={plotWidth + 8} y={y(end.close)} dy="0.35em">
+                {price(end.close)}
+              </text>
+            </g>
+            {at !== null && bar && (
+              <g className="cross">
+                <line x1={x(at)} x2={x(at)} y1={PAD_TOP} y2={HEIGHT - TIME_AXIS} />
+              </g>
+            )}
+          </svg>
+        )}
+        {end && plotWidth > 0 && (
+          <svg className="chart-marks" width={width} height={HEIGHT} aria-hidden>
             {shown.map((b, i) => {
               const up = b.close >= b.open;
               const body = Math.max(1, Math.abs(y(b.open) - y(b.close)));
@@ -222,18 +240,6 @@ export function Chart({ symbol, name, last, position }: ChartProps) {
                   </text>
                 </g>
               ))}
-            <g className="last-price">
-              <line x1={0} x2={plotWidth} y1={y(end.close)} y2={y(end.close)} />
-              <rect x={plotWidth + 2} y={y(end.close) - 11} width={priceLabels - 2} height={22} rx={5} />
-              <text x={plotWidth + 8} y={y(end.close)} dy="0.35em">
-                {price(end.close)}
-              </text>
-            </g>
-            {at !== null && bar && (
-              <g className="cross">
-                <line x1={x(at)} x2={x(at)} y1={PAD_TOP} y2={HEIGHT - TIME_AXIS} />
-              </g>
-            )}
           </svg>
         )}
       </div>

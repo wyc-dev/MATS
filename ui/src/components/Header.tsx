@@ -1,9 +1,11 @@
-import { Bot, Languages, Moon, Pause, Play, Power, Settings, Sun } from 'lucide-react';
+import { Bot, Moon, Pause, Play, Power, Settings, Sun } from 'lucide-react';
 import { useI18n, type TextKey } from '../i18n';
 import { isLost } from '../plain';
+import { Lens } from '../sky/Sky';
 import { useApp } from '../state';
 import { useTheme } from '../theme';
-import { Badge, Button, IconButton } from './ui';
+import { LanguageChoice } from './LanguageChoice';
+import { Badge, Button, IconButton, Light } from './ui';
 
 /** Start or Pause. One button, always in the same place. */
 function MainButton() {
@@ -34,36 +36,34 @@ function AiChip() {
   const nobody = !ai.chosenByUser && isLost(provider);
   const name = nobody ? t('noAi') : t(`ai_${provider.id}` as TextKey);
   const state = t(ready ? 'state_ready' : nobody ? 'stepAi' : `state_${provider.state}`);
-  const tone = ready ? 'good' : isLost(provider) ? 'bad' : 'warn';
   return (
-    <button type="button" className={`ai-chip ai-chip-${tone}`} onClick={() => open('ai')} aria-label={`${name}: ${state}`}>
+    <button type="button" className="ai-chip" onClick={() => open('ai')} aria-label={`${name}: ${state}`}>
       <Bot size={16} aria-hidden />
       <span className="ai-chip-name">{name}</span>
       {!ready && !nobody && <span className="ai-chip-state wide-only">{state}</span>}
-      <span className="dot" aria-hidden />
+      <Light signal={ready ? 'good' : isLost(provider) ? 'bad' : 'warn'} />
     </button>
   );
 }
 
 export function Header() {
-  const { t, lang, setLang } = useI18n();
+  const { t } = useI18n();
   const { mode, open, stage } = useApp();
   const [theme, setTheme] = useTheme();
   return (
     <header className="topbar">
+      <Lens stars />
       <div className="topbar-inner">
         <span className="lockup" role="img" aria-label="MATS, Multi Agent Trading System" />
         {mode === 'real' && (
           <span className="wide-only">
-            <Badge tone="warn">{t('realBadge')}</Badge>
+            <Badge signal="warn">{t('realBadge')}</Badge>
           </span>
         )}
         <div className="topbar-tools">
           <AiChip />
-          <button type="button" className="icon-button with-word wide-only" onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}>
-            <Languages size={16} aria-hidden />
-            {lang === 'zh' ? 'English' : '繁中'}
-          </button>
+          {/* On the first screen of a phone there is room for it; later it is in the settings. */}
+          <LanguageChoice short className={stage === 'setup' ? '' : 'wide-only'} />
           <IconButton
             className="wide-only"
             icon={theme === 'dark' ? Sun : Moon}

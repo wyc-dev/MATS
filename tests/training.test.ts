@@ -76,13 +76,17 @@ describe('figures', () => {
   const question = 'price 59,234.5 | $420k to buy | +0.0019%, 98% of those hours | $50.0m | -5.67% | 3.4 usual hours | 1.29bn';
 
   it('may be written in another way', () => {
-    for (const told of ['$420 thousand', '$420,000', '59234', '59.2k', '-5.7%', '5.67 %', '50 million', '42萬', '12.9億']) {
-      expect(realFigures(told, question), told).toEqual({ named: 1, real: 1, invented: [] });
-    }
+    const ways = [
+      '$420 thousand', '$420,000', '59234', '59.2k', '-5.7%', '5.67 %', '50 million', '42萬', '12.9億',
+      '5千万', '1.29十亿', '５９，２３４', '42만 달러', '5천만', '12.9억', '59.234,5', '59.234', '5,67 %', '0,0019%', '3,4 giờ', '420 nghìn', '50 triệu', '1,29 tỷ',
+      '420 ribu', '50 juta', '1,29 miliar', '4.2 แสน', '50 ล้าน', '1.29 พันล้าน', '420 mil', '1.290 millones', '1,29 mil millones', '50 milhões', '1,29 bilhão',
+    ];
+    for (const told of ways) expect(realFigures(told, question), told).toEqual({ named: 1, real: 1, invented: [] });
   });
 
   it('that stand nowhere in the question are invented', () => {
     expect(realFigures('it rose 99% to 61,000', question).invented).toEqual([99, 61000]);
+    expect(['42 mil', '43만', '420 triệu', '5,8 %', '59.235,1'].map((told) => realFigures(told, question).real)).toEqual([0, 0, 0, 0, 0]);
     expect(realFigures('about 3 hours and 2 reasons', question).named).toBe(0);
   });
 });

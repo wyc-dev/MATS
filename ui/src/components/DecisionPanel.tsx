@@ -3,13 +3,14 @@ import { pct, readable, sameMarket } from '../format';
 import { useI18n } from '../i18n';
 import { closedNow, nameOf, outcomeOf, shortOf, tooDear, type Short } from '../plain';
 import { useApp, useNow } from '../state';
-import { Badge, Empty, Panel, type Tone } from './ui';
+import { Badge, Empty, Panel } from './ui';
 
-const TONES: Record<Short, Tone> = { buy: 'accent', sell: 'accent', close: 'warn', hold: 'neutral', keep: 'neutral', not: 'neutral' };
+/** Something is about to happen to money. */
+const ACTS: readonly Short[] = ['buy', 'sell', 'close'];
 
 /** The markets of which there is nothing to say but that the team waits: named together, so that the others stand out. */
 function Waiting({ symbols }: { symbols: readonly string[] }) {
-  const { t, lang } = useI18n();
+  const { t, lang, list } = useI18n();
   return (
     <li className="verdict">
       <div className="verdict-head">
@@ -19,7 +20,7 @@ function Waiting({ symbols }: { symbols: readonly string[] }) {
         </span>
       </div>
       <p className="said">{t('clear_no_reason')}</p>
-      <p className="muted">{symbols.map((s) => nameOf(s, lang)).join(t('andList'))}</p>
+      <p className="muted">{list(symbols.map((s) => nameOf(s, lang)))}</p>
     </li>
   );
 }
@@ -44,7 +45,7 @@ function Verdict({ symbol }: { symbol: string }) {
         <h3>{nameOf(symbol, lang)}</h3>
         <span className="verdict-marks">
           {view?.condition && <Badge>{t(`is_${view.condition}`)}</Badge>}
-          {short && <Badge tone={TONES[short]}>{t(`short_${short}`)}</Badge>}
+          {short && <Badge strong={ACTS.includes(short)}>{t(`short_${short}`)}</Badge>}
           {!view && <span className="muted">{t('notLookedYet')}</span>}
         </span>
       </div>

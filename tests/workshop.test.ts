@@ -123,19 +123,25 @@ describe('the workshop', () => {
   });
 });
 
+/** The programs that run before MATS does, and the words they say. */
+const REPOSITORY = fileURLToPath(new URL('..', import.meta.url));
+const putScripts = (folder: string) => {
+  for (const part of ['scripts', 'src/words']) cpSync(join(REPOSITORY, part), join(folder, part), { recursive: true });
+};
+const IN_ENGLISH = { LC_ALL: 'en_US.UTF-8' };
+
 describe('npm run update', () => {
-  const scripts = fileURLToPath(new URL('../scripts', import.meta.url));
   let home = '';
   /** An installation that follows `root`, as if that were GitHub. */
   beforeEach(() => {
-    cpSync(scripts, join(root, 'scripts'), { recursive: true });
+    putScripts(root);
     commit('scripts');
     home = join(root, '..', 'home');
     git(['clone', '--quiet', root, home]);
     mkdirSync(join(home, 'data', 'evolution'), { recursive: true });
     write('data/evolution/upgrades.json', JSON.stringify({ steps: [{ id: 1, kind: 'code', state: 'trial', title: 'x' }, { id: 2, kind: 'model', state: 'trial' }], lookedAt: 5 }), home);
   });
-  const update = () => spawnSync(process.execPath, ['scripts/update.mjs'], { cwd: home, encoding: 'utf8', env: { ...process.env, API_PORT: '9', MATS_ENV_FILE: 'none', MATS_DATA_DIR: '' } });
+  const update = () => spawnSync(process.execPath, ['scripts/update.mjs'], { cwd: home, encoding: 'utf8', env: { ...process.env, ...IN_ENGLISH, API_PORT: '9', MATS_ENV_FILE: 'none', MATS_DATA_DIR: '' } });
   const steps = () => (JSON.parse(read('data/evolution/upgrades.json', home)) as { steps: Array<{ state: string; why?: string }> }).steps;
   const news = () => {
     write('src/a.ts', 'export const a = 9;\n');
@@ -164,8 +170,8 @@ describe('npm run update', () => {
     git(['init', '--quiet', '-b', 'theirs', other]);
     write('project.txt', 'their work\n', other);
     commit('theirs', other);
-    cpSync(scripts, join(other, 'scripts'), { recursive: true });
-    const done = spawnSync(process.execPath, ['scripts/update.mjs'], { cwd: other, encoding: 'utf8', env: { ...process.env, API_PORT: '9', MATS_ENV_FILE: 'none', MATS_DATA_DIR: '' } });
+    putScripts(other);
+    const done = spawnSync(process.execPath, ['scripts/update.mjs'], { cwd: other, encoding: 'utf8', env: { ...process.env, ...IN_ENGLISH, API_PORT: '9', MATS_ENV_FILE: 'none', MATS_DATA_DIR: '' } });
     expect(done).toMatchObject({ status: 1, stdout: expect.stringContaining('Download it again') as string });
     expect(await new Workshop(other, join(other, 'data', 'upgrade')).obstacle()).toBe('no_git');
   });
@@ -176,7 +182,7 @@ describe('npm run update', () => {
     await upgrade(new Workshop(home, join(home, 'data', 'upgrade')), 'mine', 'changed\n');
     news();
     // Also when it is started from somewhere else.
-    const done = spawnSync(process.execPath, [join(home, 'scripts', 'update.mjs')], { cwd: root, encoding: 'utf8', env: { PATH: process.env['PATH'], HOME: process.env['HOME'], API_PORT: '9', MATS_ENV_FILE: join(home, 'settings') } });
+    const done = spawnSync(process.execPath, [join(home, 'scripts', 'update.mjs')], { cwd: root, encoding: 'utf8', env: { PATH: process.env['PATH'], HOME: process.env['HOME'], ...IN_ENGLISH, API_PORT: '9', MATS_ENV_FILE: join(home, 'settings') } });
     expect(done).toMatchObject({ status: 0, stdout: expect.stringContaining('Done') as string });
     expect(JSON.parse(read('elsewhere/evolution/upgrades.json', home))).toEqual({ steps: [{ id: 1, kind: 'code', state: 'back', why: 'update' }] });
   });
@@ -209,11 +215,11 @@ describe('npm run update', () => {
 });
 
 describe('a download without a history', () => {
-  const repository = fileURLToPath(new URL('..', import.meta.url));
   let folder = '';
   let github = '';
   const env = () => ({
     ...process.env,
+    ...IN_ENGLISH,
     MATS_DATA_DIR: '',
     MATS_ENV_FILE: 'none',
     API_PORT: '9',
@@ -233,8 +239,8 @@ describe('a download without a history', () => {
   beforeEach(() => {
     git(['branch', '-m', 'MATS_Backend']);
     git(['config', 'uploadpack.allowFilter', 'true']);
-    cpSync(join(repository, 'scripts'), join(root, 'scripts'), { recursive: true });
-    cpSync(join(repository, '.gitattributes'), join(root, '.gitattributes'));
+    putScripts(root);
+    cpSync(join(REPOSITORY, '.gitattributes'), join(root, '.gitattributes'));
     commit('scripts');
     github = `file://${root}`;
     folder = join(root, '..', 'home');

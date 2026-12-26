@@ -6,10 +6,10 @@ import { isLost } from '../plain';
 import { useApp } from '../state';
 import type { ProviderId, ProviderStatus, TestReply } from '../types';
 import { Account, accountOf, LoginTrouble, ModelChoice, SIGN_IN, SigningIn, useLogin, WITH_KEY } from './ConnectAi';
-import { Badge, Button, Dialog, Elapsed, Fold, OutLink, useBusy, type Tone } from './ui';
+import { Badge, Button, Dialog, Elapsed, Fold, OutLink, useBusy, type Signal } from './ui';
 
-const toneOf = (p: ProviderStatus): Tone =>
-  p.state === 'ready' ? 'good' : p.state === 'key_rejected' || p.state === 'no_model' ? 'bad' : p.state === 'unknown' ? 'warn' : 'neutral';
+const signalOf = (p: ProviderStatus): Signal =>
+  p.state === 'ready' ? 'good' : p.state === 'key_rejected' || p.state === 'no_model' ? 'bad' : p.state === 'unknown' ? 'warn' : 'off';
 
 function KeyForm({ provider, onSaved }: { provider: ProviderStatus; onSaved: (now: ProviderStatus, removed: boolean) => void }) {
   const { t, why } = useI18n();
@@ -190,10 +190,8 @@ function Provider({ provider }: { provider: ProviderStatus }) {
           <p className="muted">{t(`aiSub_${id}`)}</p>
         </div>
         <div className="provider-state">
-          <Badge tone={toneOf(provider)} dot>
-            {t(`state_${provider.state}`)}
-          </Badge>
-          {used && ready && <Badge tone="accent">{t('inUse')}</Badge>}
+          <Badge signal={signalOf(provider)}>{t(`state_${provider.state}`)}</Badge>
+          {used && ready && <Badge strong>{t('inUse')}</Badge>}
         </div>
       </div>
       {ready && account && (

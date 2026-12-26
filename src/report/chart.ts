@@ -81,7 +81,7 @@ export function chartOf(report: DayReport, words: Words, { name, width, height, 
     return tooClose ? '' : `<text class="mark" x="${n(Math.min(Math.max(spot.x, left + half), right - half))}" y="${n(spot.y)}" text-anchor="middle">${change(total)}</text>`;
   };
 
-  const said = t('curveText', { from: time(from), highest: change(highest), lowest: change(lowest), result: change(result) });
+  const said = t('rep_curveText', { from: time(from), highest: change(highest), lowest: change(lowest), result: change(result) });
   return `<svg class="chart ${name} ${result < 0 ? 'down' : 'up'}" viewBox="0 0 ${width} ${height}" font-size="${text}" role="img" aria-label="${said}">
 ${grid}${hours}
 <path class="area" d="${path}V${n(zero)}Z"/><path class="line" d="${path}"/>${dots}

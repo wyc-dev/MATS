@@ -3,19 +3,42 @@ import { api } from '../api';
 import { pct } from '../format';
 import { howToStart, missingAnswer, nameOf, whyNoAnswer } from '../plain';
 import { useI18n, type TextKey } from '../i18n';
-import { useApp, useNow } from '../state';
+import { useApp, useNow, type Stage } from '../state';
 import type { LiveData } from '../types';
 import { Setup } from './Setup';
-import { Badge, Button } from './ui';
+import { Badge, Button, Light, type Signal } from './ui';
 
 /** "Bitcoin, Nvidia and gold" is easier than BTC, NVDA, GOLD. */
 function useNames() {
-  const { lang } = useI18n();
+  const { lang, list } = useI18n();
   return (symbols: readonly string[]) => {
     const names = symbols.slice(0, 3).map((s) => nameOf(s, lang));
     const rest = symbols.length - names.length;
-    return names.join(lang === 'zh' ? '、' : ', ') + (rest > 0 ? ` +${rest}` : '');
+    return list(names) + (rest > 0 ? ` +${rest}` : '');
   };
+}
+
+/** Green while it works, yellow while it waits for you, red when something is gone. */
+const SIGNAL: Partial<Record<Stage, Signal>> = {
+  waiting: 'good',
+  thinking: 'good',
+  paused: 'warn',
+  finishing: 'warn',
+  no_market: 'warn',
+  offline: 'bad',
+  account_lost: 'bad',
+  ai_lost: 'bad',
+};
+
+function Title({ children }: { children: ReactNode }) {
+  const { stage } = useApp();
+  const signal = SIGNAL[stage];
+  return (
+    <h1>
+      {signal && <Light signal={signal} busy={stage === 'thinking'} className="hero-light" />}
+      {children}
+    </h1>
+  );
 }
 
 /** One look goes: everybody studies, the Leader decides, the Doubter questions it, the order goes out. */
@@ -47,7 +70,7 @@ function Thinking({ look }: { look: LiveData['look'] }) {
   return (
     <>
       <div className="hero-words">
-        <h1>{t('thinkingTitle', { markets: names(chosen) })}</h1>
+        <Title>{t('thinkingTitle', { markets: names(chosen) })}</Title>
         <p>
           {t('thinkingTime', { time: span(now - (since ?? now)) })}
           {last > 0 && ` · ${t('thinkingLast', { time: span(last) })}`}
@@ -76,7 +99,7 @@ function Waiting() {
   return (
     <>
       <div className="hero-words">
-        <h1>{left > 500 ? t('waitingTitle', { time: span(left) }) : t('waitingSoon')}</h1>
+        <Title>{left > 500 ? t('waitingTitle', { time: span(left) }) : t('waitingSoon')}</Title>
         <p>{last === 0 ? t('waitingFirst') : t(questions > 0 ? 'waitingText' : nothingFits ? 'waitingClosed' : 'waitingQuiet', { ago: ago(last, now), n: questions })}</p>
       </div>
       <Button busy={asked} onClick={lookNow}>
@@ -90,7 +113,7 @@ function Said({ title, children, action }: { title: string; children?: ReactNode
   return (
     <>
       <div className="hero-words">
-        <h1>{title}</h1>
+        <Title>{title}</Title>
         {children}
       </div>
       {action}
@@ -116,10 +139,9 @@ export function StatusHero({ onPickMarket }: { onPickMarket: () => void }) {
 
   return (
     <section className={`hero hero-${stage}`} aria-live="polite">
-      <span className="lattice" aria-hidden />
       {mode === 'real' && (
         <span className="narrow-only hero-real">
-          <Badge tone="warn">{t('realBadge')}</Badge>
+          <Badge signal="warn">{t('realBadge')}</Badge>
         </span>
       )}
       {stage === 'loading' && <Said title={t('loadingTitle')} />}

@@ -5,7 +5,7 @@ import { useI18n, type TextKey } from '../i18n';
 import { hasVoice, isMember, nameOf, ROLES, whyNoAnswer } from '../plain';
 import { useApp, useNow } from '../state';
 import type { Agent, Member, ModelInfo, ProviderId, Role, Said } from '../types';
-import { Badge, Button, Fold, Panel, Stat, Term, useBusy, type Tone } from './ui';
+import { Badge, Button, Fold, Panel, Stat, Term, useBusy, type BadgeProps } from './ui';
 
 /** The models of every connected AI, asked for once someone opens a member. */
 function useModels() {
@@ -161,27 +161,24 @@ function SelfMade({ agent, role }: { agent: Agent; role: Member }) {
   );
 }
 
-const STATUS: Record<'thinking' | 'learning' | 'done' | 'waiting' | 'failed' | 'resting', { text: TextKey; tone: Tone }> = {
-  thinking: { text: 'teamThinking', tone: 'accent' },
-  learning: { text: 'teamLearning', tone: 'accent' },
-  done: { text: 'teamDone', tone: 'good' },
-  waiting: { text: 'teamWaiting', tone: 'neutral' },
-  failed: { text: 'teamFailed', tone: 'bad' },
-  resting: { text: 'teamResting', tone: 'warn' },
+const STATUS: Record<'thinking' | 'learning' | 'done' | 'waiting' | 'failed' | 'resting', { text: TextKey } & BadgeProps> = {
+  thinking: { text: 'teamThinking', signal: 'good', busy: true },
+  learning: { text: 'teamLearning', signal: 'good', busy: true },
+  done: { text: 'teamDone', signal: 'good' },
+  waiting: { text: 'teamWaiting', signal: 'off' },
+  failed: { text: 'teamFailed', signal: 'bad' },
+  resting: { text: 'teamResting', signal: 'warn' },
 };
 const SHOWN = 2;
 
 function Card({ role, status, children }: { role: Role; status?: keyof typeof STATUS; children: ReactNode }) {
   const { t } = useI18n();
+  const { text, ...light } = status ? STATUS[status] : { text: undefined };
   return (
     <li className="member">
       <div className="member-head">
         <h3>{t(`role_${role}`)}</h3>
-        {status && (
-          <Badge tone={STATUS[status].tone} dot={status === 'thinking' || status === 'learning'}>
-            {t(STATUS[status].text)}
-          </Badge>
-        )}
+        {text && <Badge {...light}>{t(text)}</Badge>}
       </div>
       <p className="muted">{t(`roleText_${role}`)}</p>
       {children}

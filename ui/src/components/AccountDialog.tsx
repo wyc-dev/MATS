@@ -1,5 +1,6 @@
 import { Check, ExternalLink, KeyRound, LoaderCircle } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
+import { LANGUAGES } from '../../../src/shared/languages.ts';
 import { api, ApiError } from '../api';
 import { roundUsd, usd, usdChange } from '../format';
 import { useI18n, type TextKey } from '../i18n';
@@ -27,7 +28,7 @@ function Connected({ account, onSwitch, onAgain }: { account: AccountView; onSwi
         notify(why(err), true);
       }
     });
-  const date = new Intl.DateTimeFormat(lang === 'zh' ? 'zh-TW' : 'en-GB', { dateStyle: 'long' });
+  const date = new Intl.DateTimeFormat(LANGUAGES[lang].dates, { dateStyle: 'long' });
   return (
     <>
       <dl className="stats stats-3">

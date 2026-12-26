@@ -10,7 +10,7 @@ import type { AccountView, LiveData, Market, Position, ProvidersReply, ProviderS
 type DialogName = 'ai' | 'account' | 'settings' | 'off' | 'token';
 
 /** What MATS is doing at this moment. */
-type Stage =
+export type Stage =
   | 'loading'
   | 'offline'
   | 'setup'

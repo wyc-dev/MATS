@@ -5,8 +5,9 @@
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { closingWords } from '../shared/closings.ts';
-import { nameOf, ticker, type Lang } from '../shared/names.ts';
+import { endOf } from '../shared/closings.ts';
+import type { Lang } from '../shared/languages.ts';
+import { nameOf, ticker } from '../shared/names.ts';
 import { chartOf, NARROW, WIDE } from './chart.ts';
 import { CODES } from './codes.ts';
 import type { DayReport, ReportTrade } from './day.ts';
@@ -16,35 +17,19 @@ export type Look = 'dark' | 'light';
 
 /** The colours of ui/src/styles/tokens.css. */
 export const COLOURS: Record<Look, Record<string, string>> = {
-  dark: {
-    background: '#0e1719',
-    foreground: '#e7efed',
-    muted: '#94a5a6',
-    accent: '#45c7a8',
-    'accent-strong': '#68d7bb',
-    'accent-soft': '#1c3935',
-    success: '#67c8a9',
-    warning: '#e2b568',
-    destructive: '#f08078',
-    edge: 'rgb(255 255 255 / 0.1)',
-    hairline: 'rgb(255 255 255 / 0.07)',
-    raised: 'rgb(255 255 255 / 0.05)',
-  },
-  light: {
-    background: '#f5f7f7',
-    foreground: '#162329',
-    muted: '#56646b',
-    accent: '#0a9f87',
-    'accent-strong': '#087c6b',
-    'accent-soft': '#dff1ec',
-    success: '#147e67',
-    warning: '#855509',
-    destructive: '#b8423d',
-    edge: 'rgb(22 35 41 / 0.1)',
-    hairline: 'rgb(22 35 41 / 0.09)',
-    raised: 'rgb(255 255 255 / 0.9)',
-  },
+  dark: { background: '#0d0d0e', foreground: '#ececec', surface: '#151516', border: '#2b2b2d', muted: '#a8a8a8', up: '#3ddc84', down: '#ff7070' },
+  light: { background: '#f5f5f5', foreground: '#141414', surface: '#ffffff', border: '#e0e0e0', muted: '#525252', up: '#14803c', down: '#c8302c' },
 };
+
+/** The letters of the computer beside Sora, which has the Latin ones. It lacks some of Vietnamese. */
+const LETTERS: Partial<Record<Lang, string>> = {
+  'zh-CN': "Sora, 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei'",
+  ja: "Sora, 'Hiragino Sans', 'Noto Sans JP', 'Yu Gothic UI', Meiryo",
+  ko: "Sora, 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic'",
+  th: "Sora, Thonburi, 'Noto Sans Thai', 'Leelawadee UI'",
+  vi: "system-ui, 'Segoe UI', Roboto, 'Noto Sans'",
+};
+const lettersOf = (lang: Lang) => `${LETTERS[lang] ?? "Sora, 'PingFang TC', 'Noto Sans TC', 'Microsoft JhengHei'"}, system-ui, sans-serif`;
 
 const ROOT = join(import.meta.dirname, '../..');
 
@@ -62,36 +47,35 @@ function asset(name: string): string {
   return '';
 }
 
-const styleOf = (look: Look) => `
+const styleOf = (look: Look, lang: Lang) => `
 @font-face { font-family: Sora; src: url(${asset('sora-latin.woff2')}) format('woff2'); font-weight: 100 800; }
 @page { size: 1080px 1350px; margin: 0; }
 :root { color-scheme: ${look}; ${Object.entries(COLOURS[look]).map(([name, value]) => `--${name}: ${value};`).join(' ')} }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html { background: var(--background); print-color-adjust: exact; -webkit-print-color-adjust: exact; -webkit-text-size-adjust: 100%; }
-body { width: 1080px; margin: 0 auto; color: var(--foreground); font: 400 26px/1.55 Sora, 'PingFang TC', 'Noto Sans TC', 'Microsoft JhengHei', system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+body { width: 1080px; margin: 0 auto; color: var(--foreground); font: 400 26px/1.55 ${lettersOf(lang)}; font-variant-numeric: tabular-nums; }
 .muted { color: var(--muted); }
-.up { color: var(--success); } .down { color: var(--destructive); }
-.lockup { width: 252px; height: 56px; background: var(--foreground); mask: url(${asset('mats-lockup.png')}) left center / auto 100% no-repeat; }
-.badge { padding: 8px 20px; border-radius: 99px; background: var(--accent-soft); color: var(--accent-strong); font-size: 22px; font-weight: 600; white-space: nowrap; }
-.badge-practice { background: color-mix(in srgb, var(--warning) 18%, transparent); color: var(--warning); }
+.up { color: var(--up); } .down { color: var(--down); }
+.lockup { width: 252px; height: 56px; background: var(--foreground); mask: url(${asset('mats-lockup.png')}) left center / auto 100% no-repeat; clip-path: inset(0 0 1px); }
+.badge { padding: 8px 20px; border: 1px solid var(--foreground); border-radius: 99px; background: var(--foreground); color: var(--background); font-size: 22px; font-weight: 600; white-space: nowrap; }
+.badge-practice { border-color: var(--muted); background: var(--background); color: var(--foreground); }
 
-.cover { position: relative; z-index: 0; display: flex; flex-direction: column; height: 1350px; padding: 72px; overflow: hidden; break-after: page;
-  background: radial-gradient(760px 520px at 0 0, color-mix(in srgb, var(--accent) 13%, transparent), transparent 70%), radial-gradient(760px 620px at 100% 100%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 70%); }
-.net { position: absolute; z-index: -1; inset: 0; width: 100%; height: 760px; }
+.cover { position: relative; z-index: 0; display: flex; flex-direction: column; height: 1350px; padding: 72px; overflow: hidden; break-after: page; }
+.sky { position: absolute; z-index: -1; inset: 0; width: 100%; height: 100%; }
 .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 24px; }
 h1 { margin-top: 64px; font-size: 30px; font-weight: 600; }
 .date { color: var(--muted); font-weight: 400; }
 .result { margin: 10px 0 2px -6px; font-size: 172px; font-weight: 600; line-height: 1.08; letter-spacing: -0.045em; }
 .cover > figure { margin-top: 30px; }
 .cover > .none { flex: 1; display: grid; place-content: center; font-size: 32px; }
-.figures { display: grid; grid-template-columns: repeat(3, 1fr); gap: 26px 32px; margin-top: auto; padding-top: 32px; border-top: 1px solid var(--edge); }
+.figures { display: grid; grid-template-columns: repeat(3, 1fr); gap: 26px 32px; margin-top: auto; padding-top: 32px; border-top: 1px solid var(--border); }
 .figures dt { color: var(--muted); font-size: 22px; }
 .figures dd { font-size: 34px; font-weight: 600; line-height: 1.3; }
 .figures small { display: block; overflow-wrap: anywhere; color: var(--muted); font-size: 22px; font-weight: 400; }
 .foot { display: flex; justify-content: space-between; gap: 24px; margin-top: 36px; color: var(--muted); font-size: 22px; }
 
-.chart { display: block; width: 100%; height: auto; font-family: Sora, system-ui, sans-serif; } .narrow { display: none; }
-.chart .grid { stroke: var(--hairline); stroke-width: 1.5; } .chart .zero { stroke: var(--muted); stroke-opacity: 0.55; stroke-width: 1.5; }
+.chart { display: block; width: 100%; height: auto; } .narrow { display: none; }
+.chart .grid { stroke: color-mix(in srgb, var(--foreground) 9%, transparent); stroke-width: 1.5; } .chart .zero { stroke: var(--muted); stroke-opacity: 0.55; stroke-width: 1.5; }
 .chart .tick { fill: var(--muted); } .chart .mark { fill: var(--foreground); font-size: 1.1em; } .chart .last { fill: var(--foreground); font-size: 1.35em; font-weight: 600; }
 .chart .line { fill: none; stroke: currentColor; stroke-width: 4; stroke-linejoin: round; } .chart .area { fill: currentColor; opacity: 0.13; }
 .chart .dot { fill: currentColor; stroke: var(--background); stroke-width: 3; } .chart .end { fill: currentColor; stroke: var(--background); stroke-width: 4; }
@@ -103,7 +87,7 @@ h1 { margin-top: 64px; font-size: 30px; font-weight: 600; }
 .space { height: 46px; }
 .trades td { padding: 0 72px; }
 .trades tr { break-inside: avoid; }
-.trade { margin-bottom: 22px; padding: 28px 36px; border: 1px solid var(--edge); border-radius: 24px; background: var(--raised); break-inside: avoid; }
+.trade { margin-bottom: 22px; padding: 28px 36px; border: 1px solid var(--border); border-radius: 24px; background: var(--surface); break-inside: avoid; }
 .trade header { display: flex; align-items: baseline; justify-content: space-between; gap: 24px; }
 h3 { font-size: 34px; font-weight: 600; line-height: 1.3; }
 h3 small { color: var(--muted); font-size: 24px; font-weight: 400; }
@@ -116,11 +100,11 @@ h4 { color: var(--muted); font-size: 22px; font-weight: 500; }
 .last-words p { color: var(--muted); } .last-words p + p { margin-top: 8px; }
 .codes { display: flex; flex-wrap: wrap; gap: 40px; margin-top: 32px; }
 .codes a { display: grid; justify-items: center; gap: 10px; color: var(--muted); font-size: 20px; text-decoration: none; }
-.codes svg { width: 132px; height: 132px; padding: 12px; border-radius: 16px; background: #fff; fill: #0e1719; }
+.codes svg { width: 132px; height: 132px; padding: 12px; border-radius: 16px; background: #fff; fill: #0d0d0e; }
 
 @media screen and (max-width: 1079px) {
   body { width: auto; font-size: 16px; }
-  .cover { height: auto; padding: 24px 20px 32px; } .net { height: 480px; }
+  .cover { height: auto; padding: 24px 20px 32px; }
   .lockup { width: 172px; height: 38px; } .badge { padding: 4px 12px; font-size: 12px; }
   h1 { margin-top: 40px; font-size: 17px; } .date { display: block; } .result { margin-left: -2px; font-size: clamp(64px, 21vw, 132px); }
   .cover > .none { padding: 72px 0; font-size: 18px; } .wide { display: none; } .narrow { display: block; max-width: 560px; }
@@ -149,21 +133,40 @@ export function shortened(text: string, most: number): string {
 
 const tone = (share: number) => (share > 0 ? 'up' : share < 0 ? 'down' : '');
 
-/** The triangle net of the page, brightest at the upper right. Drawn line by line: not every reader of PDFs repeats a pattern in its true size. */
-function net(): string {
-  const [side, high, columns, rows] = [84, 72.75, 13, 10];
+/** The sky of the page, and its lens at rest at the upper right: outside it there are only stars, inside it lies the triangle net.
+    Drawn line by line: not every reader of PDFs repeats a pattern in its true size. */
+function sky(): string {
+  const [cx, cy, radius] = [900, 256, 306];
+  const [side, high] = [84, 72.75];
   let lines = '';
   let knots = '';
-  for (let row = 0; row <= rows; row++) {
-    const y = row * high;
-    const shift = row % 2 === 0 ? 0 : side / 2;
-    lines += `M0 ${y}H${side * columns}`;
-    for (let x = shift; x <= side * columns; x += side) {
-      knots += `M${x - 3} ${y}a3 3 0 1 0 6 0a3 3 0 1 0-6 0`;
-      if (row < rows) lines += `M${x} ${y}l${-side / 2} ${high}M${x} ${y}l${side / 2} ${high}`;
+  for (let row = -5; row <= 5; row++) {
+    const y = cy + row * high;
+    lines += `M${cx - radius} ${y}h${2 * radius}`;
+    for (let column = -5; column <= 5; column++) {
+      const x = cx + (column + (row % 2 === 0 ? 0 : 0.5)) * side;
+      lines += `M${x} ${y}l${-side / 2} ${high}M${x} ${y}l${side / 2} ${high}`;
+      knots += `M${x - 2.5} ${y}a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0`;
     }
   }
-  return `<svg class="net" viewBox="0 0 1080 760" preserveAspectRatio="xMaxYMin slice" aria-hidden="true"><defs><radialGradient id="glow" gradientUnits="userSpaceOnUse" cx="1010" cy="40" r="820"><stop stop-color="var(--accent)" stop-opacity=".5"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></radialGradient></defs><path d="${lines}" fill="none" stroke="url(#glow)" stroke-opacity=".6" stroke-width="1.1"/><path d="${knots}" fill="url(#glow)"/></svg>`;
+  let marks = '';
+  for (let i = 0; i < 90; i++) {
+    const [across, down] = [Math.cos((i * Math.PI) / 45), Math.sin((i * Math.PI) / 45)];
+    const inner = radius - (i % 5 === 0 ? 18 : 12);
+    marks += `M${(cx + across * inner).toFixed(1)} ${(cy + down * inner).toFixed(1)}L${(cx + across * (radius - 7)).toFixed(1)} ${(cy + down * (radius - 7)).toFixed(1)}`;
+  }
+  // Chance, but the same sky every day. No star stands among the words and figures: there it would pass for a decimal point.
+  let state = 20261226;
+  const any = () => (state = (state * 48_271) % 2_147_483_647) / 2_147_483_647;
+  let stars = '';
+  for (let i = 0; i < 520; i++) {
+    const [x, y, r] = [any() * 1080, any() * 1350, any() > 0.94 ? 1.8 : 0.6 + any() * 0.6];
+    const free = y < 60 || y > 1290 || x < 60 || x > 1020 || (y < 185 && x > 340) || (y > 900 && y < 940);
+    if (free && Math.hypot(x - cx, y - cy) > radius) stars += `M${(x - r).toFixed(1)} ${y.toFixed(1)}a${r.toFixed(2)} ${r.toFixed(2)} 0 1 0 ${(2 * r).toFixed(2)} 0a${r.toFixed(2)} ${r.toFixed(2)} 0 1 0-${(2 * r).toFixed(2)} 0`;
+  }
+  const ink = (opacity: number, stroke = 0) => (stroke ? `fill="none" stroke="var(--foreground)" stroke-opacity="${opacity}" stroke-width="${stroke}"` : `fill="var(--foreground)" fill-opacity="${opacity}"`);
+  return `<svg class="sky" viewBox="0 0 1080 1350" preserveAspectRatio="xMaxYMin slice" aria-hidden="true"><defs><clipPath id="lens"><circle cx="${cx}" cy="${cy}" r="${radius}"/></clipPath></defs>
+<path d="${stars}" ${ink(0.5)}/><g clip-path="url(#lens)"><path d="${lines}" ${ink(0.14, 1)}/><path d="${knots}" ${ink(0.3)}/></g><path d="${marks}" ${ink(0.4, 1.4)}/><circle cx="${cx}" cy="${cy}" r="${radius}" ${ink(0.45, 1.4)}/></svg>`;
 }
 
 function cover(report: DayReport, words: Words): string {
@@ -172,18 +175,18 @@ function cover(report: DayReport, words: Words): string {
   const figure = (name: string, value: string, note = '') => `<div><dt>${name}</dt><dd>${value}${note && `<small>${plain(note)}</small>`}</dd></div>`;
   const about = (trade: ReportTrade) => nameOf(trade.symbol, words.lang);
   const figures = [
-    figure(t('finished'), String(trades.length)),
-    figure(t('won'), t('wonOf', { a: won, b: trades.length }), `${Math.round((100 * won) / trades.length)}%`),
-    ...(best && worst && trades.length > 1 ? [figure(t('best'), change(best.share), about(best)), figure(t('worst'), change(worst.share), about(worst))] : []),
-    ...(averageWin !== null ? [figure(t('averageWin'), change(averageWin))] : []),
-    ...(averageLoss !== null ? [figure(t('averageLoss'), change(averageLoss))] : []),
+    figure(t('rep_finished'), String(trades.length)),
+    figure(t('rep_won'), t('winnersValue', { a: won, b: trades.length }), `${Math.round((100 * won) / trades.length)}%`),
+    ...(best && worst && trades.length > 1 ? [figure(t('rep_best'), change(best.share), about(best)), figure(t('rep_worst'), change(worst.share), about(worst))] : []),
+    ...(averageWin !== null ? [figure(t('rep_averageWin'), change(averageWin))] : []),
+    ...(averageLoss !== null ? [figure(t('rep_averageLoss'), change(averageLoss))] : []),
   ];
-  return `<section class="cover">${net()}
-<div class="top"><div class="lockup" role="img" aria-label="MATS"></div><span class="badge${mode === 'paper' ? ' badge-practice' : ''}">${t(mode === 'paper' ? 'practice' : 'real')}</span></div>
-<h1>${t(until < midnight ? 'soFar' : 'title')} <span class="date">${plain(date(from))}</span></h1>
+  return `<section class="cover">${sky()}
+<div class="top"><div class="lockup" role="img" aria-label="MATS"></div><span class="badge${mode === 'paper' ? ' badge-practice' : ''}">${t(mode === 'paper' ? 'rep_practice' : 'rep_real')}</span></div>
+<h1>${t(until < midnight ? 'rep_soFar' : 'rep_title')} <span class="date">${plain(date(from))}</span></h1>
 <p class="result ${tone(Number(result.toFixed(4)))}">${change(result)}</p>
-<p class="muted">${t('ofAccount')}</p>
-${trades.length > 0 ? `<figure>${[WIDE, NARROW].map((shape) => chartOf(report, words, shape)).join('')}</figure><dl class="figures">${figures.join('')}</dl>` : `<p class="none muted">${t('none')}</p>`}
+<p class="muted">${t('rep_ofAccount')}</p>
+${trades.length > 0 ? `<figure>${[WIDE, NARROW].map((shape) => chartOf(report, words, shape)).join('')}</figure><dl class="figures">${figures.join('')}</dl>` : `<p class="none muted">${t('rep_none')}</p>`}
 <div class="foot"><span>mats.trading</span><span>${zoneOf(from)}</span></div>
 </section>`;
 }
@@ -198,24 +201,27 @@ function card(trade: ReportTrade, day: string, words: Words): string {
   const part = (title: string, text: string | undefined, most: number) => (text?.trim() ? `<section><h4>${title}</h4><p>${plain(shortened(text, most))}</p></section>` : '');
   return `<tr><td><article class="trade" data-day="${day}">
 <header><h3>${plain(name)}${code === name ? '' : ` <small>${plain(code)}</small>`}</h3><span class="share ${tone(Number(share.toFixed(4)))}">${change(share)}</span></header>
-<p class="facts">${t(side === 'buy' ? 'rise' : 'fall')} · ${price(entryPrice)} → ${price(exitPrice)} · ${t('leverage', { n: leverage })}<br>${opened} – ${time(closedAt)} · ${lasted(closedAt - openedAt)} · ${closingWords(closed, share, lang)}</p>
-${part(t('why'), why, 320)}${part(t('review'), review, 260)}
+<p class="facts">${t(side === 'buy' ? 'rep_rise' : 'rep_fall')} · ${price(entryPrice)} → ${price(exitPrice)} · ${t('rep_leverage', { n: leverage })}<br>${opened} – ${time(closedAt)} · ${lasted(closedAt - openedAt)} · ${t(endOf(closed, share))}</p>
+${part(t('rep_why'), why, 320)}${part(t('rep_review'), review, 260)}
 </article></td></tr>`;
 }
+
+/** Sentences one after the other. A Chinese or Japanese full stop brings its own space. */
+const together = (...all: Array<string | false>) => all.filter(Boolean).join(' ').replaceAll('。 ', '。');
 
 export function pageOf(report: DayReport, lang: Lang, look: Look): string {
   const words = wordsIn(lang);
   const { t, date } = words;
   const { trades, mode, from, day, stillOpen } = report;
-  const last = `<div class="last-words"><p>${stillOpen > 0 ? `${t('stillOpen', { n: stillOpen })}</p><p>` : ''}${t('basis')}${mode === 'paper' ? `${lang === 'zh' ? '' : ' '}${t('basisPractice')}` : ''}</p><p>${t('risk')} ${t('made')}</p>
+  const last = `<div class="last-words"><p>${stillOpen > 0 ? `${t('rep_stillOpen', { n: stillOpen })}</p><p>` : ''}${together(t('rep_basis'), mode === 'paper' && t('rep_basisPractice'))}</p><p>${together(t('rep_risk'), t('rep_made'))}</p>
 <div class="codes">${CODES.map((c) => `<a href="${c.address}"><svg viewBox="0 0 ${c.size} ${c.size}" role="img" aria-label="${c.address}"><path d="${c.path}"/></svg>${c.name}</a>`).join('')}</div></div>`;
   return `<!doctype html>
-<html lang="${lang === 'zh' ? 'zh-Hant' : 'en'}">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>MATS ${day}</title><style>${styleOf(look)}</style></head>
+<html lang="${lang}">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>MATS ${day}</title><style>${styleOf(look, lang)}</style></head>
 <body>
 ${cover(report, words)}
 <table class="trades">
-<thead><tr><th><div class="running"><h2>${t(trades.length > 0 ? 'every' : 'about')}</h2><span>${plain(date(from))} · ${t(mode === 'paper' ? 'practice' : 'real')}</span></div></th></tr></thead>
+<thead><tr><th><div class="running"><h2>${t(trades.length > 0 ? 'rep_every' : 'rep_about')}</h2><span>${plain(date(from))} · ${t(mode === 'paper' ? 'rep_practice' : 'rep_real')}</span></div></th></tr></thead>
 <tfoot><tr><td><div class="space"></div></td></tr></tfoot>
 <tbody>${trades.map((trade) => card(trade, day, words)).join('\n')}
 <tr><td>${last}</td></tr></tbody>

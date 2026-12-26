@@ -4,6 +4,8 @@ import { ChevronDown, LoaderCircle, MessageCircleQuestion, X, type LucideIcon } 
 import { useCallback, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { pctChange, readable, usdChange } from '../format';
 import { useI18n, type TextKey } from '../i18n';
+import { Lens } from '../sky/Sky';
+import { liftSight } from '../sky/lens';
 import { useApp, useNow } from '../state';
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
@@ -48,6 +50,7 @@ export function Panel({ title, text, aside, children }: { title: string; text?: 
   const id = useId();
   return (
     <section className="panel" aria-labelledby={id}>
+      <span className="panel-ground" aria-hidden />
       <header className="panel-head">
         <div>
           <h2 id={id}>{title}</h2>
@@ -79,19 +82,41 @@ export function Term({ word }: { word: HardWord }) {
       <button ref={button} type="button" className="term" popoverTarget={id} aria-label={t('whatIs', { word: t(word) })}>
         {t(word)}
       </button>
-      <span id={id} popover="auto" className="term-help" onToggle={(e) => e.newState === 'open' && place(e.currentTarget)}>
+      <span
+        id={id}
+        popover="auto"
+        className="term-help"
+        onToggle={(e) => {
+          if (e.newState !== 'open') return;
+          place(e.currentTarget);
+          liftSight();
+        }}
+      >
         {t(`help_${word}`)}
       </span>
     </>
   );
 }
 
-export type Tone = 'neutral' | 'good' | 'warn' | 'bad' | 'accent';
+/** Green: all is well. Yellow: needs a look, or waits for you. Red: does not work. Off: nothing to say yet. */
+export type Signal = 'good' | 'warn' | 'bad' | 'off';
 
-export function Badge({ tone = 'neutral', dot, children }: { tone?: Tone; dot?: boolean; children: ReactNode }) {
+/** A signal light. It only repeats what the words beside it say. */
+export function Light({ signal, busy, className = '' }: { signal: Signal; busy?: boolean; className?: string }) {
+  return <span className={`light light-${signal} ${busy ? 'light-busy' : ''} ${className}`} aria-hidden />;
+}
+
+export interface BadgeProps {
+  signal?: Signal;
+  busy?: boolean;
+  /** Black on white, or white on black: the one that counts among several. */
+  strong?: boolean;
+}
+
+export function Badge({ signal, busy, strong, children }: BadgeProps & { children: ReactNode }) {
   return (
-    <span className={`badge badge-${tone}`}>
-      {dot && <span className="dot" aria-hidden />}
+    <span className={strong ? 'badge badge-strong' : 'badge'}>
+      {signal && <Light signal={signal} busy={busy} />}
       {children}
     </span>
   );
@@ -206,6 +231,7 @@ export function Dialog({ title, onClose, children, footer }: { title: string; on
     const dialog = ref.current;
     if (!dialog) return;
     dialog.showModal();
+    liftSight();
     dialog.querySelector<HTMLElement>('[data-focus]')?.focus();
     return () => dialog.close();
   }, []);
@@ -228,8 +254,9 @@ export function Dialog({ title, onClose, children, footer }: { title: string; on
           <IconButton icon={X} label={t('close')} onClick={onClose} />
         </header>
         <div className="dialog-body">{children}</div>
-        {footer && <footer className="dialog-foot">{footer}</footer>}
       </div>
+      {footer && <footer className="dialog-foot">{footer}</footer>}
+      <Lens />
     </dialog>
   );
 }
