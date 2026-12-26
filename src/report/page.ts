@@ -139,14 +139,12 @@ function sky(): string {
   const [cx, cy, radius] = [900, 256, 306];
   const [side, high] = [84, 72.75];
   let lines = '';
-  let knots = '';
   for (let row = -5; row <= 5; row++) {
     const y = cy + row * high;
     lines += `M${cx - radius} ${y}h${2 * radius}`;
     for (let column = -5; column <= 5; column++) {
       const x = cx + (column + (row % 2 === 0 ? 0 : 0.5)) * side;
       lines += `M${x} ${y}l${-side / 2} ${high}M${x} ${y}l${side / 2} ${high}`;
-      knots += `M${x - 2.5} ${y}a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0`;
     }
   }
   let marks = '';
@@ -166,7 +164,7 @@ function sky(): string {
   }
   const ink = (opacity: number, stroke = 0) => (stroke ? `fill="none" stroke="var(--foreground)" stroke-opacity="${opacity}" stroke-width="${stroke}"` : `fill="var(--foreground)" fill-opacity="${opacity}"`);
   return `<svg class="sky" viewBox="0 0 1080 1350" preserveAspectRatio="xMaxYMin slice" aria-hidden="true"><defs><clipPath id="lens"><circle cx="${cx}" cy="${cy}" r="${radius}"/></clipPath></defs>
-<path d="${stars}" ${ink(0.5)}/><g clip-path="url(#lens)"><path d="${lines}" ${ink(0.14, 1)}/><path d="${knots}" ${ink(0.3)}/></g><path d="${marks}" ${ink(0.4, 1.4)}/><circle cx="${cx}" cy="${cy}" r="${radius}" ${ink(0.45, 1.4)}/></svg>`;
+<path d="${stars}" ${ink(0.5)}/><path clip-path="url(#lens)" d="${lines}" ${ink(0.17, 1)}/><path d="${marks}" ${ink(0.4, 1.4)}/><circle cx="${cx}" cy="${cy}" r="${radius}" ${ink(0.45, 1.4)}/></svg>`;
 }
 
 function cover(report: DayReport, words: Words): string {

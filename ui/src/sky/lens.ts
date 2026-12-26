@@ -37,7 +37,7 @@ let overWords = false;
 let sky: ReturnType<typeof newStars> = [];
 let starInk = '';
 let starStrength = 1;
-let net: NetLook = { ink: '', spark: '', line: [0, 0, 0], knot: [0, 0, 0] };
+let net: NetLook = { ink: '', line: [0, 0, 0] };
 
 let time = 0;
 let last = 0;
@@ -55,10 +55,9 @@ const radius = () => Math.round(Math.min(405, Math.max(255, window.innerWidth * 
 function readLook(): void {
   const style = getComputedStyle(root);
   const word = (name: string) => style.getPropertyValue(name).trim();
-  const three = (name: string) => word(name).split(' ').map(Number) as unknown as NetLook['line'];
   starInk = word('--star');
   starStrength = Number(word('--star-strength'));
-  net = { ink: word('--net'), spark: word('--net-spark'), line: three('--net-line'), knot: three('--net-knot') };
+  net = { ink: word('--net'), line: word('--net-line').split(' ').map(Number) as unknown as NetLook['line'] };
 }
 
 /** Only Chromium takes an SVG filter for what lies behind an element; elsewhere the letters have no soft shadow. */
@@ -144,7 +143,7 @@ function lens(dt: number): void {
       else {
         const scale = room.net.width / (at.r * 2);
         ctx.setTransform(scale, 0, 0, scale, 0, 0);
-        drawNet(ctx, at, soft, time, dt, net);
+        drawNet(ctx, at, soft, time, net);
         drawn = room.net;
       }
     }
