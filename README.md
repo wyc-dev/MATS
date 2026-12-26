@@ -91,7 +91,7 @@ Switch on **Daily report** in the settings, and every morning the day before is 
 
 - MATS works while your computer is awake.
 - Hyperliquid charges between 0.009 % and 0.09 % of the amount for every order. The dashboard shows the fees of each market.
-- Your keys and your history stay on your computer. The AI you choose sees prices and your open trades, never your keys.
+- Your keys and your history stay on your computer. The AI you choose sees prices and your open trades, never your keys. It answers questions and nothing else: MATS asks it without its tools, so it opens no file and runs no command.
 - MATS runs on macOS, where we use and test it. The start files for Windows and Linux and the Docker file have not been tried on a real machine yet; tell us how it goes.
 
 ## For developers

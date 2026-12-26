@@ -195,11 +195,11 @@ The size does not change with how sure the team is: a weak trade is not made sma
 
 - **Connecting** ([`account-desk.ts`](src/trading/account-desk.ts), [`hyperliquid-approval.ts`](src/trading/hyperliquid-approval.ts)). Your wallet signs once in the browser. A key made on this computer may then trade for the account for 179 days; it can never withdraw. The page never sees the key. You can also paste the key of an API wallet. "Connected" is shown only when Hyperliquid says so.
 - **Before every order** ([`real-trades.ts`](src/trading/real-trades.ts)) MATS reads the balance, the open trades and the loss of the day. Without an answer to one of them no order is sent. One order at a time.
-- **The order** ([`hyperliquid-engine.ts`](src/trading/hyperliquid-engine.ts)) goes at most 0.5 % beyond the best offer (5 % when the offers cannot be read), and what cannot be filled at once is dropped. It carries a number that begins with `0x6d617473` ("mats"). When the answer gets lost, MATS asks by this number what became of it and never sends it twice.
-- **Stop and target lie at the exchange** and work while your computer is off. A new stop is placed before the old one goes. If three attempts to place the stop fail, the trade is closed again and the market left alone for a day.
+- **The order** ([`hyperliquid-engine.ts`](src/trading/hyperliquid-engine.ts)) goes at most 0.5 % beyond the best offer, and what cannot be filled at once is dropped. Nothing is opened when that offer is more than 1 % away from the price the size was calculated with, or when the offers do not come; a closing then goes up to 5 % beyond the last price, because getting out matters more. An order carries a number that begins with `0x6d617473` ("mats"). When the answer gets lost, MATS asks by this number what became of it and never sends it twice.
+- **Stop and target lie at the exchange** and work while your computer is off. A new stop is placed before the old one goes. If three attempts to place the stop fail, the trade is closed again and the market left alone for a day, also after a restart.
 - **Your own trades** are recognised by their orders and never touched, and MATS stays out of those markets. A stop you set by hand on a trade of MATS counts instead of its own.
 - **Loss limits** ([`real-money-guard.ts`](src/trading/real-money-guard.ts)), read from Hyperliquid's own books: after 5 % within 24 hours nothing new is opened; after a fall of 20 % from the best moment MATS pauses itself until you press Start.
-- **Books** ([`books.ts`](src/trading/books.ts)). A trade is booked with its true prices, fees and hourly payments, also when it was closed in parts, by its stop, or while MATS was off. A trade the books have lost is found again by its number.
+- **Books** ([`books.ts`](src/trading/books.ts)). They follow what Hyperliquid says is in the account, never the other way round. A trade is booked with its true prices, fees and hourly payments, also when it was closed in parts, by its stop, or while MATS was off. A trade the books have lost is found again by its number.
 
 ## 9. How the team learns and adjusts itself
 
@@ -256,7 +256,7 @@ flowchart LR
   end
   subgraph P["A better program"]
     P1["At most once a week, when<br/>something measured is weak"] --> P2["The Assistant's AI<br/>proposes one change"]
-    P2 --> P3["Read by code: open files only,<br/>nothing but calculation"]
+    P2 --> P3["Read by code: open files only,<br/>only what a calculation needs"]
     P3 --> P4["Built in a copy, on a branch of its own:<br/>types, a real start, every test"]
     P4 --> P5["Old and new questions<br/>sit the same exam"]
     P5 --> P6["Merged, MATS starts again"]
@@ -280,14 +280,14 @@ An old model may also simply disappear. Codex, Antigravity and Ollama say which 
 
 1. **It never touches a file.** It writes "replace this piece by that one" for at most 400 lines, and MATS does it in a copy.
 2. **Open are four files only:** `TEAM.md`, `briefs.ts` (what each agent reads), `questions.ts`, `instructions.ts`.
-3. **The change is read before it runs.** New imports of anything but the measuring functions, and any reach for a file, the network or another program, are refused.
+3. **The change is read before it runs**, by a list of what may stand in it: constants, functions, `if`, `return`, arithmetic and sentences. Whatever the list does not name is refused, without having to be thought of first: loops, changing what was made, reaching for something by a name that is only put together while it runs, and every import but the measuring functions. In `TEAM.md` the cards of Market watch and the Assistant stay as they are, because no exam would notice a mistake there.
 4. **It is built on a branch of its own**, `mats/upgrade-<date>`, in a separate working copy without any key and with an empty data folder. The types are checked, the program is really started, every test runs.
 5. **Old and new sit the same exam**, for every agent that would read something else than today. A change is refused at once when an agent is no longer trusted, and when it does worse on two papers out of three. Questions may not grow by more than half.
 6. **Merged** with a commit of its own by "MATS", and MATS starts again. If the program changed meanwhile, or you have changes of your own, nothing is merged.
 
 ### On trial
 
-[`trial.ts`](src/upgrade/trial.ts) watches what came into service by the same measures as before. It is taken back when more questions fail than succeed, when answers become clearly less exact, when the scoreboard shows an agent clearly wrong since then, or when MATS cannot start with it. After a week with at least 30 answers, or three weeks, it is kept. You can take back every step with one press; each upgrade is one merge in `git log`.
+[`trial.ts`](src/upgrade/trial.ts) watches what came into service by the same measures as before. It is taken back when more questions fail than succeed, when answers become clearly less exact, when the scoreboard shows an agent clearly wrong since then, or when MATS cannot start with it. If no question can be put together with it any more, it goes back at once. After a week with at least 30 answers, or three weeks, it is kept. You can take back every step with one press; each upgrade is one merge in `git log`.
 
 ### What it can never touch
 
@@ -309,7 +309,7 @@ MATS needs `git` for its own upgrades. A folder downloaded from GitHub becomes a
 
 - MATS uses the providers' own programs and their own sign-in. It never sees a password or a token. A missing program is installed with the provider's official installer after you press the button.
 - **"Ready" is shown only when the provider said so** or a question was answered ([`provider-health.ts`](src/llm/provider-health.ts)). A check that was too slow is "not known", never "signed out".
-- The AI programs run in an empty folder, without tools and without the keys from `.env` ([`child-env.ts`](src/config/child-env.ts)).
+- **They answer, and do nothing else.** Part of a question are headlines, and strangers write them. So the three programs are started in an empty folder, without the keys from `.env` ([`child-env.ts`](src/config/child-env.ts)), and for every question without their tools: no commands, no files, no connected accounts or servers, whatever you allow them for your own work ([`cli-providers.ts`](src/llm/cli-providers.ts)). A program whose version cannot leave them out is not asked, and the page says so.
 - Lists of models come live from the provider. A model is never quietly replaced by another one, because notes, limits and record belong to it; the only exception is a cloud model Ollama has ended, which is replaced by the one Ollama names.
 
 ## 12. Prices and news
@@ -326,7 +326,7 @@ MATS needs `git` for its own upgrades. A folder downloaded from GitHub becomes a
 
 - The start has three steps: connect an AI, choose markets, start. Practice money first; real money is a switch for later.
 - Everything the page shows comes in one piece over `/api/events` ([`live-data.ts`](src/runtime/live-data.ts)), so that one message is enough after a break.
-- MATS answers this computer only. No other web page can ask it anything, not by its own address, not by a name it points at this computer, not inside a frame. To reach MATS from elsewhere, set `API_HOST` and `MATS_API_TOKEN`; without the token nothing is answered.
+- MATS answers this computer only. No other web page can ask it anything, not by its own address, not by a name it points at this computer, not inside a frame, not by asking for a picture. To reach MATS from elsewhere, set `API_HOST` and `MATS_API_TOKEN`, or, behind a proxy with a name of its own, `CORS_ALLOWED_ORIGINS` and the token. Without the token nothing is answered.
 - Messages to Telegram when a trade is opened or closed, if you want them.
 
 ## 14. The daily report
@@ -372,9 +372,9 @@ MATS needs no settings file. [`.env.example`](.env.example) lists what can be se
 | [`ui/`](ui/) | the page |
 | [`scripts/`](scripts/) | `npm start`, `npm run update` |
 
-`npm start` ([`scripts/start.mjs`](scripts/start.mjs)) installs what is missing, builds the page when it has changed, opens it and starts MATS again if it ever crashes. When an upgrade of its own keeps MATS from starting, it takes that upgrade back.
+`npm start` ([`scripts/start.mjs`](scripts/start.mjs)) installs what is missing, builds the page when it has changed, opens it and starts MATS again if it ever crashes. When an upgrade of its own keeps MATS from starting, it takes that upgrade back. `npm run update` ([`scripts/update.mjs`](scripts/update.mjs)) gets the newest version from GitHub and writes over nothing of yours: no setting, no trade, no file you have changed or added.
 
-The program has about 15,000 lines; version 2 had 95,000. [docs/removed-in-3.0.md](docs/removed-in-3.0.md) lists what was taken out, with the reason for each part.
+The program has about 16,000 lines; version 2 had 95,000. [docs/removed-in-3.0.md](docs/removed-in-3.0.md) lists what was taken out, with the reason for each part.
 
 ## 17. Tests
 

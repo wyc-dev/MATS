@@ -31,12 +31,20 @@ All notable changes to MATS are documented in this. See [ARCHITECTURE.md](ARCHIT
 - Two markets that move together count as one bet from a likeness of 0.5.
 - When a company splits its shares, everything older is told in today's shares, an open trade and its stop included. Before, one share becoming eight looked like a fall of 88 %.
 
+**Safety**
+- Your AI answers questions and does nothing else. Google's program, ChatGPT's Codex and Claude Code are asked without their tools and without the accounts you have connected to them. Before, only Claude Code and part of Codex were; a sentence planted in a headline could have made Google's program read files on this computer.
+- With real money nothing is opened when the best offer is more than 1 % away from the price the size was calculated with, or when the offers do not come.
+- Pause is asked for once more at the last moment, after the leverage has been set.
+- MATS remembers through a restart in which markets a stop was refused.
+- A real trade follows what Hyperliquid says is in the account, also when it was closed in parts or its shares were split.
+- Another web page can neither show anything of MATS nor set anything going. Behind a proxy with a name of its own MATS asks for the token.
+
 **Around it**
 - `npm run update` gets the newest version and keeps your trades, settings and what the agents have learned. A folder downloaded from GitHub can do that too.
 - Ollama suggests DeepSeek V4.1 Flash, because Ollama has ended the older one in its cloud.
 - Gone: the copy of your trades at Supabase, prices of other exchanges, paid option prices, and one Telegram message per look. You now get one when a trade opens and one when it closes.
 - [ARCHITECTURE.md](ARCHITECTURE.md) is new and in English, [ARCHITECTURE_zh.md](ARCHITECTURE_zh.md) says the same in Chinese.
-- 15,000 lines instead of 95,000.
+- 16,000 lines instead of 95,000.
 
 ## v2.1.0 (2026-12-26): easy to start, true sign-in states, safer real money
 
