@@ -5,7 +5,7 @@
   <img src="docs/images/banner-light.webp" width="100%" alt="MATS, Multi Agent Trading System. Nine AI agents. One trading desk. Yours. Open source. On your own computer. With the AI you already have.">
 </picture></p>
 
-Day and night, nine AI agents study crypto, shares, indices and commodities on [Hyperliquid](https://hyperliquid.xyz), question each other, and trade when they see a good chance. The desk runs on your own computer, with the Google, ChatGPT or Claude account you already have. It begins with $1,000 of practice money. Real money is a switch you turn when you are ready.
+Day and night, nine AI agents study crypto, shares, indices and commodities on [Hyperliquid](https://hyperliquid.xyz), question each other, and trade when they see a good chance. The desk runs on your own computer, with the Google, ChatGPT or Claude account you already have, or with Ollama. It begins with $1,000 of practice money. Real money is a switch you turn when you are ready.
 
 ## 33 days in public
 
@@ -37,7 +37,7 @@ The first start takes a minute or two and opens the dashboard in your browser. T
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/start-phone-dark.webp">
   <source media="(max-width: 600px)" srcset="docs/images/start-phone-light.webp">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/start-dark.webp">
-  <img src="docs/images/start-light.webp" width="100%" alt="The first page: Google AI is connected, Bitcoin, the 500 large US companies and gold are chosen, and the Start button is ready. You begin with $1,000 of practice money.">
+  <img src="docs/images/start-light.webp" width="100%" alt="The first page: Google AI is connected, Bitcoin, the 500 large US companies, Nvidia and Micron are chosen, and the Start button is ready. You begin with $1,000 of practice money.">
 </picture></p>
 
 Next time, double-click `start.command` or `start.bat` in the folder `MATS-MATS_Backend`. To update, turn MATS off and paste the two lines again: your settings and trades stay.
@@ -55,13 +55,13 @@ Next time, double-click `start.command` or `start.bat` in the folder `MATS-MATS_
 - **No question is wasted.** Code does the arithmetic. Your AI is asked only when something has happened and its answer can change something: seven questions a look at most, none in a quiet hour.
 - **You are the owner.** Tell the Assistant "no trades at the weekend" or "never sell gold", and it becomes a rule the whole desk obeys.
 
-One look on a quiet Saturday, with practice money: eight markets, six questions, one trade, and every reason in plain words.
+One look, with practice money: eight markets, six questions, one trade, and its reason in plain words.
 
 <p><picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/app-phone-dark.webp">
   <source media="(max-width: 600px)" srcset="docs/images/app-phone-light.webp">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/app-dark.webp">
-  <img src="docs/images/app-light.webp" width="100%" alt="The running dashboard on 26 December 2026 with practice money. Seven markets wait. Coinbase has been falling for nine hours, news and the long way agree, so the team has sold it, with a stop-loss and a target, and says what would prove it wrong.">
+  <img src="docs/images/app-light.webp" width="100%" alt="The running dashboard on 26 December 2026, with practice money. The team has just sold Solana, with a stop-loss and a target: the price is falling, the last 30 and 90 days point down as well, and the probable move is 5.5 times what the trade costs. It also says what speaks against the trade, and at which price it would be wrong. In the seven other markets it waits.">
 </picture></p>
 
 ## It keeps getting better

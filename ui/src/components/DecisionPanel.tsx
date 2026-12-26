@@ -1,12 +1,11 @@
 import { CircleCheck, CircleSlash } from 'lucide-react';
 import { pct, readable, sameMarket } from '../format';
 import { useI18n } from '../i18n';
-import { closedNow, nameOf, outcomeOf, whyNoAnswer } from '../plain';
+import { closedNow, nameOf, outcomeOf, shortOf, whyNoAnswer, type Short } from '../plain';
 import { useApp, useNow } from '../state';
-import type { Decision } from '../types';
 import { Badge, Empty, Panel, type Tone } from './ui';
 
-const TONES: Record<Decision['action'], Tone> = { buy: 'accent', sell: 'accent', close: 'warn', hold: 'neutral' };
+const TONES: Record<Short, Tone> = { buy: 'accent', sell: 'accent', close: 'warn', hold: 'neutral', keep: 'neutral', not: 'neutral' };
 
 /** The markets of which there is nothing to say but that the team waits: named together, so that the others stand out. */
 function Waiting({ symbols }: { symbols: readonly string[] }) {
@@ -38,13 +37,14 @@ function Verdict({ symbol }: { symbol: string }) {
   // With an open trade there is always something to decide.
   const closed = view && !running && !own ? closedNow(view, i18n) : null;
   const action = decision?.action === 'hold' && running ? 'keep' : decision?.action;
+  const short = decision && shortOf(decision, running);
   return (
     <li className="verdict">
       <div className="verdict-head">
         <h3>{nameOf(symbol, lang)}</h3>
         <span className="verdict-marks">
           {view?.condition && <Badge>{t(`is_${view.condition}`)}</Badge>}
-          {decision && action && <Badge tone={TONES[decision.action]}>{t(`short_${action}`)}</Badge>}
+          {short && <Badge tone={TONES[short]}>{t(`short_${short}`)}</Badge>}
           {!view && <span className="muted">{t('notLookedYet')}</span>}
         </span>
       </div>

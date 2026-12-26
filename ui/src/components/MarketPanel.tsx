@@ -2,7 +2,7 @@ import { X } from 'lucide-react';
 import { Fragment, useState } from 'react';
 import { price, sameMarket } from '../format';
 import { useI18n } from '../i18n';
-import { nameOf as fullNameOf } from '../plain';
+import { nameOf as fullNameOf, shortOf } from '../plain';
 import { useApp } from '../state';
 import { MarketChart } from './MarketChart';
 import { MarketFinder, MarketName } from './MarketFinder';
@@ -26,7 +26,7 @@ function ChosenRow({ symbol, shown, onShow, onRemove }: { symbol: string; shown:
         {holds ? (
           <Badge tone="accent">{t('hasTrade')}</Badge>
         ) : seen ? (
-          <Badge>{t(seen.decision ? `short_${seen.decision.action}` : 'short_hold')}</Badge>
+          <Badge>{t(`short_${seen.decision ? shortOf(seen.decision, false) : 'hold'}`)}</Badge>
         ) : (
           <span className="muted chosen-none">{t('notLookedYet')}</span>
         )}

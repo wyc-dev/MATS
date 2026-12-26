@@ -283,6 +283,7 @@ const TEXT = {
   short_hold: ['Wait', '觀望'],
   short_keep: ['Keep', '續抱'],
   short_close: ['Close', '平倉'],
+  short_not: ['Not opened', '未開倉'],
   sure: ['{n} sure', '把握 {n}'],
   wrongIf: ['Wrong if: {what}', '看錯的標準：{what}'],
   traded: ['The trade was opened', '已經開倉'],

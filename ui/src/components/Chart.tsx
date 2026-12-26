@@ -184,7 +184,7 @@ export function Chart({ symbol, name, last, position }: ChartProps) {
             {ticks(bottom, top).map((value) => (
               <g key={value}>
                 <line className="grid" x1={0} x2={plotWidth} y1={y(value)} y2={y(value)} />
-                {Math.abs(y(value) - y(end.close)) > 14 && (
+                {Math.abs(y(value) - y(end.close)) > 18 && (
                   <text className="axis" x={plotWidth + 8} y={y(value)} dy="0.35em">
                     {price(value)}
                   </text>

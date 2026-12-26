@@ -113,6 +113,15 @@ export function outcomeOf({ action, stopped, outcome }: Decision, i18n: Pick<I18
   return why ? { done: false, text: i18n.t(closing ? 'notClosed' : 'notTraded', { why }) } : null;
 }
 
+export type Short = Decision['action'] | 'keep' | 'not';
+
+/** The same in one word: what is wanted, or that nothing came of it. */
+export function shortOf({ action, stopped, outcome }: Decision, holds: boolean): Short {
+  const refused = Boolean(stopped) || outcome?.done === false;
+  if (action === 'hold' || (action === 'close' && refused)) return holds ? 'keep' : 'hold';
+  return refused ? 'not' : action;
+}
+
 // ─── Past trades ───
 
 /** Only these closings have a reason that an AI wrote; for the others the badge says it all. */
