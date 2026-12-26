@@ -5,7 +5,7 @@
 // sounds, a trade that breaks one of them is not made.
 
 import { HOUR } from './conditions.ts';
-import { AHEAD, togetherness, type Measured, type OpenTrade, type PastTrade, type Sheet } from './sheet.ts';
+import { AHEAD, SAME_BET, togetherness, type Measured, type OpenTrade, type PastTrade, type Sheet } from './sheet.ts';
 import type { Analyst, Opinion, Side } from './types.ts';
 
 export type Rule =
@@ -45,8 +45,6 @@ const LEAST_MOVE_FOR_COST = 3;
 /** In usual hours: against a move of this size within four hours nobody steps. */
 const TIDE = 1.5;
 const TIDE_HOURS = 4;
-/** From here on two markets are the same bet. */
-const SAME = 0.8;
 const REST_AFTER_GAIN = HOUR;
 const REST_AFTER_LOSS = HOUR;
 const REST_AFTER_TWO_LOSSES = 6 * HOUR;
@@ -94,7 +92,7 @@ export function sameBet(sheet: Pick<Measured, 'symbol' | 'hours'>, side: Side, o
   for (const { trade, hours } of open) {
     if (trade.symbol === sheet.symbol) continue;
     const alike = togetherness(sheet.hours, hours);
-    if (alike === null || (trade.side === side ? alike : -alike) < SAME) continue;
+    if (alike === null || (trade.side === side ? alike : -alike) < SAME_BET) continue;
     return {
       rule: 'same_bet',
       why: `it is the same bet as the open trade in ${trade.symbol}: the two moved together ${Math.abs(alike).toFixed(2)} in the last month`,

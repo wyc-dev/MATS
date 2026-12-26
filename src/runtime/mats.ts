@@ -159,11 +159,15 @@ export class Mats {
     this.feed = new LiveFeed({
       price: (symbol, price) => {
         this.books.price(symbol, price);
-        void this.real.watch(symbol, price);
+        if (this.books.fits(symbol, price)) void this.real.watch(symbol, price);
       },
       fill: () => this.somethingFilled(),
     });
-    this.trades = new Trades(this.books, this.real, new PracticeTrades(this.books, choices), (symbol) => this.feed.priceOf(symbol));
+    const livePrice = (symbol: string) => {
+      const price = this.feed.priceOf(symbol);
+      return price !== null && this.books.fits(symbol, price) ? price : null;
+    };
+    this.trades = new Trades(this.books, this.real, new PracticeTrades(this.books, choices), livePrice);
 
     this.reports = new Reports(join(dirname(folder), 'reports'), {
       choices,

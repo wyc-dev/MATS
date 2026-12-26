@@ -7,6 +7,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { splitBetween } from '../data/splits.ts';
 import { HOUR } from './conditions.ts';
 import type { Condition, Member, View } from './types.ts';
 
@@ -110,7 +111,9 @@ export class Scoreboard {
       if (call.result !== undefined || now - call.at < JUDGED_AFTER) continue;
       const price = priceAt(call.symbol, call.at + JUDGED_AFTER);
       if (price === null) continue;
-      const move = (price / call.price - 1) * (call.view === 'up' ? 1 : -1);
+      const then = priceAt(call.symbol, call.at);
+      const asked = call.price * (then === null ? 1 : splitBetween(call.symbol, call.price, then));
+      const move = (price / asked - 1) * (call.view === 'up' ? 1 : -1);
       call.result = Math.max(-LARGEST, Math.min(LARGEST, move / call.expected));
     }
     this.save(now);

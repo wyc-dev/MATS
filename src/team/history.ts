@@ -1,8 +1,10 @@
 // ─── What Hyperliquid remembers about a market ───
 // A hundred days of hours, a year of days and a week of hourly payments between
-// buyers and sellers. Loaded once, then only what is new.
+// buyers and sellers. Loaded once, then only what is new. Prices from before a
+// split are told in today's shares.
 
 import type { Candle } from '../data/candle-cache.ts';
+import { inTodaysShares, isShare, splitBetween } from '../data/splits.ts';
 import { createLogger } from '../observability/logger.ts';
 import { HOUR } from './conditions.ts';
 
@@ -31,7 +33,9 @@ export type AskHyperliquid = (body: unknown) => Promise<unknown>;
 
 interface Known {
   hours: Bar[];
+  /** Older days as the exchange tells them, the last hundred made of the hours: only there is a split in the middle of a day seen. */
   days: Bar[];
+  daysTold: Bar[];
   daysAt: number;
   payments: Payment[];
 }
@@ -53,6 +57,19 @@ function joined<T>(old: readonly T[], fresh: readonly T[], timeOf: (x: T) => num
   return [...old.filter((x) => timeOf(x) < from), ...fresh].filter((x) => timeOf(x) >= oldest);
 }
 
+/** Whole days made of hours, the running one last. */
+export function daysOf(hours: readonly Bar[]): Bar[] {
+  const days = new Map<number, Bar>();
+  for (const { t, o, h, l, c, v, n } of hours) {
+    const start = t - (t % DAY);
+    const day = days.get(start);
+    if (day) Object.assign(day, { h: Math.max(day.h, h), l: Math.min(day.l, l), c, v: day.v + v, n: day.n + n });
+    else days.set(start, { t: start, o, h, l, c, v, n });
+  }
+  const from = hours[0]?.t ?? 0;
+  return [...days.values()].filter((d) => d.t >= from);
+}
+
 /** The price at a past moment, between the open and the close of its hour. */
 export function priceIn(hours: readonly Candle[], at: number): number | null {
   const bar = hours.findLast((b) => b.t <= at);
@@ -70,7 +87,7 @@ export class MarketHistory {
 
   /** Brings one market up to date. What cannot be loaded stays as it was. */
   async refresh(coin: string, now = Date.now()): Promise<void> {
-    const old = this.known.get(coin) ?? { hours: [], days: [], daysAt: 0, payments: [] };
+    const old = this.known.get(coin) ?? { hours: [], days: [], daysTold: [], daysAt: 0, payments: [] };
     const bars = async (interval: '1h' | '1d', startTime: number) =>
       rows(await this.ask({ type: 'candleSnapshot', req: { coin, interval, startTime, endTime: now } }))
         .map(toBar)
@@ -95,9 +112,14 @@ export class MarketHistory {
         })),
       ),
     ]);
+    const allHours = inTodaysShares(coin, joined(old.hours, hours ?? [], (b) => b.t, now - HOURS_KEPT * HOUR));
+    const daysTold = days?.length ? days : old.daysTold;
+    const lastDays = daysOf(allHours);
+    const older = daysTold.filter((d) => d.t < (lastDays[0]?.t ?? Infinity));
     this.known.set(coin, {
-      hours: joined(old.hours, hours ?? [], (b) => b.t, now - HOURS_KEPT * HOUR),
-      days: days?.length ? days : old.days,
+      hours: allHours,
+      days: inTodaysShares(coin, [...older, ...lastDays]),
+      daysTold,
       daysAt: days?.length ? now : old.daysAt,
       payments: joined(old.payments, payments ?? [], (p) => p.at, now - PAYMENTS_KEPT_MS),
     });
@@ -118,5 +140,11 @@ export class MarketHistory {
 
   priceAt(coin: string, at: number): number | null {
     return priceIn(this.hours(coin), at);
+  }
+
+  /** What a price noted at that time counts in today's shares, as a factor; nearly always 1. */
+  splitSince(coin: string, price: number, at: number): number {
+    const then = isShare(coin) && this.hours(coin).findLast((b) => b.t <= at);
+    return then ? splitBetween(coin, price, then.c) : 1;
   }
 }

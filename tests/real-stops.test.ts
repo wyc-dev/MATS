@@ -232,6 +232,31 @@ describe('the stop of a real trade', () => {
     expect(closed()).toHaveLength(1);
   });
 
+  it('a trade whose shares the exchange has split gets its stop and its target in the new shares', async () => {
+    const { held, closed, open, round, trades, books, later } = await desk();
+    await open('xyz:NVDA', 180);
+    const { size, entry, leverage } = hl.positions.get('xyz:NVDA')!;
+    const [stop, target] = [held('xyz:NVDA')!.stopLossPrice!, held('xyz:NVDA')!.takeProfitPrice!];
+    // Ten new shares for an old one; what waited at the old prices is cancelled.
+    hl.positions.set('xyz:NVDA', { size: size * 10, entry: entry / 10, leverage });
+    hl.price('xyz:NVDA', 18.05);
+    hl.orders = [];
+    // Until the next round the new price means nothing for the old stop.
+    expect(books.fits('xyz:NVDA', 18.05)).toBe(false);
+    books.price('xyz:NVDA', 18.05);
+    later(20);
+    books.price('xyz:NVDA', 18.05);
+    expect(held('xyz:NVDA')).toMatchObject({ currentPrice: 180 });
+    await round();
+    expect(held('xyz:NVDA')).toMatchObject({ currentPrice: 18.05, quantity: size * 10 });
+    expect(held('xyz:NVDA')!.averageEntryPrice).toBeCloseTo(entry / 10);
+    expect(Number(hl.stops('xyz:NVDA')[0]!.triggerPx)).toBeCloseTo(stop / 10, 1);
+    expect(Number(hl.targets('xyz:NVDA')[0]!.triggerPx)).toBeCloseTo(target / 10, 1);
+    expect(books.fits('xyz:NVDA', 18.05)).toBe(true);
+    await trades.watch('xyz:NVDA', 18.05);
+    expect(closed()).toEqual([]);
+  });
+
   it('no answer from the exchange does not mean the trades are gone', async () => {
     const { trades, books, open, round } = await desk();
     await open('btc', 50_000);

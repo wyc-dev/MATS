@@ -116,7 +116,7 @@ const TEXT = {
   balanceUnknown: ['Hyperliquid did not answer. It is asked again by itself.', 'Hyperliquid 沒有回應，會自動再次查詢。'],
   controlPeriod: ['The AI looks at the market', 'AI 看市場的頻率'],
   controlPeriodValue: ['every {n} min', '每 {n} 分鐘'],
-  controlPeriodHelp: ['Every look measures all your markets. Your AI is asked only when something has happened, about 4 to 7 questions.', '每次都會量測所有市場；有變化時才問 AI，大約 4 到 7 個問題。'],
+  controlPeriodHelp: ['Every look measures all your markets. Your AI is asked only when something has happened, 7 questions at most.', '每次都會量測所有市場；有變化時才問 AI，最多 7 個問題。'],
   controlSize: ['Size of each trade', '每筆交易的金額'],
   controlSizeHelp: ['{pct} of your account.', '帳戶的 {pct}。'],
   controlSizeMin: ['{pct} of your account, but never less than Hyperliquid’s minimum of $10.', '帳戶的 {pct}，但不會低於 Hyperliquid 的最低 $10。'],

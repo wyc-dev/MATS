@@ -225,6 +225,7 @@ export class Desk {
     if (now - (this.loadedAt.get(symbol) ?? 0) < freshMs) return;
     this.loadedAt.set(symbol, now);
     await this.history.refresh(symbol, now);
+    this.flow.restate(symbol, (price, at) => this.history.splitSince(symbol, price, at));
   }
 
   async look(standing: Standing, progress: Progress = () => undefined, now = Date.now()): Promise<DeskLook> {

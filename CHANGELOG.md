@@ -2,6 +2,40 @@
 
 All notable changes to MATS are documented in this. See [ARCHITECTURE.md](ARCHITECTURE.md) for full technical details.
 
+## v3.0.0 (2026-12-26): nine agents whose work counts, and a desk that improves itself
+
+**The team**
+- Rebuilt. We followed every answer of version 2 to the place where it was used: of 29 questions a look, one decided. Now there are seven at most, each agent has figures nobody else has, the Leader reads every word of all of them, and the Doubter can really stop a trade. What went, and why: [docs/removed-in-3.0.md](docs/removed-in-3.0.md).
+- All nine read the same page, [TEAM.md](TEAM.md): who does what, who gets whose work, and the craft of each. Change a line there and the team works by it.
+- Your AI is asked only when something has happened, only the agents whose figures say something, and only where the answer can change something. In a quiet hour it is not asked at all.
+- Nothing is bought in a falling market or sold in a rising one, and nothing goes against the last 30 and 90 days. A trade is only made when the probable move is at least three times its cost. How these rules did on past prices: [docs/track-record.md](docs/track-record.md).
+
+**It gets better by itself**
+- Every opinion, decision and refusal is compared with the real price four hours later. Whoever is right is heard more, whoever is wrong sits out.
+- Every agent takes an exam with the AI you use, writes itself notes about its mistakes and adjusts its limits, separately for every model.
+- **Automatic upgrades**, off until you switch them on: newer models take over when they pass the exam, and your AI may improve the program itself on a branch of its own, through every test and the exam, on trial, and taken back when it does worse. Orders, stops, limits and keys are out of its reach.
+- Real money waits until the Leader and the Doubter have passed their exam with your AI.
+
+**The page**
+- One way to start: connect an AI, choose the markets, press Start. "Slow and steady" is gone. If you used it, choose your markets and press Start again; an open trade stays with its stop.
+- Nine cards show what each agent said, how often it was right, its exam and its notes.
+- **Daily report**, off until you switch it on: every day as a PDF made to be shared, after all fees, in percent only. Any day can also be opened as a report by hand.
+
+**Trades**
+- Three rules end a trade between stop and target: out when the market has turned, no more risk once it has gained what it risked, and the profit of a sudden run is taken.
+- The three levels have new sizes: 10, 20 and 30 % of the account per trade. Amounts you have already saved stay as they are.
+- Practice and real money use the same books. The practice account no longer counts the opening fee twice while a trade is open.
+- After two refused stops, nothing new is opened for a day.
+- Two markets that move together count as one bet from a likeness of 0.5.
+- When a company splits its shares, everything older is told in today's shares, an open trade and its stop included. Before, one share becoming eight looked like a fall of 88 %.
+
+**Around it**
+- `npm run update` gets the newest version and keeps your trades, settings and what the agents have learned. A folder downloaded from GitHub can do that too.
+- Ollama suggests DeepSeek V4.1 Flash, because Ollama has ended the older one in its cloud.
+- Gone: the copy of your trades at Supabase, prices of other exchanges, paid option prices, and one Telegram message per look. You now get one when a trade opens and one when it closes.
+- [ARCHITECTURE.md](ARCHITECTURE.md) is new and in English, [ARCHITECTURE_zh.md](ARCHITECTURE_zh.md) says the same in Chinese.
+- 15,000 lines instead of 95,000.
+
 ## v2.1.0 (2026-12-26): easy to start, true sign-in states, safer real money
 
 **Start**

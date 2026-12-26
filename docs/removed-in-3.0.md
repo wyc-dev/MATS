@@ -2,7 +2,7 @@
 
 Version 2 had grown to 190 files and 95,000 lines. One look at three markets asked the AI 29 questions, 440,000 characters in all. We recorded such a look, followed every answer to the point where it was used, and kept what changed a decision.
 
-One of the 29 answers did: the Leader's last word. Everything below had no effect, did harm, or did the work of something else a second time. Version 3 asks four to seven questions, each with a job of its own, in about 100 files and 15,000 lines.
+One of the 29 answers did: the Leader's last word. Everything below had no effect, did harm, or did the work of something else a second time. Version 3 asks seven questions at most, each with a job of its own and only where the answer can change something, in about 100 files and 15,000 lines.
 
 Nothing is lost: `git show d0b55e0:<file>` prints any file named here. The daily record from August and September was made with version 2.0.865 to 2.0.875 ([track record](track-record.md)).
 
@@ -33,8 +33,8 @@ Now `team/scoreboard.ts` compares **every** view of every agent, traded or not, 
 
 | Removed | Why |
 |---|---|
-| `analysis/mom24-guard`: buy only after a rise of 0.5 % in 24 hours | It did harm. Over 100 days in twelve markets on Hyperliquid, the purchases it allowed did 0.26 % worse per trade than the ones it stopped (t = −4.0). |
-| `analysis/momentum-5m-gate`, `momentum-directional-bias`, `momentum-trend`, `momentum-persistence`: only with the last minutes | It decided nothing. In sideways markets, trades with the last quarter of an hour ended at +0.02 % and trades against it at +0.01 % (17,400 openings). One rule of this kind is left: nobody steps in front of a strong move of the last four hours (`team/rules.ts`). It looked better in the same data, which is a hint and no proof. |
+| `analysis/mom24-guard`: buy only after a rise of 0.5 % in 24 hours | It chose nothing better. Over thirteen months in 18 markets on Hyperliquid, the purchases it allowed ended at −0.04 % on average and the ones it stopped at −0.06 % (147,000 openings), and it said nothing about sales. In its place stand two rules for both directions: never against the way the market is going, never against the last 30 and 90 days (`team/rules.ts`, [compared here](track-record.md#the-rules-for-opening-compared)). |
+| `analysis/momentum-5m-gate`, `momentum-directional-bias`, `momentum-trend`, `momentum-persistence`: only with the last minutes | It decided nothing. In sideways markets, trades with the last quarter of an hour ended at +0.02 % and trades against it at +0.01 % (17,400 openings). One rule of this kind is left: nobody steps in front of a strong move of the last four hours (`team/rules.ts`). |
 | `lib/reentry-cooldown`, `market-reentry`, `trade-guards`, `evolution/premature-close-guard`: waiting times | Four clocks for one thing. Now the same direction rests in a market for one hour after a trade, and for six after two losses in a row (`team/rules.ts`). |
 | `analysis/ev-filter`, `entry-quality`, `entry-gates`, `dynamic-threshold`, `hybrid-penalty-decay`, `base-split`, `chart-conviction`, `distribution-shape`, `timing-edge`, `gate-outcome-tracker`, `reversal-point`, `readout-reversal-monitor`, `pathway-break`, `data-quality`, `thesis-catalyst`, `edge/*` | A chain of multipliers on one number. A trade that everybody agreed on came out at 42 % of its size on average, and nobody could say which link had done it. Now a trade is made in the size you chose, or not at all. |
 | `risk/engine`, `correlation-budget`, `strong-trend-guard`, `volatility-protection`, `tail-watchdog`, `system-guard/*` | Advice without force: the veto of the Risk check had not been binding since version 2.0.82. What must hold is now a rule in code: costs, trades that are the same bet, your limits. |
@@ -47,7 +47,7 @@ Now `team/scoreboard.ts` compares **every** view of every agent, traded or not, 
 | `analysis/smart-sltp`, `atr`, `support-resistance`, `exit-gates`, `close-trend-sentinel`, `close-decision-calibrator`, `light-loss-protection`, `trend-hold-gate`, `regime-win-rate-learner`, `lib/breakeven-protection`, `trend-defer`, `evolution/close-path-recorder` | Each was made for one bad day, and they contradicted each other. |
 | `analysis/real-sltp-watcher`, `runtime/sltp-watcher` | Two watchers on this computer for the same stop. The stop belongs on the exchange, and `trading/real-trades.ts` checks that it is there. |
 
-`trading/exits.ts` has three rules: leave when the market has turned, risk nothing more once the trade has earned what it risked, take the profit of a burst. Tested on 24,000 openings in both directions, they hold a trade 14 hours on average instead of 3, and so pay the fees far less often. For what is and is not known about them see the comment there.
+`trading/exits.ts` has three rules: leave when the market has turned, risk nothing more once the trade has earned what it risked, take the profit of a burst. Tested on 24,000 openings in both directions, they hold a trade 14 hours on average instead of 3, and so pay the fees far less often. How they compare with the older sets stands in the [track record](track-record.md#the-rules-for-closing-compared).
 
 ## Figures and sources
 

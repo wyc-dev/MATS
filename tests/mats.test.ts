@@ -185,6 +185,52 @@ describe('what never waits for the team', () => {
     expect(played.mats.view().open[0]).toMatchObject({ stopLossPrice: trade.stopLossPrice });
   });
 
+  it('a trade whose shares are split is worth as much as before, and nobody closes it', async () => {
+    const GOLD = 'xyz:GOLD';
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    // Until the split everything costs ten times as much; afterwards the exchange leaves the old bars as they were.
+    let split = false;
+    const played = await playedMats(undefined, (outside) => {
+      const { ask } = outside.sources;
+      outside.sources.ask = async (body) => {
+        const answer = await ask(body);
+        if ((body as { type: string }).type !== 'candleSnapshot') return answer;
+        const bars = answer as Array<{ o: number; h: number; l: number; c: number }>;
+        const times = (b: (typeof bars)[number], n: number) => ({ ...b, o: b.o * n, h: b.h * n, l: b.l * n, c: b.c * n });
+        return bars.map((b, i) => (i < bars.length - 1 ? times(b, 10) : split ? { ...b, o: b.c } : { ...times(b, 10), c: b.c }));
+      };
+    });
+    played.state.price[GOLD] = 1_000;
+    played.mats.settings.setMarkets([GOLD]);
+    played.mats.run.start();
+    vi.spyOn(played.mats.school, 'open').mockResolvedValue();
+    played.script.leader = { [GOLD]: 'buy' };
+    await played.mats.trader.round(true);
+    const before = { ...held(played, GOLD)! };
+    expect(before.currentPrice).toBeCloseTo(1_000, 0);
+    const worth = played.mats.books.equity();
+
+    split = true;
+    played.state.price[GOLD] = 100;
+    vi.setSystemTime(Date.now() + 2 * 60_000);
+    played.mats.books.price(GOLD, 100);
+    vi.setSystemTime(Date.now() + 20_000);
+    played.mats.books.price(GOLD, 100);
+    await played.mats.trader.care();
+    expect(played.mats.trades.livePrice(GOLD)).toBeNull();
+    expect(held(played, GOLD)).toMatchObject({ currentPrice: before.currentPrice, stopLossPrice: before.stopLossPrice });
+
+    await played.mats.trader.round(false);
+    played.mats.books.price(GOLD, 100);
+    expect(played.mats.trades.livePrice(GOLD)).toBe(100);
+    const after = held(played, GOLD)!;
+    expect(after.quantity).toBeCloseTo(before.quantity * 10);
+    expect(after.averageEntryPrice).toBeCloseTo(before.averageEntryPrice / 10);
+    expect(after.stopLossPrice).toBeCloseTo(before.stopLossPrice! / 10);
+    expect(played.mats.books.equity()).toBeCloseTo(worth, 0);
+    expect(played.mats.books.closedTrades('paper')).toEqual([]);
+  });
+
   it('nothing is decided on a price that is not known', async () => {
     const played = await withTrade();
     played.mats.feed.priceOf = () => null;

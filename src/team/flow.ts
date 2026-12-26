@@ -103,6 +103,14 @@ export class FlowRecord {
     this.readings[symbol] = known;
   }
 
+  /** After a split everything noted before is told in today's shares. `factor` says what a price of that time counts now. */
+  restate(symbol: string, factor: (price: number, at: number) => number): void {
+    this.readings[symbol] = (this.readings[symbol] ?? []).map((r) => {
+      const f = factor(r.price, r.at);
+      return f === 1 ? r : { at: r.at, open: r.open / f, price: r.price * f };
+    });
+  }
+
   save(): void {
     mkdirSync(dirname(this.file), { recursive: true });
     writeFileSync(this.file, JSON.stringify(this.readings));

@@ -37,8 +37,8 @@ type Amounts = Pick<Choices, 'positionSizePct' | 'leverage' | 'maxPortionPct'>;
 
 /**
  * No stop is further away than a twentieth of the price, so a wrong trade costs at most about 0.5, 1 or 1.5% of the
- * account. Played through thirteen months of prices without an AI, the rules never came near the limit of 20% below the
- * best moment with these sizes; with 35% per trade they did (docs/track-record.md).
+ * account. Played through thirteen months of prices without an AI, the deepest falls were 5, 9 and 14%; with half of
+ * the account per trade the limit of 20% was reached (docs/track-record.md).
  */
 export const RISK_LEVELS: Record<RiskLevel, Amounts> = {
   calm: { positionSizePct: 0.1, leverage: 2, maxPortionPct: 0.2 },

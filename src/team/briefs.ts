@@ -8,7 +8,7 @@ import { HOUR, turns, type LongWay, type Turn } from './conditions.ts';
 import { meaningOf, paymentNow, tradingNow } from './flow.ts';
 import type { Bar } from './history.ts';
 import type { Call, Track } from './scoreboard.ts';
-import { AHEAD, conditionWhen, togetherness, type OpenTrade, type PastTrade, type Sheet } from './sheet.ts';
+import { AHEAD, conditionWhen, SAME_BET, togetherness, type OpenTrade, type PastTrade, type Sheet } from './sheet.ts';
 import type { Condition } from './types.ts';
 
 const pct = (x: number, digits = 2) => `${(100 * x).toFixed(digits)}%`;
@@ -194,7 +194,7 @@ export function riskBrief(sheets: readonly Sheet[], equity: number): string {
   for (let i = 0; i < open.length; i++) {
     for (let j = i + 1; j < open.length; j++) {
       const same = togetherness(open[i]!.hours, open[j]!.hours);
-      if (same !== null && Math.abs(same) >= 0.5) lines.push(`${open[i]!.symbol} and ${open[j]!.symbol} moved together ${same.toFixed(2)} in the last month (1 = the same bet, -1 = the opposite one)`);
+      if (same !== null && Math.abs(same) >= SAME_BET) lines.push(`${open[i]!.symbol} and ${open[j]!.symbol} moved together ${same.toFixed(2)} in the last month (1 = the same bet, -1 = the opposite one)`);
     }
   }
   return `account ${dollars(equity)}, open trades together ${dollars(open.reduce((sum, s) => sum + s.open!.gain, 0))}\n${lines.join('\n')}`;

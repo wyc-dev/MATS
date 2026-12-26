@@ -6,6 +6,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { config } from '../config/index.ts';
+import { splitBetween } from '../data/splits.ts';
 import { normalizeSymbol } from '../data/symbols.ts';
 import { createLogger } from '../observability/logger.ts';
 import { depositOf, gainOf, safeLeverage } from './amounts.ts';
@@ -60,6 +61,8 @@ const SAME_OPENING_MS = 60_000;
 const SUDDEN = 0.1;
 const SAME_PRICE = 0.03;
 const CONFIRM_AFTER_MS = 5_000;
+/** One that looks like a split waits longer: the next round asks the exchange's history and puts the trade in today's shares. */
+const SPLIT_SEEN_AFTER_MS = 15 * 60_000;
 
 /** One wrong price would throw a trade out of the market: a jump must be seen twice, some seconds apart. */
 export class JumpCheck {
@@ -75,11 +78,13 @@ export class JumpCheck {
       this.doubted.set(symbol, { price, since: now });
       return false;
     }
-    if (now - before.since < CONFIRM_AFTER_MS) return false;
+    if (now - before.since < (splitBetween(symbol, last, price) === 1 ? CONFIRM_AFTER_MS : SPLIT_SEEN_AFTER_MS)) return false;
     this.doubted.delete(symbol);
     return true;
   }
 }
+
+const PRICES = ['averageEntryPrice', 'currentPrice', 'stopLossPrice', 'takeProfitPrice', 'originalStopLossPrice', 'originalTakeProfitPrice', 'bestPrice', 'worstPrice'] as const;
 
 /** The day of the loss limit changes at midnight in Hong Kong, as it always did. */
 const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Hong_Kong' });
@@ -254,6 +259,21 @@ export class Books {
     const end = reached(trade, price);
     if (end) this.close(key, price, end);
     else this.best = Math.max(this.best, this.equity());
+  }
+
+  /** False while a price and the trades in its market count in different shares. */
+  fits(symbol: string, price: number): boolean {
+    const key = normalizeSymbol(symbol);
+    return [this.practice.get(key), this.real.get(key)].every((t) => !t || splitBetween(key, t.currentPrice, price) === 1);
+  }
+
+  /** A company has split its shares: the trade is worth as much as before, in other shares. `factor` is the new price of what cost 1. */
+  split(symbol: string, kind: 'paper' | 'real', factor: number): void {
+    const trade = this.tradeIn(symbol, kind);
+    if (!trade || factor === 1) return;
+    trade.quantity /= factor;
+    for (const price of PRICES) if (trade[price] !== undefined) trade[price] *= factor;
+    log.warn(`${trade.symbol}: its company has split the shares; the trade now counts ${trade.quantity.toFixed(6)} at ${trade.averageEntryPrice}`);
   }
 
   openTrades(kind: 'paper' | 'real'): Position[] {

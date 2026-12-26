@@ -145,6 +145,11 @@ export function readBook(answer: unknown, price: number, usual: number): Book | 
 }
 
 const LOOKBACK_HOURS = 30 * 24;
+/**
+ * From here on two markets count as one. With 0.8 four or five trades of one kind stood open side by side and were lost
+ * together; with 0.5 the deepest falls were 9 and 8% instead of 13 and 9% (docs/track-record.md).
+ */
+export const SAME_BET = 0.5;
 
 /** How much two markets move together, hour by hour over the last month: 1 = the same bet, 0 = nothing in common. */
 export function togetherness(a: readonly Candle[], b: readonly Candle[]): number | null {

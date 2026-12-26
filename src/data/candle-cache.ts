@@ -4,6 +4,7 @@
 
 import { createLogger } from '../observability/logger.ts';
 import { askHyperliquid, markets } from './markets.ts';
+import { inTodaysShares } from './splits.ts';
 
 const log = createLogger({ phase: 'candles' });
 
@@ -34,9 +35,11 @@ async function load(symbol: string, interval: Interval, count: number): Promise<
       req: { coin: markets.officialName(symbol), interval, startTime: endTime - Math.max(LEAST_BARS, count) * INTERVALS[interval], endTime },
     });
     if (!Array.isArray(rows)) return null;
-    return (rows as Array<Record<string, unknown>>)
-      .map((r) => ({ t: Number(r['t']), o: Number(r['o']), h: Number(r['h']), l: Number(r['l']), c: Number(r['c']), v: Number(r['v']) || 0 }))
-      .filter((c) => c.o > 0 && c.c > 0);
+    const bars = (rows as Array<Record<string, unknown>>).map((r) => ({ t: Number(r['t']), o: Number(r['o']), h: Number(r['h']), l: Number(r['l']), c: Number(r['c']), v: Number(r['v']) || 0 }));
+    return inTodaysShares(
+      symbol,
+      bars.filter((c) => c.o > 0 && c.c > 0),
+    );
   } catch (err) {
     log.warn(`${symbol} ${interval}: the bars could not be loaded: ${err instanceof Error ? err.message : String(err)}`);
     return null;

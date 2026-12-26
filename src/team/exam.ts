@@ -15,7 +15,7 @@ import { readChecks, readOpinions, readWishes } from './answers.ts';
 import { HOUR, conditionAt, expectedMove, oddsAfter } from './conditions.ts';
 import { realFigures } from './figures.ts';
 import type { Bar, Payment } from './history.ts';
-import { priceIn } from './history.ts';
+import { daysOf, priceIn } from './history.ts';
 import { QUIET_WORDS } from './quiet.ts';
 import { analystQuestion, doubterQuestion, leaderQuestion, riskQuestion, type Day, type LeaderCase, type Plan } from './questions.ts';
 import { barriersFor, type Around, type Voice } from './rules.ts';
@@ -107,15 +107,6 @@ class Maker {
     });
   }
 
-  private days(hours: readonly Bar[]): Bar[] {
-    const days: Bar[] = [];
-    for (let i = hours.length % 24; i < hours.length; i += 24) {
-      const day = hours.slice(i, i + 24);
-      days.push({ t: day[0]!.t, o: day[0]!.o, c: day.at(-1)!.c, h: Math.max(...day.map((h) => h.h)), l: Math.min(...day.map((h) => h.l)), v: 0, n: 0 });
-    }
-    return days;
-  }
-
   private minutes(hours: readonly Bar[]): Candle[] {
     return hours.slice(-3).flatMap((h) =>
       Array.from({ length: 12 }, (_, i) => {
@@ -164,7 +155,7 @@ class Maker {
         feeRate: (more.cost ?? 0.0003) / 2,
         ...more.listing,
       };
-      const measured = measure({ hours, days: this.days(hours), minutes: this.minutes(hours), payments, changes: [], book: null, open: null, past: [], news: [], ...more, listing });
+      const measured = measure({ hours, days: daysOf(hours), minutes: this.minutes(hours), payments, changes: [], book: null, open: null, past: [], news: [], ...more, listing });
       const barriers = barriersFor(measured, { ...NOTHING_IN_THE_WAY, now: this.now });
       if (!more.free || !barriers[more.free]) return { ...measured, barriers };
     }

@@ -7,6 +7,7 @@
 //   - after a loss limit nothing new is opened, closing is always possible.
 
 import { candleCache } from '../data/candle-cache.ts';
+import { splitBetween } from '../data/splits.ts';
 import { normalizeSymbol } from '../data/symbols.ts';
 import type { Choices } from '../config/settings.ts';
 import { createLogger } from '../observability/logger.ts';
@@ -296,6 +297,8 @@ export class RealTrades {
           Object.assign(trade, { openedAt: now.openedAt, stopLossPrice: sl, takeProfitPrice: tp, originalStopLossPrice: sl, originalTakeProfitPrice: tp, bestPrice: undefined, worstPrice: undefined });
         }
         const { side, quantity, averageEntryPrice, leverage } = now;
+        // Its stops are only known here: after a split they follow the entry.
+        this.books.split(key, 'real', splitBetween(key, trade.averageEntryPrice, averageEntryPrice));
         Object.assign(trade, { side, quantity, averageEntryPrice, leverage });
         this.books.price(key, now.currentPrice);
       }
