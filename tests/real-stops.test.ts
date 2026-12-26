@@ -257,6 +257,29 @@ describe('the stop of a real trade', () => {
     expect(closed()).toEqual([]);
   });
 
+  it('a trade that is closed right after its shares were split is booked in the new ones', async () => {
+    const { closed, open, trades } = await desk();
+    await open('xyz:NVDA', 180);
+    const { size, entry, leverage } = hl.positions.get('xyz:NVDA')!;
+    hl.positions.set('xyz:NVDA', { size: size * 10, entry: entry / 10, leverage });
+    hl.price('xyz:NVDA', 18.05);
+    hl.orders = [];
+    await trades.close('xyz:NVDA', 'manual');
+    expect(closed()).toMatchObject([{ quantity: size * 10, closeReason: 'manual' }]);
+    expect(closed()[0]!.entryPrice).toBeCloseTo(entry / 10);
+    expect(Math.abs(closed()[0]!.pnl)).toBeLessThan(2);
+  });
+
+  it('a share that has really lost a third of its value is booked with that loss', async () => {
+    const { closed, open, trades } = await desk();
+    await open('xyz:NVDA', 180);
+    const { size, entry } = hl.positions.get('xyz:NVDA')!;
+    hl.price('xyz:NVDA', 118);
+    await trades.close('xyz:NVDA', 'manual');
+    expect(closed()).toMatchObject([{ quantity: size, entryPrice: entry }]);
+    expect(closed()[0]!.pnl).toBeLessThan(size * -60);
+  });
+
   it('no answer from the exchange does not mean the trades are gone', async () => {
     const { trades, books, open, round } = await desk();
     await open('btc', 50_000);

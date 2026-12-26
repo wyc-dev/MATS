@@ -265,7 +265,14 @@ export class RealTrades {
     this.waiting.delete(trade.symbol);
     this.beyondSince.delete(trade.symbol);
     this.ownersStop.delete(trade.symbol);
+    if (closing) this.splitBefore(trade, closing);
     return this.books.closeReal(trade.symbol, closing?.price ?? trade.currentPrice, closing, reason);
+  }
+
+  /** The shares were split after the last round: the closing is told in new ones. Then the price and the number of shares show the same factor. */
+  private splitBefore({ symbol, currentPrice, quantity }: Position, closing: ExchangeClosing): void {
+    const factor = splitBetween(symbol, currentPrice, closing.price);
+    if (factor !== 1 && Math.abs((closing.size / quantity) * factor - 1) < 0.1) this.books.split(symbol, 'real', factor);
   }
 
   /** The trade is no longer among the open ones. Without a word in the history it is looked for again for an hour. */
