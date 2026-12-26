@@ -77,11 +77,12 @@ describe('figures', () => {
 
   it('may be written in another way', () => {
     const ways = [
-      '$420 thousand', '$420,000', '59234', '59.2k', '-5.7%', '5.67 %', '50 million', '42萬', '12.9億',
+      '$420 thousand', '$420,000', '$420K', '$50M', '$1.29B', '59234', '59.2k', '-5.7%', '5.67 %', '50 million', '42萬', '12.9億',
       '5千万', '1.29十亿', '５９，２３４', '42만 달러', '5천만', '12.9억', '59.234,5', '59.234', '5,67 %', '0,0019%', '3,4 giờ', '420 nghìn', '50 triệu', '1,29 tỷ',
       '420 ribu', '50 juta', '1,29 miliar', '4.2 แสน', '50 ล้าน', '1.29 พันล้าน', '420 mil', '1.290 millones', '1,29 mil millones', '50 milhões', '1,29 bilhão',
     ];
     for (const told of ways) expect(realFigures(told, question), told).toEqual({ named: 1, real: 1, invented: [] });
+    expect(realFigures('相差 3.4 百分點，市值 $2.1T', '3.4 points | $2.1tn')).toEqual({ named: 2, real: 2, invented: [] });
     expect(realFigures('precio 59,845', 'price 59.845').real).toBe(1);
     expect(realFigures('precio 59,844', 'price 59.845').real).toBe(0);
   });

@@ -9,14 +9,14 @@ const SMALL = 12;
 
 /** The number words of MATS's languages. Several in a row multiply: 千萬, mil millones, พันล้าน. */
 const UNITS: ReadonlyArray<readonly [RegExp, number]> = [
-  [/^(?:tn|trillion|triliun|trilhão|trilhões|billón|billones)(?!\p{L})|^兆|^조(?!건)/u, 1e12],
-  [/^(?:bn|billion|miliar|milyar|bi|bilhão|bilhões|tỷ|tỉ)(?!\p{L})/u, 1e9],
+  [/^(?:tn|t|trillion|triliun|trilhão|trilhões|billón|billones)(?!\p{L})|^兆|^조(?!건)/u, 1e12],
+  [/^(?:bn|b|billion|miliar|milyar|bi|bilhão|bilhões|tỷ|tỉ)(?!\p{L})/u, 1e9],
   [/^[億亿억]/u, 1e8],
   [/^(?:m|million|millón|millones|mi|milhão|milhões|juta|jt|triệu)(?!\p{L})|^ล้าน/u, 1e6],
   [/^แสน/u, 1e5],
   [/^[萬万]|^만(?!큼)|^หมื่น/u, 1e4],
   [/^(?:k|thousand|mil|ribu|rb|nghìn|ngàn)(?!\p{L})|^[千천]|^พัน/u, 1e3],
-  [/^[百백]|^ร้อย|^trăm(?!\p{L})/u, 100],
+  [/^[百백](?![分분])|^ร้อย|^trăm(?!\p{L})/u, 100],
   [/^[十십]|^สิบ/u, 10],
 ];
 
