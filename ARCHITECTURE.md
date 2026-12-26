@@ -282,7 +282,7 @@ An old model may also simply disappear. Codex, Antigravity and Ollama say which 
 2. **Open are four files only:** `TEAM.md`, `briefs.ts` (what each agent reads), `questions.ts`, `instructions.ts`.
 3. **The change is read before it runs**, by a list of what may stand in it: constants, functions, `if`, `return`, arithmetic and sentences. Whatever the list does not name is refused, without having to be thought of first: loops, changing what was made, reaching for something by a name that is only put together while it runs, and every import but the measuring functions. In `TEAM.md` the cards of Market watch and the Assistant stay as they are, because no exam would notice a mistake there.
 4. **It is built on a branch of its own**, `mats/upgrade-<date>`, in a separate working copy without any key and with an empty data folder. The types are checked, the program is really started, every test runs.
-5. **Old and new sit the same exam**, for every agent that would read something else than today. A change is refused at once when an agent is no longer trusted, and when it does worse on two papers out of three. Questions may not grow by more than half.
+5. **Old and new sit the same exam**, for every agent that would read something else than today. A change is refused when an agent is no longer trusted, when it does worse on two papers out of three, and when all papers together come out clearly worse (two points). Questions may not grow by more than half.
 6. **Merged** with a commit of its own by "MATS", and MATS starts again. If the program changed meanwhile, or you have changes of your own, nothing is merged.
 
 ### On trial

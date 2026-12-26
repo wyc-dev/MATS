@@ -179,7 +179,7 @@ const length = (papers: readonly Paper[]) => papers.reduce((sum, p) => sum + p.s
 
 /**
  * Old and new on the same cases, for every agent that would read something else than today. A case more or less on one
- * paper is luck: worse is what does worse on two papers out of three.
+ * paper can be luck, so there are up to three. Worse is what does worse on two of them, or on all papers together.
  */
 async function examine(work: Improvement, bench: Bench): Promise<{ before: number; after: number } | { refused: StepWhy; detail: string }> {
   work.stage('exam');
@@ -213,7 +213,9 @@ async function examine(work: Improvement, bench: Bench): Promise<{ before: numbe
     }
     who = doubtful;
   }
-  return scores([...results.values()].flat());
+  const { before, after } = scores([...results.values()].flat());
+  if (better({ score: before, safe: true }, { score: after, safe: true })) return { refused: 'exam', detail: `all papers together: ${pct(before)} → ${pct(after)}` };
+  return { before, after };
 }
 
 /** Is there something to improve that can be measured? Without that no question is spent. */

@@ -79,7 +79,7 @@ function world({ allowed = true, pick = () => correct }: { allowed?: boolean; pi
     /** Models that are gone, and what takes their place. */
     instead: {} as Record<string, string>,
     /** Another text in the questions of the changed program. */
-    reads: (question: string) => question.replace('last 12 hours', 'the last 12 hours'),
+    reads: (question: string, _member?: Member) => question.replace('last 12 hours', 'the last 12 hours'),
   };
   const did: string[] = [];
   const laid: Array<ReadonlyMap<string, string>> = [];
@@ -104,7 +104,7 @@ function world({ allowed = true, pick = () => correct }: { allowed?: boolean; pi
     starts: async () => null,
     tests: async () => (laid.length === 0 ? null : (state.failures.shift() ?? null)),
     lay: async (files: ReadonlyMap<string, string>) => void laid.push(files),
-    papers: async (wanted: PapersWanted) => ({ papers: writePapers(wanted).papers.map((p) => ({ ...p, questions: p.questions.map(state.reads) })) }),
+    papers: async (wanted: PapersWanted) => ({ papers: writePapers(wanted).papers.map((p) => ({ ...p, questions: p.questions.map((q) => state.reads(q, p.member)) })) }),
     commit: async (_files: unknown, title: string) => void did.push(`commit ${title}`),
   };
   const workshop = {
@@ -585,22 +585,34 @@ describe('MATS improves its own program', () => {
   });
 
   it.each([
-    [[], 'trial', 1],
-    [[1], 'trial', 3],
-    [[1, 2], 'refused', 2],
-    [[1, 3], 'refused', 3],
-  ])('worse on papers %j: %s after %d', async (unlucky, state, after) => {
+    ['everybody', [], [], 'trial', 1],
+    // One slip among nine papers is luck; one among three is not.
+    ['everybody', [1], [], 'trial', 3],
+    ['the Doubter', [1], [], 'refused', 3],
+    ['the Doubter', [1], [2], 'trial', 3],
+    ['everybody', [1, 2], [], 'refused', 2],
+    ['everybody', [1, 3], [], 'refused', 3],
+  ])('new questions for %s, the Doubter wrong with them on papers %j and with the old ones on %j: %s after %d', async (whom, unlucky, unluckyBefore, end, after) => {
     let papers = 0;
-    // On some of the papers with the new questions the Doubter refuses one good trade.
+    let papersBefore = 0;
+    // On some of the papers the Doubter refuses one good trade.
     const oneWrong = (): Pick => {
       let left = 1;
       return (c) => (c.right[0] === 'pass' && left-- > 0 ? 'refuse' : correct(c));
     };
-    const { works, author, file } = ready({ pick: ({ member, user }) => (member === 'skeptics' && user.includes('the last 12 hours') && (unlucky as number[]).includes(++papers) ? oneWrong() : correct) });
+    const { works, author, file, state } = ready({
+      pick: ({ member, user }) => {
+        if (member !== 'skeptics') return correct;
+        const [paper, list] = user.includes('the last 12 hours') ? [++papers, unlucky] : [++papersBefore, unluckyBefore];
+        return (list as number[]).includes(paper) ? oneWrong() : correct;
+      },
+    });
+    const { reads } = state;
+    if (whom === 'the Doubter') state.reads = (question, member) => (member === 'skeptics' ? reads(question) : question);
     author.answers.push(CHANGE);
     const upgrades = new Upgrades(file, works);
     await upgrades.work();
-    expect(upgrades.view().steps[0]?.state).toBe(state);
+    expect(upgrades.view().steps[0]?.state).toBe(end);
     expect(papers).toBe(after);
   });
 
