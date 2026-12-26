@@ -2,7 +2,7 @@
 
 Version 2 had grown to 190 files and 95,000 lines. One look at three markets asked the AI 29 questions, 440,000 characters in all. We recorded such a look, followed every answer to the point where it was used, and kept what changed a decision.
 
-One of the 29 answers did: the Leader's last word. Everything below had no effect, did harm, or did the work of something else a second time. Version 3 asks seven questions at most, each with a job of its own and only where the answer can change something, in about 100 files and 15,000 lines.
+One of the 29 answers did: the Leader's last word. Everything below had no effect, did harm, or did the work of something else a second time. Version 3 asks seven questions at most, each with a job of its own and only where the answer can change something, in about 100 files and 16,000 lines.
 
 Nothing is lost: `git show d0b55e0:<file>` prints any file named here. The daily record from August and September was made with version 2.0.865 to 2.0.875 ([track record](track-record.md)).
 
